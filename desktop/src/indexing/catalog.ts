@@ -15,7 +15,7 @@ import { TierKeys } from "../engine/crypto.js";
 import { PictureGroups } from "./collections.js";
 import { normalPath } from "../assistant-access.js";
 import { READ_LIMIT } from "./originals.js";
-import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blend, blocks, chunks, expand, fuse, inside, mergePages, normalize, plain, rank, withHeaders, type Base, type Block, type Passage } from "./knowledge.js";
+import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blend, blocks, chunks, expand, fuse, inside, mergePages, normalize, plain, rank, refine, RERANK_EXTRA, RERANK_POOL, withColumns, withHeaders, withSections, type Base, type Block, type Passage } from "./knowledge.js";
 
 export type Kind = "image" | "text" | "pdf" | "epub" | "snapshot" | "archive" | "document" | "spreadsheet" | "presentation" | "audio" | "video";
 export type Source = { key: string; etag: string; size: number; kind: Kind; source: string; grid?: string | null;
@@ -57,6 +57,8 @@ const DOCUMENTS = new Set<Kind>(["text", "pdf", "epub", "snapshot", "archive", "
 const PARSER = 4;
 /** 表格的提取方式（行号、日期、空单元格）变化时加一，只重读表格。 */
 const SHEETS = 1;
+/** Word、PDF、演示文稿与电子书的提取方式（标题层级、自动编号、分列）变化时加一，只重读这几类。 */
+const LAYOUT = 1;
 export const FRAME_SLOTS = 480;
 // 不分页的旧调用仍有结果上限。分页调用保存排序后的行号与位置，翻到该页再还原摘要。
 const RESULT_LIMIT = 2000;
@@ -73,7 +75,7 @@ const indexed = (parts: Part[]) => [...parts.map(x => x.text), ...parts.slice(1)
 /** 倒排表的切分与规范化方案；变化时从已保存的结果重建倒排表，不重新分析文件。 */
 const GRAM_SCHEME = 3;
 /** 含义向量的模型与分段方案；变化时丢弃旧向量，由下一次更新补算。 */
-const MEANING_SCHEME = "bge-small-zh-v1.5-q8/1";
+const MEANING_SCHEME = "bge-small-zh-v1.5-q8/2";
 
 export function policy(input: Policy): Policy {
   if (!input || !Array.isArray(input.roots) || !input.roots.length || input.roots.length > 32 ||
@@ -326,20 +328,10 @@ export class Catalog {
       // 解析器能读的文件变多了：只重试以前读不了和没读完的。没读完的留着已有文字，用 more 标记待重读。清掉版本记录会触发一次全量核对。
       this.db.exec("DELETE FROM results WHERE analyzer IN ('text','ocr') AND state='unsupported'; UPDATE results SET more=1 WHERE analyzer='text' AND state='partial'"); this.set("versions", ""); this.set("parser", PARSER);
     });
-    if (this.get<number>("sheets") !== SHEETS) this.batch(() => {
-      // 旧版读出的表格日期是数字、空单元格后面的列会错位。只重读表格，读完之前照常使用已有文字；分段变了，含义重新计算。
-      const old = new Set<number>();
-      for (const row of this.sql("SELECT id,h,record,cid FROM files").iterate() as Iterable<FileRow>)
-        if (this.header(row).file.kind === "spreadsheet") old.add(row.cid);
-      for (const row of this.sql("SELECT h,record,cid FROM parked").iterate())
-        if (this.parkedHeader(row).file.kind === "spreadsheet") old.add(Number(row.cid));
-      for (const cid of old) {
-        this.sql("UPDATE results SET more=1,retry=0 WHERE cid=? AND analyzer='text' AND state IN ('ready','partial')").run(cid);
-        this.dropMeaning(cid);
-      }
-      if (old.size) this.set("versions", "");
-      this.set("sheets", SHEETS);
-    });
+    // 提取方式变了：只重读受影响的类型，读完之前照常使用已有文字；分段变了，含义重新计算。
+    // 表格：旧版读出的日期是数字、空单元格后面的列会错位。文档：旧版没有标题层级、自动编号和 PDF 的分列。
+    this.reread("sheets", SHEETS, ["spreadsheet"]);
+    this.reread("layout", LAYOUT, ["document", "pdf", "presentation", "epub"]);
     if (this.get<number>("image-limit") !== READ_LIMIT) this.batch(() => {
       // 图片的大小上限放宽了：以前标为过大的重新判断一次，其他结果不动。
       if (this.db.prepare("DELETE FROM results WHERE analyzer IN ('clip','ocr') AND state='large'").run().changes) this.set("versions", "");
@@ -1164,6 +1156,21 @@ export class Catalog {
     done.forEach(cid => wanted.delete(cid));
     return [...wanted].map(([cid, file]) => ({ cid, file }));
   }
+  private reread(name: string, version: number, kinds: Kind[]) {
+    if (this.get<number>(name) !== version) this.batch(() => {
+      const old = new Set<number>();
+      for (const row of this.sql("SELECT id,h,record,cid FROM files").iterate() as Iterable<FileRow>)
+        if (kinds.includes(this.header(row).file.kind)) old.add(row.cid);
+      for (const row of this.sql("SELECT h,record,cid FROM parked").iterate())
+        if (kinds.includes(this.parkedHeader(row).file.kind)) old.add(Number(row.cid));
+      for (const cid of old) {
+        this.sql("UPDATE results SET more=1,retry=0 WHERE cid=? AND analyzer='text' AND state IN ('ready','partial')").run(cid);
+        this.dropMeaning(cid);
+      }
+      if (old.size) this.set("versions", "");
+      this.set(name, version);
+    });
+  }
   meaningTexts(p: Policy, file: Source) { return chunks(this.document(p, file)).map(c => c.text); }
   /** 保存一份内容的全部向量。写入前正文有变化（revision 以外的重新分析）时由调用方重新取文字，这里只按编号整份替换。 */
   saveMeaning(cid: number, vecs: Float32Array[]) {
@@ -1188,12 +1195,17 @@ export class Catalog {
     const visible = visibleAnalyzers(p);
     const get = (a: Analyzer) => visible.has(a) ? blocks(this.stored(file, a)?.parts ?? []) : [];
     if (file.kind === "spreadsheet") return withHeaders(get("text"));
-    return [...mergePages(get("text"), get("ocr")), ...get("speech"), ...get("assets"), ...get("tracks")];
+    if (/\.(?:csv|tsv)$/i.test(file.key)) return withColumns(get("text"));
+    // 代码与配置里 # 开头的行不是标题。
+    const parsed = file.kind !== "text", marked = parsed || /\.(?:md|markdown|mdx)$/i.test(file.key);
+    const body = mergePages(get("text"), get("ocr"));
+    return [...(marked || /\.txt$/i.test(file.key) ? withSections(body, marked, parsed) : body), ...get("speech"), ...get("assets"), ...get("tracks")];
   }
   /**
    * 多个关键词的片段检索。倒排表给出每个词的候选文件与出现范围，先按文件粗排，再解密前 120 个文件逐段打分。
    */
-  async passages(p: Policy, list: Base[], terms: string[], cancelled: () => boolean, vector?: Float32Array, exactOnly=false) {
+  async passages(p: Policy, list: Base[], terms: string[], cancelled: () => boolean, vector?: Float32Array, exactOnly=false,
+    judge?: (texts: string[]) => Promise<number[] | undefined>) {
     const visible = visibleAnalyzers(p);
     const units: { text: string; weight: number; idf: number }[] = [], scores = new Map<number, number>(), scope = this.baseScope(p, list);
     // 全部查询词的分量，一处都没出现的词按最稀有计：用来判断关键词结果覆盖了多少。
@@ -1246,15 +1258,29 @@ export class Catalog {
     // 只沾到一两个常见词的片段没有参考价值。
     const exact = out.filter(x => x.score >= out[0].score * 0.15).slice(0, 60);
     const bare = ({cover:_cover,...item}: Found & {cover:number}): Found => item;
-    if (!vector) return exact.map(bare);
-    const semantic = (await this.near(p,list,vector,cancelled)).map(x => ({...x, cover:0}));
+    // 重排：判断不了（模型没装、超时）时按原来的顺序返回。
+    const settle = async (merged: (Found & {cover:number})[], extra: (Found & {cover:number})[]) => {
+      if (!judge || !merged.length && !extra.length) return merged.map(bare);
+      const id = (x: Found) => x.file.key+"\n"+x.index, have = new Set(merged.map(id)), more = extra.filter(x => x.text && !have.has(id(x)) && have.add(id(x)));
+      const first = merged.slice(0,RERANK_POOL), asked = [...first,...more].filter(x => x.text);
+      const scores = asked.length ? await judge(asked.map(x => x.file.key.slice(x.file.key.lastIndexOf("/")+1).replace(/\.[^.]+$/,"")+"\n"+x.text)) : [];
+      if (cancelled()) throw new Error("搜索已取消");
+      if (scores?.length !== asked.length) return merged.map(bare);
+      const score = new Map(asked.map((x,i) => [x,scores[i]]));
+      return [...refine(first.map(item => ({item, score:score.get(item)})), more.map(item => ({item, score:score.get(item)!}))), ...merged.slice(RERANK_POOL)].map(bare);
+    };
+    if (!vector) return settle(exact,[]);
+    const semantic = (await this.near(p,list,vector,cancelled,undefined,judge ? RERANK_EXTRA : 0)).map(x => ({...x, cover:0}));
     // 同一份资料有真实原文时不再另给一个空的文件名引用。
     const identity=(file:Source)=>{
       const key=this.contentKey(file);
       return file.kind==="audio" || file.kind==="video" ? this.mediaKey(file,key) : key;
     };
     const content = new Set(semantic.map(x=>identity(x.file)));
-    return blend(exact.filter(x=>!x.named || !content.has(identity(x.file))),semantic,x=>identity(x.file)).slice(0,60).map(bare);
+    const words = exact.filter(x=>!x.named || !content.has(identity(x.file)));
+    // near 多给的几段（差距超过门槛）只作重排的候选，不参与合并。
+    const close = semantic.filter(x=>x.score >= semantic[0].score - NEAR_GAP);
+    return settle(blend(words,close,x=>identity(x.file)).slice(0,60), judge ? [...words.slice(0,RERANK_EXTRA),...semantic.slice(0,RERANK_EXTRA)] : []);
   }
   /** 只在一个文件里查找：稀有度按这个文件的片段计数（书里到处出现的人名不占分），不限制每个文件的段数。 */
   async passagesIn(p: Policy, file: Source, terms: string[], cancelled: () => boolean, vector?: Float32Array, limit = 15): Promise<Found[]> {
@@ -1274,7 +1300,7 @@ export class Catalog {
     return fuse([exact, semantic], () => "", limit);
   }
   /** 含义最相近的片段，只看所选知识库；指定 only 时只看这一份内容。 */
-  private async near(p: Policy, list: Base[], vector: Float32Array, cancelled: () => boolean, only?: { cids: Map<number,number>; limit: number }) {
+  private async near(p: Policy, list: Base[], vector: Float32Array, cancelled: () => boolean, only?: { cids: Map<number,number>; limit: number }, wide = 0) {
     const scope = only?.cids ?? this.baseScope(p, list).cids, each = only?.limit ?? 3, byId = this.sql("SELECT * FROM files WHERE id=?");
     const best: { cid: number; index: number; score: number }[] = [];
     const trim = () => {
@@ -1314,7 +1340,7 @@ export class Catalog {
     this.vectorStats=metrics;
     trim();
     const out: Found[] = [];
-    const top = best.slice(0,40).filter(item=>item.score >= best[0].score - NEAR_GAP);
+    const top = best.slice(0,40).filter((item,i)=>i<wide || item.score >= best[0].score - NEAR_GAP);
     // 同一份文档只解密一次，拣出命中的段落后立即释放其余文字。
     for (const cid of new Set(top.map(item=>item.cid))) {
       await yieldTurn();
@@ -1444,7 +1470,9 @@ export class Catalog {
   count(p: Policy, root: string) { return this.coverage(p, {}, root, false); }
   private hit(row: FileRow, head: Header, part: Part, score: number, via: Hit["via"], extra: Partial<Hit> = {}): Hit {
     const f = head.file;
-    return { ...part, labels: head.labels, key: f.key, etag: f.etag, size: f.size, kind: f.kind, revision: row.rev, state: row.state, modified: f.modified,
+    // 解析时写在标题前的 # 只用来分段，不显示。
+    const text = f.kind === "text" ? part.text : part.text.replace(/^#{1,6}\s+/, "");
+    return { ...part, text, labels: head.labels, key: f.key, etag: f.etag, size: f.size, kind: f.kind, revision: row.rev, state: row.state, modified: f.modified,
       score, via, ref: randomUUID(), ...extra };
   }
 

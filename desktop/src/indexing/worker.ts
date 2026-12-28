@@ -1228,6 +1228,8 @@ function selected(ids:unknown): { p:Policy; list:Base[] } {
   if (!settings || !list.length) throw new Error("请先选择知识库");
   return { p:settings, list };
 }
+/** 等重排的最长时间。第一次要先载入模型。 */
+const RERANK_WAIT = 4000;
 async function passages(value:unknown, channel:string) {
   // root：在智能索引的一个范围里查找（助手查询本机内容），不属于任何知识库，也不按意思查找。
   const input = value as {ids?:unknown;root?:unknown;terms?:unknown;question?:unknown;limit?:number;focus?:unknown;exact?:boolean;key?:unknown}, scoped = typeof input?.root === "string";
@@ -1246,9 +1248,15 @@ async function passages(value:unknown, channel:string) {
   const question = (typeof input.question === "string" && input.question.trim() ? input.question : (input.terms as string[]).join(" ")).slice(0,300);
   const semantic = !scoped && !input.exact && await rpc.call<boolean>("ready",["meaning"]);
   const vector = semantic ? await rpc.call<Float32Array>("process",["meaning",question,p.threads]).catch(() => undefined) : undefined;
+  // 重排只用于整个知识库的查找。较慢的电脑上超过时限就用原来的顺序，不让人一直等。
+  const judge = !scoped && !input.exact && !one && await rpc.call<boolean>("ready",["rerank"])
+    ? async (texts:string[]) => {
+      const scores = await Promise.race([rpc.call<number[]>("process",["rerank",{query:question,texts:texts.map(t=>t.slice(0,1200))},p.threads]).catch(()=>undefined),sleep(RERANK_WAIT,undefined,{ref:false})]);
+      return Array.isArray(scores) && scores.every(Number.isFinite) ? scores : undefined;
+    } : undefined;
   if (!live()) throw new Error("已取消");
   const rows = one ? await db.passagesIn(p,one,input.terms as string[],() => !live(),vector)
-    : await db.passages(p,list,input.terms as string[],() => !live(),vector,input.exact);
+    : await db.passages(p,list,input.terms as string[],() => !live(),vector,input.exact,judge);
   if (!await rpc.call("online")) throw new Error("需要联网核对文件后才能查找");
   const limit = Math.min(30,Math.max(1,Math.floor(input.limit ?? 10))), keys = [...new Set(rows.map(r => r.file.key))];
   // 返回前核对文件仍在、版本未变。

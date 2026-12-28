@@ -12,10 +12,12 @@ export type Base = { id: string; name: string; folders: string[]; exclude: strin
   /** 选择目录前已发生的移动不能套用到同名新目录。旧定义沿用当前同步游标。 */
   boundAfter?: number };
 export type Block = { rect?: Part["rect"]; text: string; page?: number; chapter?: number; line?: number; second?: number;
-  /** 表格数据行所属的工作表名与表头，单独看这一行时要带上。只由 withHeaders() 设置，不返回给调用方。 */
-  head?: string };
-/** lead 是片段开头补上的表头长度，这部分不是命中处的原文。 */
-export type Chunk = Omit<Block, "head"> & { lead?: number };
+  /** 单独看这一行时要带上的说明：工作表名与表头，或所在章节。只由 withHeaders()、withSections() 设置，不返回给调用方。 */
+  head?: string;
+  /** 标题的级别，从 1 开始。同样只在内部使用。 */
+  level?: number };
+/** lead 是片段开头补上的说明长度，这部分不是命中处的原文。 */
+export type Chunk = Omit<Block, "head" | "level"> & { lead?: number };
 /** index 是 chunks() 里的序号，含义向量按它对应到同一段文字。 */
 export type Passage = Chunk & { score: number; index: number };
 export type Unit = { text: string; weight: number };
@@ -102,13 +104,56 @@ export function withHeaders(list: Block[]): Block[] {
   return out;
 }
 
-/** 检索用的片段：同一页（章）里连续的行凑到约 size 字，过长的一行再切开。位置取第一行。 */
+const MARK = /^(#{1,6})\s+(?=\S)/;
+/** 没有样式的文字里，按写法认出的分部与章节。 */
+const levelOf = (text: string) => !HEADING.test(text) ? 0 : /^(?:第\s*\S+?\s*[卷部集篇幕]|part\b)/i.test(text) ? 1 : /^第\s*\S+?\s*节/.test(text) ? 3 : 2;
+/** 章节路径与正文里的表格行最多带这么多字。 */
+const PATH = 80;
+/**
+ * 给每一行记下所在的章节，切分和续读时补在开头：「违约责任」一章的第三段单独看时，不知道说的是哪件事。
+ * marked 表示 # 开头的行是标题（解析 Word、PDF、演示文稿、电子书时写入的，或 Markdown 原文）；strip 去掉解析时写入的 #。
+ * 正文里的表格同样给后面的行带上第一行。
+ */
+export function withSections(list: Block[], marked: boolean, strip: boolean): Block[] {
+  const path: { level: number; title: string }[] = [], out: Block[] = [];
+  let fence = false, table: string | undefined;
+  // 连着三行以上都是标题的是目录。
+  const plain = list.map(b => b.text.length <= 60 ? levelOf(b.text.trim()) : 0);
+  for (let i = 0, to = 0; i < plain.length; i = to + 1) { for (to = i; plain[to]; to++); if (to - i > 2) plain.fill(0, i, to); }
+  list.forEach((block, i) => {
+    if (marked && !strip && /^(?:```|~~~)/.test(block.text)) fence = !fence;
+    const mark = marked && !fence ? MARK.exec(block.text) : null, level = mark ? mark[1].length : fence ? 0 : plain[i];
+    const text = mark && strip ? block.text.slice(mark[0].length) : block.text;
+    if (level) while (path.length && path.at(-1)!.level >= level) path.pop();
+    const above = path.map(p => p.title).join(" › "), section = above && `【${above.length > PATH ? "…" + above.slice(1 - PATH) : above}】`;
+    if (level) path.push({ level, title: (mark ? block.text.slice(mark[0].length) : text).trim().slice(0, 40) });
+    const row = strip && text.includes("\t");
+    if (!row) table = undefined;
+    const head = [section, row && table].filter(Boolean).join("\n");
+    if (row && table === undefined) { const columns = text.split("\t").filter(Boolean); table = columns.length > 1 && columns.filter(figure).length * 2 < columns.length ? text.slice(0, HEAD) : ""; }
+    out.push({ ...block, text, ...(head ? { head } : {}), ...(level ? { level } : {}) });
+  });
+  return out;
+}
+/** CSV 的第一行是列名，后面的行单独看时要带上。 */
+export function withColumns(list: Block[]): Block[] {
+  const first = list[0]?.text ?? "", columns = first.split(/[,;\t]/);
+  if (columns.length < 2 || columns.filter(figure).length * 2 >= columns.length) return list;
+  return list.map((block, i) => i ? { ...block, head: first.slice(0, HEAD) } : block);
+}
+
+/** 检索用的片段：同一页（章）里连续的行凑到约 size 字，过长的一行再切开；已经有一定篇幅时在标题处另起一段。位置取第一行。 */
+/** 前一章不足这么多字时与下一章放在同一段，避免只有标题的碎片。 */
+const SPLIT = 300;
 export function chunks(list: Block[], size = 480): Chunk[] {
   const out: Chunk[] = [];
-  let open: Chunk | undefined;
-  const start = ({ head, ...block }: Block): Chunk => head ? { ...block, text: head + "\n" + block.text, lead: head.length + 1 } : block;
+  let open: Chunk | undefined, last = 0;
+  const start = ({ head, level, ...block }: Block): Chunk => head ? { ...block, text: head + "\n" + block.text, lead: head.length + 1 } : block;
   for (const block of list) {
-    if (open && (!samePlace(open, block) || open.text.length + block.text.length > size)) open = undefined;
+    // 回到上级标题说明前一章已经结束：两款产品、两份合同的内容不放在同一段。
+    const split = block.level && (block.level < last || open && open.text.length >= SPLIT);
+    if (open && (!samePlace(open, block) || open.text.length + block.text.length > size || split)) open = undefined;
+    if (block.level) last = block.level;
     if (block.text.length > size * 1.5) {
       open = undefined;
       for (let at = 0; at < block.text.length; at += size) out.push(start({ ...block, text: block.text.slice(Math.max(0, at - 60), at + size) }));
@@ -157,13 +202,13 @@ export function rank(list: Block[], units: (Unit & { idf: number })[], limit = 3
     // PDF 按版面换行，词可能断在两行：汉字之间的空白不算。
     const original = normalize(chunk.text);
     const text = join(original);
-    // 补上的表头每段都有，只作为辅助：正文没有命中的片段不算，命中时表头里的列名加一点分。
+    // 补上的表头与章节每段都有，只作为辅助：正文没有命中的片段不算；命中时才加分，用来分清说的是哪一章、哪一列。
     const own = chunk.lead ? normalize(chunk.text.slice(chunk.lead)) : original, body = chunk.lead ? join(own) : text;
     let score = 0, extra = 0;
     for (const unit of units) {
       const spaced = unit.text.includes(" "), n = count(spaced ? own : body, unit.text);
       if (n) score += unit.weight * unit.idf * (n * 2.2 / (n + 1.2));
-      else if (chunk.lead && (spaced ? original : text).includes(unit.text)) extra += unit.weight * unit.idf * 0.5;
+      else if (chunk.lead && (spaced ? original : text).includes(unit.text)) extra += unit.weight * unit.idf;
     }
     if (score) score += extra;
     if (score) {
@@ -216,6 +261,18 @@ export function blend<T extends { index: number; score: number; cover: number; n
   });
   return capped([...merged.values()].sort((a, b) => b.score - a.score).map(x => x.item), file, limit);
 }
+/** 重排时最多打分的已有结果，与两路各补充的候选数。候选越多越慢，每段约 20–100 毫秒。 */
+export const RERANK_POOL = 12, RERANK_EXTRA = 4;
+/**
+ * 用重排模型的分数（0–1）调整 blend 的结果。两种判断都参考：重排认得出意思，原来的名次保留了关键词、编号这类准确命中。
+ * 明显无关的去掉，资料里没有答案时就少返回一些；词几乎都对上的不去掉，按原词查找时不会漏。
+ * extra 是两路各自靠前、但没有进入合并结果的候选，分数够高才补进来。参数取自评测（设计文档 §39）。
+ */
+export function refine<T extends { cover: number }>(merged: { item: T; score?: number }[], extra: { item: T; score: number }[]): T[] {
+  const out = merged.flatMap(({ item, score }, rank) => score !== undefined && score < 0.005 && item.cover < 0.5 ? [] : [{ item, value: 2 * (score ?? 0) + 1 / (1 + rank / 3) }]);
+  for (const { item, score } of extra) if (score >= 0.1) out.push({ item, value: 2 * score });
+  return out.sort((a, b) => b.value - a.value).map(x => x.item);
+}
 /** 每个文件最多 limit 段。 */
 function capped<T>(items: T[], file: (item: T) => string, limit: number) {
   const used = new Map<string, number>();
@@ -249,7 +306,7 @@ export function read(source: Block[], from: Place & { offset?: number }, limit =
   let used = 0, i = start;
   for (; i < list.length; i++) {
     // 从表格中间接着读时补上表头。
-    const { more, head, ...block } = list[i], text = (i === start && !more && head ? head + "\n" : "") + block.text;
+    const { more, head, level, ...block } = list[i], text = (i === start && !more && head ? head + "\n" : "") + block.text;
     if (used && used + text.length > limit) break;
     const open = segments.at(-1);
     if (open && samePlace(open, block) && (block.page || block.chapter || open.text.length + text.length < 1200)) open.text += (more ? "" : "\n") + text;
@@ -276,7 +333,7 @@ const spread = (total: number, n: number) => total <= n ? Array.from({ length: t
 export function overview(source: Block[], limit = 10_000): Overview {
   const list = pieces(source), sizes = list.map(b => b.text.length), total = sizes.reduce((n, v) => n + v, 0);
   if (total <= limit) return { ...read(list, {}, limit * 2), overview: true, whole: true, sections: 0, contents: [] };
-  const heading = list.map(b => !b.more && b.text.length <= 60 && HEADING.test(b.text.trim()));
+  const heading = list.map(b => !b.more && (!!b.level || b.text.length <= 60 && HEADING.test(b.text.trim())));
   // 连着三行以上都是标题的是书前的目录，不是章节开始。
   for (let i = 0, to = 0; i < heading.length; i = to + 1) {
     for (to = i; heading[to]; to++);

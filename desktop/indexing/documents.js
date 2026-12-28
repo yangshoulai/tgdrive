@@ -94,7 +94,7 @@ const named=(node,name)=>Array.from(node.getElementsByTagNameNS("*",name));
  * Office 正文：同一段里的排版片段直接相连（中文词常被拆在几个 w:t 里，不能插空格），段落和表格行换行，单元格用制表符隔开。
  * 真实文件的节点带命名空间前缀（w:t、a:t），按本地名匹配。
  */
-function flow(node) {
+function flow(node,prefix) {
   let out="";
   for (let i=0;i<node.childNodes.length;i++) {
     const child=node.childNodes[i];
@@ -103,14 +103,114 @@ function flow(node) {
       case "t": out+=child.textContent??""; break;
       case "tab": out+="\t"; break;
       case "br": case "cr": out+="\n"; break;
-      case "p": case "tr": out+=flow(child).replace(/\s+$/,"")+"\n"; break;
-      case "tc": out+=flow(child).trim().replace(/\s*\n\s*/g," ")+"\t"; break;
+      case "p": {
+        // 没有文字的段落不占编号。
+        const text=flow(child,prefix).replace(/\s+$/,"");
+        out+=(text.trim() && prefix ? prefix(child)+text.trimStart() : text)+"\n"; break;
+      }
+      case "tr": out+=flow(child,prefix).replace(/\s+$/,"")+"\n"; break;
+      // 幻灯片的标题占位符。
+      case "sp": {
+        const text=flow(child,prefix).trim(), kind=named(child,"ph")[0]?.getAttribute("type");
+        out+=text ? (/^(?:ctrT|t)itle$/.test(kind??"") ? "# "+text.replace(/\s*\n\s*/g," ") : text)+"\n" : ""; break;
+      }
+      case "pPr": case "rPr": break;
+      case "tc": out+=flow(child,prefix).trim().replace(/\s*\n\s*/g," ")+"\t"; break;
       // 新旧两份绘图内容重复，注音不是正文。
       case "Fallback": case "rPh": case "del": break;
-      default: out+=flow(child);
+      default: out+=flow(child,prefix);
     }
   }
   return out;
+}
+const kids=(node,name)=>node ? Array.from(node.childNodes).filter(n=>n.nodeType===1 && (!name || n.localName===name)) : [];
+const kid=(node,name)=>kids(node,name)[0];
+/** 属性带不带命名空间前缀都认（w:val、val）。 */
+const val=(node,name="val")=>node ? Array.from(node.attributes).find(a=>(a.localName??a.name.split(":").pop())===name)?.value : undefined;
+const DIGITS="零一二三四五六七八九";
+function chineseNumber(value) {
+  if (value>=10000) return String(value);
+  let out="", zero=false;
+  for (const [unit,mark] of [[1000,"千"],[100,"百"],[10,"十"],[1,""]]) {
+    const digit=Math.floor(value/unit); value%=unit;
+    if (digit) { out+=(zero&&out?"零":"")+DIGITS[digit]+mark; zero=false; } else zero=true;
+  }
+  return out.startsWith("一十") ? out.slice(1) : out||"零";
+}
+function romanNumber(value) {
+  let out="";
+  for (const [n,mark] of [[1000,"m"],[900,"cm"],[500,"d"],[400,"cd"],[100,"c"],[90,"xc"],[50,"l"],[40,"xl"],[10,"x"],[9,"ix"],[5,"v"],[4,"iv"],[1,"i"]]) while (value>=n) { out+=mark; value-=n; }
+  return out;
+}
+/** 编号的写法，与服务端 doctext_worker.py 的 ordinal 一致。 */
+function ordinal(value,style) {
+  if (value>0) {
+    const lower=/^(lower|upper)(Letter|Roman)$/.exec(style);
+    if (lower && (lower[2]==="Letter" || value<4000)) {
+      const text=lower[2]==="Roman" ? romanNumber(value) : String.fromCharCode(97+(value-1)%26).repeat(Math.floor((value-1)/26)+1);
+      return lower[1]==="upper" ? text.toUpperCase() : text;
+    }
+    if (/^(chinese|ideographDigital|japaneseCounting|taiwaneseCounting)/.test(style)) return chineseNumber(value);
+    if (style.startsWith("decimalEnclosedCircle") && value<=20) return String.fromCharCode(0x2460+value-1);
+  }
+  return String(value);
+}
+/**
+ * Word 正文：标题写成 Markdown 的 #，自动编号（「第三条」「2.1」不在正文里）按编号定义算出来。
+ * 规则与服务端 doctext_worker.py 的 Word 一致，两边一起改。样式或编号表读不出来时只当作普通段落。
+ */
+async function word(entries,read) {
+  const optional=async name=>{ try { return entries.has(name) ? xml(await read(name)).documentElement : undefined; } catch { return undefined; } };
+  const levels=new Map(), numbered=new Map(), parents=new Map(), abstract=new Map(), numbers=new Map(), starts=new Map(), counters=new Map(), restarted=new Set();
+  const numPr=node=>node && {number:val(kid(node,"numId")),level:Number(val(kid(node,"ilvl"))??0)};
+  for (const style of kids(await optional("word/styles.xml"),"style")) {
+    const key=val(style,"styleId")??"", name=(val(kid(style,"name"))??"").toLowerCase(), heading=/^heading ([1-9])$/.exec(name);
+    if (heading) levels.set(key,Number(heading[1])); else if (name==="title") levels.set(key,1);
+    const base=val(kid(style,"basedOn")); if (base) parents.set(key,base);
+    const own=numPr(kid(kid(style,"pPr"),"numPr")); if (own) numbered.set(key,own);
+  }
+  for (const key of parents.keys()) {
+    const seen=new Set();
+    for (let step=key; parents.has(step) && !seen.has(step);) {
+      seen.add(step); step=parents.get(step);
+      if (!levels.has(key) && levels.has(step)) levels.set(key,levels.get(step));
+      if (!numbered.has(key) && numbered.has(step)) numbered.set(key,numbered.get(step));
+    }
+  }
+  const numbering=await optional("word/numbering.xml");
+  for (const item of kids(numbering,"abstractNum")) abstract.set(val(item,"abstractNumId"),new Map(kids(item,"lvl").map(level=>[Number(val(level,"ilvl")??0),
+    {style:val(kid(level,"numFmt"))??"decimal",pattern:val(kid(level,"lvlText"))??"",begin:Number(val(kid(level,"start"))??1),legal:!!kid(level,"isLgl")}])));
+  for (const item of kids(numbering,"num")) {
+    const key=val(item,"numId"), link=val(kid(item,"abstractNumId"));
+    if (link!==undefined) numbers.set(key,link);
+    for (const override of kids(item,"lvlOverride")) {
+      const begin=val(kid(override,"startOverride"));
+      if (begin!==undefined) { starts.set(key+"|"+(val(override,"ilvl")??0),Number(begin)); restarted.add(key); }
+    }
+  }
+  const label=(number,level)=>{
+    const defined=abstract.get(numbers.get(number)), rule=defined?.get(level);
+    if (!rule) return "";
+    if (rule.style==="bullet" || rule.style==="none") return rule.style==="bullet" ? "- " : "";
+    // 同一编号定义的多个列表接着往下数，除非这个列表自己指定了起始值。
+    const shared=restarted.has(number) ? "n"+number : "a"+numbers.get(number);
+    const count=counters.get(shared) ?? new Map(); counters.set(shared,count);
+    count.set(level,count.has(level) ? count.get(level)+1 : starts.get(number+"|"+level)??rule.begin);
+    for (const deeper of [...count.keys()]) if (deeper>level) count.delete(deeper);
+    const text=rule.pattern.replace(/%([1-9])/g,(_,n)=>{
+      const at=Number(n)-1, one=defined.get(at) ?? {style:"decimal",begin:1};
+      if (!count.has(at)) count.set(at,one.begin);
+      return ordinal(count.get(at),rule.legal && at<level ? "decimal" : one.style);
+    });
+    return text ? text+" " : "";
+  };
+  const prefix=node=>{
+    const own=kid(node,"pPr"), key=val(kid(own,"pStyle"))??"", direct=numPr(kid(own,"numPr")), styled=numbered.get(key);
+    const number=direct?.number ?? styled?.number, level=direct?.level || styled?.level || 0;
+    const outline=val(kid(own,"outlineLvl")), heading=levels.get(key) ?? (outline===undefined ? 0 : Number(outline)+1);
+    return (heading>0 && heading<=9 ? "#".repeat(Math.min(6,heading))+" " : "")+(number && number!=="0" ? label(number,level) : "");
+  };
+  return xml=>flow(xml,prefix);
 }
 /** 按主文件里的顺序返回幻灯片或工作表：文件编号只反映创建先后，不能当作页码。 */
 async function ordered(entries,read,main,tag,pattern) {
@@ -204,10 +304,10 @@ async function workbook(entries,read) {
 }
 async function office(kind,entries,read) {
   if (kind==="document") {
-    const pages=[flow(xml(await read("word/document.xml"))).trim()];
+    const text=await word(entries,read), pages=[text(xml(await read("word/document.xml"))).trim()];
     // 脚注、页眉和页脚读不出来不影响正文。
     for (const name of ["word/footnotes.xml","word/header1.xml","word/footer1.xml"])
-      if (entries.has(name)) try { pages.push(flow(xml(await read(name))).trim()); } catch { pages.partial=true; }
+      if (entries.has(name)) try { pages.push(text(xml(await read(name))).trim()); } catch { pages.partial=true; }
     return pages;
   }
   if (kind==="presentation") {
@@ -227,8 +327,42 @@ function chapterText(source) {
   body??=new DOMParser().parseFromString(source.replace(VOID,"<$1$2></$1>"),"text/html").body;
   if (!body) throw Error();
   for (const el of body.querySelectorAll("script,style,form,iframe,svg,object,template,[hidden]")) el.remove();
-  for (const el of body.querySelectorAll("p,br,li,div,h1,h2,h3")) el.after("\n");
+  for (const el of body.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
+    const text=el.textContent.replace(/\s+/g," ").trim();
+    if (text) el.textContent="\n"+"#".repeat(Number(el.localName[1]))+" "+text+"\n";
+  }
+  for (const el of body.querySelectorAll("td,th")) el.after("\t");
+  for (const el of body.querySelectorAll("p,br,li,div,tr")) if (!el.closest("td,th")) el.after("\n");
   return body.textContent.trim();
+}
+/**
+ * 按版面还原 PDF 的文字：同一行里隔得很开的几块是表格的列，用制表符隔开；字号明显大于正文的短行是标题，写成 Markdown 的 #。
+ * pages 是每页的文字块 {str,x,y,width,size,eol}，顺序沿用文件里的顺序，不重新排列（多栏排版重排容易串行）。
+ */
+export function pdfText(pages) {
+  const sizes=new Map(), out=pages.map(items=>{
+    const lines=[]; let line;
+    for (const {str,x,y,width,size,eol} of items) {
+      if (str.trim()) {
+        const gap=line ? x-line.end : 0, near=line && Math.abs(y-line.y)<=Math.max(size,line.size)*0.5;
+        // 一行里的各列常分开写，文件里标了换行，但基线相同又接着往右。
+        if (line && near && (!line.done || gap>size*1.2)) {
+          line.text=gap>size*1.6 ? line.text.trimEnd()+"\t"+str.trimStart() : line.text+(line.blank && !/\s$/.test(line.text) && !/^\s/.test(str) ? " " : "")+str;
+          line.end=Math.max(line.end,x+width); line.size=Math.max(line.size,size);
+        } else lines.push(line={text:str,y,end:x+width,size});
+        line.done=line.blank=false;
+      } else if (line && str) line.blank=true;
+      if (eol && line) line.done=true;
+    }
+    // 「合　　同」这样拉开字距的标题不是表格。
+    for (const l of lines) if (/^\S(?:\t\S)+$/u.test(l.text)) l.text=l.text.replaceAll("\t","");
+    for (const {text,size} of lines) { const key=Math.round(size*2)/2; sizes.set(key,(sizes.get(key)??0)+text.length); }
+    return lines;
+  });
+  const body=[...sizes].sort((a,b)=>b[1]-a[1])[0]?.[0] ?? 0;
+  const heading=l=>body>0 && l.size>=body*1.15 && l.text.trim().length<=60 && !l.text.includes("\t") && /[\p{L}]/u.test(l.text) && !/[。；;，,]$/.test(l.text.trim());
+  const large=[...new Set(out.flat().filter(heading).map(l=>Math.round(l.size)))].sort((a,b)=>b-a);
+  return out.map(lines=>lines.map(l=>(heading(l) ? "#".repeat(Math.min(4,large.indexOf(Math.round(l.size))+1))+" " : "")+l.text.trim()).join("\n"));
 }
 export async function documentText(kind,bytes) {
   if (kind==="archive" && !(bytes[0]===80&&bytes[1]===75)) return tar(bytes);

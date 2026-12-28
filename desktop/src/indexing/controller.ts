@@ -343,7 +343,7 @@ export class IndexController {
         case "pressure": return this.pressure(a===true,b===true);
         case "sample": return this.videoFrames(a as Source,(b as number[]).filter(Number.isInteger),epoch,false);
         case "tracks": return this.subtitles(a as Source,epoch,signal);
-        case "ready": return this.opt.models[a==="meaning" ? "meaning" : "clip"].available();
+        case "ready": return this.opt.models[a==="meaning" || a==="rerank" ? a : "clip"].available();
         case "engines": {
           const [ocr,speech] = await Promise.all([this.opt.models.ocr.available(),this.opt.models.speech.available()]);
           return {...(ocr ? {ocr:ENGINES.ocr} : {}),...(speech ? {speech:ENGINES.speech} : {})};
@@ -397,7 +397,7 @@ export class IndexController {
         }
         case "asset": return this.asset(a as string,b as Source["assets"][number],signal);
         case "process": {
-          const kinds = ["text","meaning","image","ocr","pdf","epub","snapshot","archive","document","spreadsheet","presentation"];
+          const kinds = ["text","meaning","rerank","image","ocr","pdf","epub","snapshot","archive","document","spreadsheet","presentation"];
           if (!kinds.includes(a as string)) throw new Error("不支持的索引请求");
           // 原件按句柄取主进程里的那份；视频采样的小图和查询文字直接随请求传来。
           const input = typeof b==="object" && b!==null && "handle" in b ? this.held((b as {handle:string}).handle) : b as Uint8Array | string;
@@ -411,9 +411,9 @@ export class IndexController {
   }
   private checkModels() { for (const model of Object.values(this.opt.models)) model.check(); }
   private modelStates() {
-    const {clip,meaning,ocr,speech} = this.opt.models;
+    const {clip,meaning,ocr,speech,rerank} = this.opt.models;
     // 没装文字识别模型时能不能用系统自带的识别。
-    return {models:clip.status(),meaning:meaning.status(),ocr:ocr.status(),speech:speech.status(),builtin:process.platform==="darwin"};
+    return {models:clip.status(),meaning:meaning.status(),ocr:ocr.status(),speech:speech.status(),rerank:rerank.status(),builtin:process.platform==="darwin"};
   }
   /** 已经取到内存的文档。较大的同样按块交给解析窗口，不整份复制，解析时限也更长。 */
   private parse(kind:string, bytes:Uint8Array, threads:number, pages?:number[]) {
@@ -683,7 +683,7 @@ export class IndexController {
     }
   }
   private queried(from:string, results:number, ms:number, bases?:number) {
-    this.log("info",bases===0 ? "查询本机内容" : "查找知识库",{from,results,ms,bases,byMeaning:this.opt.models.meaning.status().ready});
+    this.log("info",bases===0 ? "查询本机内容" : "查找知识库",{from,results,ms,bases,byMeaning:this.opt.models.meaning.status().ready,reranked:this.opt.models.rerank.status().ready});
   }
   private async handle({op,value,confirmed}:Request) {
     const epoch = this.epoch;
@@ -698,9 +698,9 @@ export class IndexController {
       return;
     }
     // 其他几套模型：说明与确认由页面显示。
-    const extra = /^(install|remove|stop)(Meaning|Ocr|Speech)$/.exec(op);
+    const extra = /^(install|remove|stop)(Meaning|Ocr|Speech|Rerank)$/.exec(op);
     if (extra) {
-      const chosen = this.opt.models[extra[2].toLowerCase() as "meaning"|"ocr"|"speech"];
+      const chosen = this.opt.models[extra[2].toLowerCase() as "meaning"|"ocr"|"speech"|"rerank"];
       if (extra[1]==="stop") chosen.stop();
       else if (extra[1]==="install") void chosen.prepare(true).then(()=>{ if (chosen.status().ready) this.schedule(1); });
       else { this.runtime.close(); await chosen.remove(); }
@@ -721,9 +721,9 @@ export class IndexController {
       return clean({...data,manifest:manifest.summary(),assistant:assistant.summary(),answers,transfer});
     }
     if (op==="status") this.checkModels();
-    if (op==="knowledge") this.opt.models.meaning.check();
+    if (op==="knowledge") { this.opt.models.meaning.check(); this.opt.models.rerank.check(); }
     // 还没有索引时不为了列出知识库而创建数据库。
-    if (op==="knowledge" && !this.rpc && !this.starting && !fs.existsSync(this.file)) return {bases:[],busy:false,message:"",meaning:this.opt.models.meaning.status()};
+    if (op==="knowledge" && !this.rpc && !this.starting && !fs.existsSync(this.file)) return {bases:[],busy:false,message:"",meaning:this.opt.models.meaning.status(),rerank:this.opt.models.rerank.status()};
     if (op==="stopDownload") { model.stop(); return; }
     if (op==="status" && !this.rpc && !fs.existsSync(this.file)) return {...this.modelStates(),counts:{},bytes:0};
     if (!this.rpc && !this.starting) this.starting = this.connect(epoch).finally(()=>{ if (epoch===this.epoch) this.starting=undefined; });
@@ -758,7 +758,7 @@ export class IndexController {
       // 收紧授权或改范围后，之前的确认不再有效。
       if (op==="knowledgeSave" || op==="knowledgeDelete") this.revoke();
       result = await rpc.call(op,op==="knowledgeSearch" ? [value,"ui"] : [value]);
-      if (op==="knowledge") result = {...result as object,meaning:this.opt.models.meaning.status()};
+      if (op==="knowledge") result = {...result as object,meaning:this.opt.models.meaning.status(),rerank:this.opt.models.rerank.status()};
       if (op==="knowledgeSave") this.schedule();
     } else if (op==="saveSearch" || op==="deleteSearch") {
       result=await rpc.call(op,[value]);

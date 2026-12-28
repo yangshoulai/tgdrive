@@ -630,11 +630,22 @@ test("OOXML 文本层读取 DOCX、XLSX、PPTX", async t=>{
   assert.deepEqual(await text("document",{"word/document.xml":'<w:document xmlns:w="w" xmlns:mc="mc"><w:p><w:r><w:t>违</w:t></w:r><w:r><w:t>约金</w:t></w:r></w:p><w:p/>'+
     '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>租金</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>8000</w:t></w:r></w:p></w:tc></w:tr></w:tbl><mc:Choice><w:p><w:r><w:t>图注</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>图注</w:t></w:r></w:p></mc:Fallback></w:document>'}),
     ["违约金\n\n租金\t8000\n图注"]);
+  // 标题写成 #，自动编号按编号定义算出来；没有文字的段落不占编号。规则与服务端 doctext_worker.py 一致。
+  const w='xmlns:w="w"', para=(t,style,more="")=>`<w:p><w:pPr>${style?`<w:pStyle w:val="${style}"/>`:""}${more}</w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`;
+  const numPr=(n,l=0)=>`<w:numPr><w:ilvl w:val="${l}"/><w:numId w:val="${n}"/></w:numPr>`, level=(i,fmt,pattern,more="")=>`<w:lvl w:ilvl="${i}"><w:start w:val="1"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${pattern}"/>${more}</w:lvl>`;
+  const numbered={"word/styles.xml":`<w:styles ${w}><w:style w:styleId="1"><w:name w:val="heading 1"/><w:pPr>${numPr(5)}</w:pPr></w:style><w:style w:styleId="1a"><w:name w:val="我的标题"/><w:basedOn w:val="1"/></w:style><w:style w:styleId="2"><w:name w:val="Heading 2"/><w:pPr>${numPr(5,1)}</w:pPr></w:style><w:style w:styleId="t"><w:name w:val="Title"/></w:style></w:styles>`,
+    "word/numbering.xml":`<w:numbering ${w}><w:abstractNum w:abstractNumId="1">${level(0,"chineseCountingThousand","第%1章")}${level(1,"decimal","%1.%2","<w:isLgl/>")}</w:abstractNum><w:abstractNum w:abstractNumId="2">${level(0,"lowerLetter","%1)")}</w:abstractNum><w:abstractNum w:abstractNumId="3">${level(0,"bullet","")}</w:abstractNum>`+
+      `<w:num w:numId="5"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="6"><w:abstractNumId w:val="2"/></w:num><w:num w:numId="7"><w:abstractNumId w:val="2"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride></w:num><w:num w:numId="8"><w:abstractNumId w:val="3"/></w:num></w:numbering>`};
+  const body=[para("服务合同","t"),para("范围","1"),para("清扫","2"),para("","2"),para("绿化","2"),para("收费","1a"),para("标准","2"),para("催告","",numPr(6)),para("公示","",numPr(6)),para("另起","",numPr(7)),para("要点","",numPr(8)),para("附则","",'<w:outlineLvl w:val="2"/>'),para("不编号","1",numPr(0))];
+  assert.deepEqual((await text("document",{...numbered,"word/document.xml":`<w:document ${w}><w:body>${body.join("")}</w:body></w:document>`}))[0].split("\n"),
+    ["# 服务合同","# 第一章 范围","## 1.1 清扫","","## 1.2 绿化","# 第二章 收费","## 2.1 标准","a) 催告","b) 公示","c) 另起","- 要点","### 附则","# 不编号"]);
+  assert.deepEqual(await text("document",{"word/styles.xml":"<坏","word/document.xml":`<w:document ${w}><w:body>${para("正文","1")}</w:body></w:document>`}),["正文"],"样式读不出来时当作普通段落");
   const rel=(...targets)=>'<Relationships>'+targets.map((t,i)=>`<Relationship Id="r${i+1}" Target="${t}"/>`).join("")+'</Relationships>';
   const slide=t=>`<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:sld>`;
   // 页码按放映顺序，没有文字的页也占一页。
   assert.deepEqual(await text("presentation",{"ppt/presentation.xml":'<p:presentation xmlns:p="p" xmlns:r="r"><p:sldId id="1" r:id="r2"/><p:sldId id="2" r:id="r3"/><p:sldId id="3" r:id="r1"/></p:presentation>',
     "ppt/_rels/presentation.xml.rels":rel("slides/slide1.xml","/ppt/slides/slide2.xml","slides/slide3.xml"),"ppt/slides/slide1.xml":slide("结尾"),"ppt/slides/slide2.xml":slide("封面"),"ppt/slides/slide3.xml":'<p:sld xmlns:p="p"/>'}),["封面","","结尾"]);
+  assert.deepEqual(await text("presentation",{"ppt/slides/slide1.xml":'<p:sld xmlns:p="p" xmlns:a="a"><p:sp><p:nvPr><p:ph type="title"/></p:nvPr><p:txBody><a:p><a:r><a:t>季度</a:t></a:r></a:p><a:p><a:r><a:t>回顾</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvPr><p:ph idx="1"/></p:nvPr><p:txBody><a:p><a:r><a:t>营收增长</a:t></a:r></a:p></p:txBody></p:sp></p:sld>'}),["# 季度 回顾\n营收增长"]);
   assert.deepEqual(await text("presentation",{"ppt/slides/slide10.xml":slide("十"),"ppt/slides/slide2.xml":slide("二")}),["二","十"]);
   // 表格按工作表分页，共享文字还原到所在单元格。
   assert.deepEqual(await text("spreadsheet",{"xl/workbook.xml":'<workbook xmlns:r="r"><sheet name="汇总" r:id="r1"/><sheet name="明细" r:id="r2"/></workbook>',"xl/_rels/workbook.xml.rels":rel("worksheets/sheet2.xml","worksheets/sheet1.xml"),
@@ -647,6 +658,19 @@ test("OOXML 文本层读取 DOCX、XLSX、PPTX", async t=>{
   const [sheet]=await text("spreadsheet",{"xl/styles.xml":styles,"xl/worksheets/sheet1.xml":cells});
   assert.deepEqual(sheet.split("\n"),["3\t\t2024-01-01\t\t2024-02-01\t30","5\t12.50%\t2024-01-01 12:00:00\t18:00:00\t0.3\tFALSE\t=SUM(A1:A2)"+"\t".repeat(21)+"尾"]);
   assert.match((await text("spreadsheet",{"xl/workbook.xml":'<workbook><workbookPr date1904="1"/></workbook>',"xl/styles.xml":styles,"xl/worksheets/sheet1.xml":cells}))[0],/2028-01-02/);
+});
+
+test("PDF 按版面还原：表格分列、大字短行是标题、续行与上标留在原行，内容一字不丢", async ()=>{
+  const {pdfText}=await import("../dist/indexing/documents.js");
+  const run=(str,x,y,size=12,width=str.length*size)=>({str,x,y,width,size,eol:false}), end={str:"",x:0,y:0,width:0,size:0,eol:true};
+  const page=[run("服务合同",200,780,24),end,run("第一章 范围",40,740,16),end,run("乙方每天清扫楼道两次，并做好记录",40,700),end,run("备查。",40,684),run("[1]",78,689,7),end,
+    run("项目",40,650),run("单价",200,650),end,run("周期",320,650),end,run("物业费",40,630),run("2.8 元",200,630),end,run("每季度",320,630),end,run("合",200,600,16),run("同",260,600,16),end,
+    run("Hello",40,570,12,30),{...run(" ",70,570,12,3)},run("world",73,570,12,30),end,run("特别提示：这一行虽然字号更大，但它是一句完整的话。",40,540,16),end];
+  const [text]=pdfText([page]);
+  assert.deepEqual(text.split("\n"),["# 服务合同","## 第一章 范围","乙方每天清扫楼道两次，并做好记录","备查。[1]","项目\t单价\t周期","物业费\t2.8 元\t每季度","## 合同","Hello world","特别提示：这一行虽然字号更大，但它是一句完整的话。"]);
+  // 两栏按文件里的顺序各自成段，不会左右串行。
+  assert.equal(pdfText([[run("左一",40,700),end,run("左二",40,680),end,run("右一",300,700),end,run("右二",300,680),end]])[0],"左一\n左二\n右一\n右二");
+  assert.deepEqual(pdfText([[],[run("只有一页有字",0,0)]]),["","只有一页有字"]);
 });
 
 test("转写途中暂停、开始播放不丢已完成的结果；装上模型后补做；试跑后不自动扫描", async t=>{

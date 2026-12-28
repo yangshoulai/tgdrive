@@ -24,9 +24,11 @@
 - `ask` 的确认按「对话＋知识库」记在内存，`revoke()` 统一清空。
 - 助手不可用时，「问助手」显示服务器返回的 `config.reason`（未启用、未对账号开放、没有可用模型），不要写死成某一种原因；管理员另有「去配置」。不可用期间窗口重新获得焦点会重读助手配置（`shell.tsx`），配好后不用重启。
 - 含义向量的段序号对应 `chunks(document(…))`：改动 `chunks`、`blocks`、`mergePages` 或 `document` 的顺序时提升 `MEANING_SCHEME`，否则向量会指到别的段落。新增会改变文字结果的写入路径要经过 `dropArtifacts`。含义只用于知识库，不要改成对全部索引文件计算。
-- 表格每行以行号开头、各列从 A 列起对齐、日期与百分比按样式显示，规则与服务端 `doctext_worker.py` 的 `Sheets` 一致，两边一起改。桌面端提取方式变化时提升 `catalog.ts` 的 `SHEETS`：只重读表格，不动其他文件。`withHeaders()` 给表头之后的行记下工作表名与列名，切分和续读时补在开头；`Chunk.lead` 是补上的长度，排序时只算辅助分，不要把它当成命中的原文。
+- Word 标题与自动编号的规则与服务端 `doctext_worker.py` 的 `Word` 一致，两边一起改。Word、PDF、PPT、EPUB 的提取方式变化时提升 `LAYOUT`，只重读这几类。解析结果里标题行前的 `#` 只用来分段：`withSections()` 去掉它并记下 `level`，搜索结果在 `hit()` 里去掉，不要显示给用户。PDF 的版面还原是 `documents.js` 的纯函数 `pdfText()`，`reader.js` 只负责取文字块。章节路径与表头一样放在 `Chunk.lead` 里，只辅助排序。
+- 查找精排（设计 §39）是可选的：`passages` 的 `judge` 返回 `undefined`（没装、超时、出错）时必须按原顺序返回，不能让查找失败。推理在 `runtime.run("rerank")`，不排后台队列。换模型或改 `refine()` 前后都要跑 `--rerank` 评测。
+- 表格每行以行号开头、各列从 A 列起对齐、日期与百分比按样式显示，规则与服务端 `doctext_worker.py` 的 `Sheets` 一致，两边一起改。桌面端提取方式变化时提升 `catalog.ts` 的 `SHEETS`：只重读表格，不动其他文件。`withHeaders()` 给表头之后的行记下工作表名与列名，切分和续读时补在开头；`Chunk.lead` 是补上的长度，正文没有命中时不算结果，不要把它当成命中的原文。
 - 整库查找用 `blend()` 合并关键词与含义：先看关键词第一段的覆盖率 `cover` 决定信哪一边（设计 §37），不要改回等权的名次融合；`fuse()` 只用于单个文件内的查找。没有含义模型时不经过它。
-- 改动切分、排序、门槛或换含义模型前后，用 `desktop/eval/knowledge/run.mjs` 各跑一次再 `--compare`，把结果写进设计文档。资料与问题在 `corpus.mjs`、`cases.txt`，全部虚构；改资料要提升 `VERSION`。`holdout.txt`（`--holdout`）是留出的问题，只在改动定下来后跑一次作检验，不要看着它调参数。它只衡量资料有没有找到，不衡量大模型的回答。
+- 改动切分、排序、门槛或换含义模型前后，用 `desktop/eval/knowledge/run.mjs` 各跑一次再 `--compare`，把结果写进设计文档。资料与问题在 `corpus.mjs`、`cases.txt`，全部虚构；改资料要提升 `VERSION`。`holdout.txt`（`--holdout`）是留出的问题，只在改动定下来后跑一次作检验，不要看着它调参数。`--structure` 换成多章节、自动编号与表格的 Word 资料（`structure.mjs`）。它只衡量资料有没有找到，不衡量大模型的回答。
 - PPT、Excel 的页号必须对应放映顺序和工作表顺序（`documents.js` 的 `ordered`），空页也要占位，否则引用会指错页。
 
 - `Source.modified` 只用于排序和按时间筛选，不要放进 `revision()`；`record()` 在版本不变时只补写记录。`search()` 的 `sort`、`since` 变化要同时进 `coverage()` 的保存键。
@@ -93,7 +95,8 @@
 - `desktop/test/index-log.test.mjs`：错误归类、字段过滤、每轮汇总、暂停与中断的原因、模型下载记录，并确认日志不含文件名、正文和查询。
 
 - `desktop/test/smart-index.test.mjs`：加密隔离、改名复用、OOXML 命名空间、NFKC 检索、视频 Range 与 CORS 头、移除模型清理临时文件、分析器逐项记录（OCR 检索、改选项补做、字幕与画面并存）、退避重试、播放采样、2 万项分页与增量不重扫、增量处理、中断续做与检索通道，应用内改名／移动／删除／编辑的即时更新，`indexChange` 映射，模型断线续传。
-- `desktop/test/knowledge.test.mjs`：知识库定义、正文还原与分页、片段检索、自动加入范围、按需下载、版本核对、按意思查找与合并排序。
+- `desktop/test/knowledge.test.mjs`：知识库定义、正文还原与分页、片段检索、自动加入范围、按需下载、版本核对、按意思查找与合并排序，章节与表头。
+- `desktop/test/rerank.test.mjs`：Unigram 分词、精排的合并规则、判断不了时保持原顺序。
 - `desktop/test/recognize.test.mjs`：图片文字与语音的处理过程、FFmpeg 解码、换引擎规则。真实模型的两项默认跳过：先 `node scripts/fetch-models.mjs <目录>`，再用 `TESSERA_MODELS=<目录>/tools TESSERA_SPEECH_SAMPLE=<目录>/sample.wav` 运行。改动识别逻辑后必须跑一次；`desktop.yml` 在 macOS 和 Windows 上都会用真实模型运行，失败时不出安装包。
 - `desktop/test/ocr-real.test.mjs`：macOS 小程序。
 - `tests/test_client_cache.py`：清单接口（范围、版本、`since`、Office 细分）。

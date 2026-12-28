@@ -1,5 +1,5 @@
 // 在专用 Chromium 沙箱中解析，不共享工作区的 Cookie、文件接口或模型会话。
-import { REASONS, documentText } from "./documents.js";
+import { REASONS, documentText, pdfText } from "./documents.js";
 // 浏览器解不了的格式（HEIC 等）回报不支持：有网格图时图像特征改用网格图，OCR 仍由系统识别原图。
 async function smallCover(source,w,h) {
   const scale=Math.min(1,128/Math.max(w,h));
@@ -82,14 +82,14 @@ async function pdf(bytes) {
     const doc = await task.promise;
     for (let i=1; i<=Math.min(500,doc.numPages); i++) {
       const page = await doc.getPage(i);
-      const text = (await page.getTextContent()).items.map(item => (item.str ?? "") + (item.hasEOL ? "\n" : "")).join("");
-      if (!text.trim()) blank.push(i);
+      const items = (await page.getTextContent()).items.filter(item => item.str !== undefined).map(({ str, transform: [a, b, , , x, y], width, height, hasEOL }) => ({ str, x, y, width, size: height || Math.hypot(a, b), eol: hasEOL }));
+      if (!items.some(item => item.str.trim())) blank.push(i);
       page.cleanup();
-      if ((size += text.length) > 2_000_000) { partial = true; break; }
-      pages.push(text);
+      if ((size += items.reduce((n, item) => n + item.str.length, 0)) > 2_000_000) { partial = true; break; }
+      pages.push(items);
       if (i%50 === 0) await new Promise(resolve=>setTimeout(resolve, 0));
     }
-    return { pages, blank, partial: partial || pages.length < doc.numPages };
+    return { pages: pdfText(pages), blank, partial: partial || pages.length < doc.numPages };
   } finally { await task.destroy(); }
 }
 async function pdfPages({ bytes, pages },cover=false) {

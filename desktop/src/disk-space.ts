@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { directoryUnder, fileIdentity } from "./local-paths.js";
 import { compareVersions } from "./update.js";
-import { CLIP, MEANING, OCR, SPEECH } from "./indexing/models.js";
+import { CLIP, MEANING, OCR, RERANK, SPEECH } from "./indexing/models.js";
 import type { LocalStore } from "./store.js";
 
 const DAY = 86_400_000;
@@ -139,7 +139,7 @@ export async function inspectDisk(options: Options, clean?: "temporary" | "updat
   for await (const item of files(root, path.join(profile, "offline"))) sizes.offline += item.size;
   for await (const item of files(root, path.join(root, "tools"))) sizes.other += item.size;
   // 本机模型各有一个文件夹，没下完的部分也计入。
-  for (const { folder } of [CLIP, MEANING, OCR, SPEECH])
+  for (const { folder } of [CLIP, MEANING, OCR, RERANK, SPEECH])
     for await (const item of files(root, path.join(root, "tools", folder))) sizes.models += item.size;
   check();
   return sizes;

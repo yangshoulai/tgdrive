@@ -95,7 +95,7 @@ export function registerIndexIpc(ctx: IndexIpcContext) {
     const value = input as {csrf:string;bucket:number;op:string;value?:unknown};
     if (!ctx.config.general.smartIndex) throw new Error("智能索引未开启");
     if (!value || !ctx.indexController || !ctx.transfers?.matches(value.csrf,value.bucket)
-      || !ctx.fromWorkspace(event) && !(ctx.settings.owns(event) && ["status","metrics","preview","start","trial","pause","resume","retryFailed","clear","install","removeModel","stopDownload","knowledge",...["Meaning","Ocr","Speech"].flatMap(name => ["install"+name,"remove"+name,"stop"+name])].includes(value.op)))
+      || !ctx.fromWorkspace(event) && !(ctx.settings.owns(event) && ["status","metrics","preview","start","trial","pause","resume","retryFailed","clear","install","removeModel","stopDownload","knowledge",...["Meaning","Ocr","Speech","Rerank"].flatMap(name => ["install"+name,"remove"+name,"stop"+name])].includes(value.op)))
       throw new Error("请联网登录后使用本机智能索引");
     try { return await ctx.indexController.request({ ...value, confirmed: ctx.settings.owns(event) && (value as { confirmed?: unknown }).confirmed === true }); }
     catch (error) {

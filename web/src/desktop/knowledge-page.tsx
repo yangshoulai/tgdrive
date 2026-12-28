@@ -143,10 +143,12 @@ function KnowledgeDialog({ initial, download, folder: preset, knowledge, onClose
 }
 
 /** 片段较长时从第一个命中的词附近开始显示。 */
-function excerpt(text: string, query: string) {
+/** 只显示命中处前后的文字；开头的【章节】始终保留，否则看不出说的是哪一部分。 */
+function excerpt(source: string, query: string) {
+  const section = /^【[^】\n]*】\n/.exec(source)?.[0] ?? "", text = source.slice(section.length);
   const at = Math.min(...matched(text, query).map(word => text.toLowerCase().indexOf(word)));
   const from = Number.isFinite(at) ? Math.max(0, at - 60) : 0;
-  return (from ? "…" : "") + text.slice(from, from + 260) + (text.length > from + 260 ? "…" : "");
+  return section + (from ? "…" : "") + text.slice(from, from + 260) + (text.length > from + 260 ? "…" : "");
 }
 
 const issueOrder = ["failed","model","waiting","partial","large","unsupported"];
@@ -304,7 +306,7 @@ function Files({ base, invoke, covers, online, tools, choice, setChoice, version
 function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit, onRemove, onOpenFolder, onAskFiles, onSimilar }: Omit<RowTools, "open"> & { initialFilter?:string; base: Base; list: List; knowledge: Knowledge; toolsHost: HTMLElement | null;
   onAsk: (question?:string,items?:Passage[]) => void; onEdit: (download?: boolean) => void; onRemove: () => void }) {
   const { invoke } = knowledge, online = useOnline(), preview = usePreview();
-  const meaning = list.meaning;
+  const meaning = list.meaning, rerank = list.rerank;
   const [choice,setChoice] = useState(initialFilter ?? "");
   const [query, setQuery] = useState(""), [items, setItems] = useState<Passage[]>(), [failure, setFailure] = useState(""), [loading, setLoading] = useState(false);
   const [working, setWorking] = useState(false);
@@ -361,6 +363,9 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
     meaning && !meaning.ready && meaning.busy && <span key="model">正在下载含义模型 {formatBytes(meaning.bytes)} / {formatBytes(meaning.total)}</span>,
     meaning && !meaning.ready && !meaning.busy && meaning.error && <span key="error">{meaning.error}</span>,
     meaning && !meaning.ready && !meaning.busy && <button key="install" type="button" className="kb-link" disabled={working} onClick={() => void act("installMeaning")}>下载 {formatBytes(meaning.total)} 模型，按意思查找</button>,
+    meaning?.ready && rerank && !rerank.ready && rerank.busy && <span key="rerank">正在下载精排模型 {formatBytes(rerank.bytes)} / {formatBytes(rerank.total)}</span>,
+    meaning?.ready && rerank && !rerank.ready && !rerank.busy && rerank.error && <span key="rerank-error">{rerank.error}</span>,
+    meaning?.ready && rerank && !rerank.ready && !rerank.busy && <button key="rerank-install" type="button" className="kb-link" title="查找时逐段判断是否真的相关。在本机运行，多用约 500 MB 内存" disabled={working} onClick={() => void act("installRerank")}>下载 {formatBytes(rerank.total)} 精排模型，让最相关的排在前面</button>,
     origin === "local" && !!base.counts.waiting && <span key="fetch">{base.counts.waiting.toLocaleString()} 份文件等待本机内容，这个知识库设为「不下载」 <button type="button" className="kb-link" onClick={() => onEdit(true)}>改为自动下载</button></span>,
     !!base.counts.model && <button key="engines" type="button" className="kb-link" onClick={() => void appSettings?.open("index")}>安装本机模型，识别图片和录音</button>,
   ].filter(Boolean);
@@ -385,7 +390,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
       <p>{folders.map(path => <button key={path} type="button" className="kb-link" title={`在文件页中打开 ${folderLabel(path)}`} onClick={() => onOpenFolder(path)}><Icon name="folder" size={14} /><span>{path ? path.split("/").filter(Boolean).join(" / ") : "全部文件"}</span></button>)}
         {exclude.length > 0 && <span title={exclude.map(folderLabel).join("\n")}>排除 {exclude.length} 个子文件夹</span>}
         <span>{base.coverage ? `已收录 ${total.toLocaleString()} 份文件` : total ? done === total ? `${total.toLocaleString()} 个文件全部可查找` : `${done.toLocaleString()} / ${total.toLocaleString()} 个文件可查找` : list.busy ? "正在核对文件" : "还没有文件"}</span>
-        <span>{exact ? "精确匹配" : meaning?.ready ? "按关键词和意思查找" : "按关键词查找"}</span>
+        <span>{exact ? "精确匹配" : meaning?.ready ? `按关键词和意思查找${rerank?.ready ? "，结果已精排" : ""}` : "按关键词查找"}</span>
         <span title={access[base.access].hint}>{ASSISTANT[base.access]}</span>
         {list.busy && <span className="kb-busy"><i className="spinner" aria-hidden="true" />正在分析</span>}</p>
       {base.coverage && <p className="kb-coverage" aria-label="知识库覆盖情况">

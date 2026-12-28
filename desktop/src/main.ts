@@ -18,7 +18,7 @@ import { BiometricLogin } from "./biometric-login.js";
 import { createVerifier } from "./verifier.js";
 import { DiskSpace } from "./disk-space.js";
 import { IndexController } from "./indexing/controller.js";
-import { MEANING, ModelFiles, OCR, SPEECH } from "./indexing/models.js";
+import { MEANING, ModelFiles, OCR, RERANK, SPEECH } from "./indexing/models.js";
 import type { Models } from "./indexing/runtime.js";
 import { clean, type IndexLog } from "./indexing/log.js";
 import { indexChange } from "./indexing/changes.js";
@@ -359,7 +359,7 @@ function start() {
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
     const modelFiles = (set?: typeof OCR) => new ModelFiles(app.getPath("userData"), (url,signal,headers) => netFetch(ses,url,{signal,headers,category:"model"}), set);
-    models = { clip: modelFiles(), meaning: modelFiles(MEANING), ocr: modelFiles(OCR), speech: modelFiles(SPEECH) };
+    models = { clip: modelFiles(), meaning: modelFiles(MEANING), ocr: modelFiles(OCR), speech: modelFiles(SPEECH), rerank: modelFiles(RERANK) };
     for (const model of Object.values(models)) model.log = (level, event, detail) => indexLog(level, event, clean(detail));
     let privateAvailable = false;
     store = new LocalStore({

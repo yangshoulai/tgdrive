@@ -1,6 +1,7 @@
 import fs from "node:fs";
-import { CLIP, MEANING, OCR, SPEECH, verifyModel, type ModelSet } from "./models.js";
+import { CLIP, MEANING, OCR, RERANK, SPEECH, verifyModel, type ModelSet } from "./models.js";
 import { cause } from "./log.js";
+import { Unigram } from "./unigram.js";
 import { characters, recognize, type Pixels } from "./ocr.js";
 import { FEATURES, RATE, Transcriber, VAD_FRAME, norm, vocabulary, type Listen } from "./speech.js";
 import type { InferenceSession } from "onnxruntime-node";
@@ -33,7 +34,7 @@ export function tokenize(input: string, vocab: Map<string, number>, max = 52, pa
 }
 
 /** 各套模型的目录。 */
-export type ModelDirs = { clip: string; meaning?: string; ocr?: string; speech?: string };
+export type ModelDirs = { clip: string; meaning?: string; ocr?: string; speech?: string; rerank?: string };
 
 /** 每个模型各自常驻，闲置一段时间后释放；分析图片时搜索文字不会互相卸载模型。 */
 export class Encoder {
@@ -72,6 +73,21 @@ export class Encoder {
     const result = await session.run({ input_ids: new ort.Tensor("int64", ids, shape), attention_mask: new ort.Tensor("int64", mask, shape),
       token_type_ids: new ort.Tensor("int64", new BigInt64Array(ids.length), shape) });
     return unit((result.last_hidden_state.data as Float32Array).slice(0, 512));
+  }
+  private pairs?: Promise<Unigram>;
+  /** 每段文字与问题的相关程度，0–1。逐段计算，不补齐长度，短片段更快。 */
+  async rerank(query: string, texts: string[]) {
+    const dir = this.dirs.rerank ?? "", { ort, session } = await this.session(RERANK, dir, "rerank.onnx");
+    const words = await (this.pairs ??= verifyModel(dir, "tokenizer.json", undefined, RERANK).then(file => new Unigram(fs.readFileSync(file, "utf8"))));
+    const out: number[] = [];
+    for (const text of texts) {
+      const ids = words.pair(query, text, 512), shape = [1, ids.length];
+      const result = await session.run({ input_ids: new ort.Tensor("int64", BigInt64Array.from(ids, BigInt), shape), attention_mask: new ort.Tensor("int64", new BigInt64Array(ids.length).fill(1n), shape) });
+      const value = (result[session.outputNames[0]].data as Float32Array)[0];
+      if (!Number.isFinite(value)) throw new Error("特征无效");
+      out.push(1 / (1 + Math.exp(-value)));
+    }
+    return out;
   }
   async run(input: string | Uint8Array) {
     let result: InferenceSession.OnnxValueMapType, outputs: readonly string[];
@@ -140,7 +156,9 @@ function unit(vec: Float32Array) {
   return vec.map(v => v / norm);
 }
 
-export type Ask = { kind: "clip"; input: string | Uint8Array } | { kind: "meaning"; input: string } | { kind: "ocr"; input: Pixels }
+/** 一个问题和要打分的几段文字。 */
+export type Rerank = { query: string; texts: string[] };
+export type Ask = { kind: "clip"; input: string | Uint8Array } | { kind: "meaning"; input: string } | { kind: "ocr"; input: Pixels } | { kind: "rerank"; input: Rerank }
   /** 一路音频：先送采样，最后一条不带采样，返回全部句子。 */
   | { kind: "speech"; stream: number; samples?: Float32Array };
 
@@ -153,6 +171,7 @@ if (process.parentPort) {
       case "clip": return encoder.run(ask.input);
       case "meaning": return encoder.meaning(ask.input);
       case "ocr": return encoder.text(ask.input);
+      case "rerank": return encoder.rerank(ask.input.query, ask.input.texts);
       case "speech": {
         // 后台分析逐个文件进行，同时只有一路；换了编号说明上一路已经放弃。
         if (listening?.stream !== ask.stream) listening = { stream: ask.stream, work: encoder.listener() };

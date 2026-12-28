@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { VideoSource } from "./video-source.js";
 import { cause, type IndexLog } from "./log.js";
 import { ModelFiles, OCR, SPEECH } from "./models.js";
-import type { Ask, ModelDirs } from "./inference.js";
+import type { Ask, ModelDirs, Rerank } from "./inference.js";
 import type { Pixels } from "./ocr.js";
 import type { Speech } from "./speech.js";
 import { RECOGNIZER } from "../resource-usage.js";
@@ -15,10 +15,10 @@ const UNSUPPORTED = { unsupported: true } as const;
 /** 正在采样的视频。协议处理器随解析分区常驻、只注册一次（重复注册会抛错），解析窗口和 Runtime 重建后继续从这里取。 */
 let playing: VideoSource | undefined;
 /** 本机的几套模型。没有安装文字识别模型时，macOS 改用系统自带的识别。 */
-export type Models = { clip: ModelFiles; meaning?: ModelFiles; ocr?: ModelFiles; speech?: ModelFiles };
+export type Models = { clip: ModelFiles; meaning?: ModelFiles; ocr?: ModelFiles; speech?: ModelFiles; rerank?: ModelFiles };
 /** 识别结果是哪个引擎给出的：装上模型后，系统识别过的文件会重新识别。 */
 export const ENGINES = { ocr: OCR.folder, speech: SPEECH.folder };
-type Input = Uint8Array | string | { source: VideoSource; done?: number[]; pages?: number[] } | { bytes: Uint8Array; pages: number[] };
+type Input = Uint8Array | string | Rerank | { source: VideoSource; done?: number[]; pages?: number[] } | { bytes: Uint8Array; pages: number[] };
 
 /**
  * 推理和非可信文件解码各自隔离。
@@ -72,6 +72,11 @@ export class Runtime {
     if (kind === "text" || kind === "meaning") {
       this.touch();
       return this.embed(input as string, threads, epoch, kind === "meaning");
+    }
+    // 查找时等着用，同样不排在后台分析后面。
+    if (kind === "rerank") {
+      this.touch();
+      return this.ask({ kind, input: input as Rerank }, threads, epoch, 20_000);
     }
     const task = this.pending.then(async () => {
       if (epoch !== this.epoch) throw new Error("已停止");
@@ -153,8 +158,8 @@ export class Runtime {
     if (!this.child || threads && this.threads !== threads && !this.requests.size && !this.speaking) {
       this.child?.kill();
       this.threads = threads ||= 2;
-      const { clip, meaning, ocr, speech } = this.models;
-      const dirs: ModelDirs = { clip: clip.dir, meaning: meaning?.dir, ocr: ocr?.dir, speech: speech?.dir };
+      const { clip, meaning, ocr, speech, rerank } = this.models;
+      const dirs: ModelDirs = { clip: clip.dir, meaning: meaning?.dir, ocr: ocr?.dir, speech: speech?.dir, rerank: rerank?.dir };
       const child = this.child = utilityProcess.fork(asset("inference.js"), [JSON.stringify(dirs), String(threads)],
         { serviceName: RECOGNIZER, stdio: "ignore" });
       child.on("message", (message: { id: number; ok: boolean; value?: unknown; reason?: string }) => {

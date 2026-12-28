@@ -4,6 +4,7 @@
  *   node eval/knowledge/run.mjs --models <目录> --label 改动后 [--dist <另一份 dist>] [--miss]
  *   node eval/knowledge/run.mjs --compare 改动前 改动后
  * --holdout 改用留出的问题（holdout.txt），只在改动定下来以后跑，不要据此调参数。
+ * --rerank 另外评测重排（模型约 296 MB）。--structure 改用结构资料（structure.mjs：Word 的标题、自动编号与表格）。
  * 含义模型（约 23 MB）不存在时下载到 --models；省略 --models 时只测关键词。结果在 output/knowledge-eval/<label>.json。
  * 只衡量「资料有没有找到」，不衡量大模型最后答得对不对。
  */
@@ -13,10 +14,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DOMParser } from "@xmldom/xmldom";
-import { VERSION, sheets, texts } from "./corpus.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url)), out = path.resolve(here, "../../../output/knowledge-eval");
 const args = process.argv.slice(2), option = name => { const i = args.indexOf("--" + name); return i < 0 ? undefined : args[i + 1]; };
+const structure = args.includes("--structure"), { VERSION, sheets, texts, docs = {}, questions } = await import(structure ? "./structure.mjs" : "./corpus.mjs");
 const percent = v => (v * 100).toFixed(0).padStart(4) + "%";
 /** 助手默认取 8 段；界面查找先显示 10 段。这里统一看前 8 段。 */
 const TOP = 8;
@@ -71,7 +72,7 @@ function xlsx(list) {
 }
 
 // ---------- 问题 ----------
-const keys = [...Object.keys(texts), ...Object.keys(sheets)];
+const keys = [texts, sheets, docs].flatMap(Object.keys);
 const only = part => { const found = keys.filter(k => k.includes(part)); if (found.length !== 1) throw new Error(`「${part}」对应 ${found.length} 个文件`); return found[0]; };
 const shown = v => typeof v !== "object" ? String(v) : "date" in v ? new Date((v.date - 25569) * 86400_000).toISOString().slice(0, 10) : Math.round(v.pct * 100) + "%";
 function evidence(raw) {
@@ -90,7 +91,7 @@ function evidence(raw) {
   if (!texts[key].includes(text)) throw new Error("资料里没有这段原文：" + raw);
   return { key, test: value => value.includes(text) };
 }
-const cases = fs.readFileSync(path.join(here, args.includes("--holdout") ? "holdout.txt" : "cases.txt"), "utf8").split("\n").filter(l => l.trim() && !l.startsWith("#")).map(line => {
+const cases = questions ?? fs.readFileSync(path.join(here, args.includes("--holdout") ? "holdout.txt" : "cases.txt"), "utf8").split("\n").filter(l => l.trim() && !l.startsWith("#")).map(line => {
   const [group, question, terms, proof = ""] = line.split("|").map(s => s.trim());
   return { group, question, terms: terms.split(","), proof: proof ? proof.split(" ; ").map(evidence) : [] };
 });
@@ -99,7 +100,7 @@ const cases = fs.readFileSync(path.join(here, args.includes("--holdout") ? "hold
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kb-eval-"));
 process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
 const db = new Catalog(path.join(dir, "kb.db"), randomBytes(32));
-const p = policy({ roots: ["库/"], exclude: [], kinds: ["text", "spreadsheet"], cap: 512, threads: 4 });
+const p = policy({ roots: ["库/"], exclude: [], kinds: ["text", "spreadsheet", "document"], cap: 512, threads: 4 });
 const { list } = saveBase([], { name: "评测", folders: ["库/"], exclude: [], access: "always", origin: "local" });
 const source = (key, kind) => ({ key: "库/" + key, kind, etag: "v-" + key, size: 9, source: key, media: {}, assets: [] });
 for (const [key, text] of Object.entries(texts)) db.record(p, source(key, "text"), "s", { text: { state: "ready", parts: splitText(text) } });
@@ -107,26 +108,38 @@ for (const [key, book] of Object.entries(sheets)) {
   const { pages } = await documentText("spreadsheet", xlsx(book));
   db.record(p, source(key, "spreadsheet"), "s", { text: { state: "ready", parts: pages.flatMap((text, i) => splitText(text, undefined, i + 1)) } });
 }
-let encode;
+for (const [key, files] of Object.entries(docs)) {
+  const { pages } = await documentText("document", zip(files));
+  db.record(p, source(key, "document"), "s", { text: { state: "ready", parts: splitText(pages[0]) } });
+}
+let encode, judge;
 if (option("models")) {
-  const { MEANING, ModelFiles } = await load("models.js"), { Encoder } = await load("inference.js");
+  const { MEANING, RERANK, ModelFiles } = await load("models.js"), { Encoder } = await load("inference.js");
   fs.mkdirSync(option("models"), { recursive: true });
   const model = new ModelFiles(fs.realpathSync.native(option("models")), (url, signal, headers) => fetch(url, { signal, headers }), MEANING);
   await model.prepare(true);
   if (!model.status().ready) throw new Error("含义模型没有就绪：" + model.status().error);
-  const encoder = new Encoder({ clip: model.dir, meaning: model.dir }, 4);
+  let rerank;
+  if (args.includes("--rerank")) {
+    rerank = new ModelFiles(fs.realpathSync.native(option("models")), (url, signal, headers) => fetch(url, { signal, headers }), RERANK);
+    await rerank.prepare(true);
+    if (!rerank.status().ready) throw new Error("重排模型没有就绪：" + rerank.status().error);
+  }
+  const encoder = new Encoder({ clip: model.dir, meaning: model.dir, rerank: rerank?.dir }, 4);
+  if (rerank) judge = query => texts => encoder.rerank(query, texts);
   encode = text => encoder.meaning(text);
   for (const { cid, file } of db.meaningQueue(p, list)) { const vecs = []; for (const text of db.meaningTexts(p, file)) vecs.push(await encode(text)); db.saveMeaning(cid, vecs); }
 }
 
 // ---------- 检索 ----------
 /** 「助手」用整理过的关键词加完整问题；「直接查找」是用户把整句话输进知识库的搜索框。 */
-const modes = { "助手（关键词）": [c => c.terms, false], "直接查找（关键词）": [c => [c.question], false], ...(encode ? { "助手（关键词＋含义）": [c => c.terms, true], "直接查找（关键词＋含义）": [c => [c.question], true] } : {}) };
+const modes = { "助手（关键词）": [c => c.terms, false], "直接查找（关键词）": [c => [c.question], false], ...(encode ? { "助手（关键词＋含义）": [c => c.terms, true], "直接查找（关键词＋含义）": [c => [c.question], true] } : {}),
+  ...(judge ? { "助手（重排）": [c => c.terms, true, true], "直接查找（重排）": [c => [c.question], true, true] } : {}) };
 const results = {};
-for (const [mode, [terms, semantic]] of Object.entries(modes)) {
+for (const [mode, [terms, semantic, ranked]] of Object.entries(modes)) {
   results[mode] = [];
   for (const c of cases) {
-    const started = performance.now(), rows = (await db.passages(p, list, terms(c), () => false, semantic ? await encode(c.question) : undefined)).slice(0, TOP), ms = performance.now() - started;
+    const started = performance.now(), rows = (await db.passages(p, list, terms(c), () => false, semantic ? await encode(c.question) : undefined, false, ranked ? judge(c.question) : undefined)).slice(0, TOP), ms = performance.now() - started;
     const ranks = c.proof.map(e => rows.findIndex(r => r.file.key === "库/" + e.key && e.test(r.text)) + 1);
     results[mode].push({ group: c.group, question: c.question, found: c.proof.length ? ranks.every(Boolean) : !rows.length, first: ranks.length ? Math.min(...ranks.map(r => r || Infinity)) : 0,
       returned: rows.length, ms, top: rows.slice(0, 3).map(r => r.file.key.slice(2)) });

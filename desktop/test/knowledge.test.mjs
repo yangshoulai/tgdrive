@@ -8,7 +8,7 @@ import { Worker } from "node:worker_threads";
 import { setTimeout as wait } from "node:timers/promises";
 import { Catalog, policy, splitText } from "../dist/indexing/catalog.js";
 import { Channel } from "../dist/engine/channel.js";
-import { blend, blocks, chunks, expand, fuse, inside, mask, overview, rank, read, saveBase, withHeaders } from "../dist/indexing/knowledge.js";
+import { blend, blocks, chunks, expand, fuse, inside, mask, overview, rank, read, saveBase, withColumns, withHeaders, withSections } from "../dist/indexing/knowledge.js";
 
 const item = (key,kind="text",size=8)=>({key,kind,etag:"v1-"+key,size,source:key,media:{},assets:[]});
 const base = {name:"合同",folders:["docs/合同/"],exclude:[],access:"always",origin:"local"};
@@ -76,6 +76,39 @@ test("升级后只重读表格：读完之前照常能查，含义重新计算",
   assert.deepEqual(db.meaningQueue(p,list).map(x=>x.file.key),[xls.key]);
   db.record(p,xls,"s",{text:{state:"ready",parts:splitText("年假天数 2024-01-01",undefined,1)}});
   assert.deepEqual(db.plan(p,xls,false),[]);
+});
+
+test("章节：片段带上所在章节与正文表格的表头，标题处另起一段；代码块与目录不算标题", ()=>{
+  const long=n=>Array.from({length:6},(_,i)=>`这一段说明第 ${n} 款产品的第 ${i} 项使用要求，摆放、通风、接地和冷却都要按照说明进行，不要自行拆机。`);
+  const doc=blocks(splitText(["# 甲产品","## 使用",...long(1),"## 保修","保修十八个月。","# 乙产品","## 保修",...long(2),"保修三十个月。","型号\t价格\t库存",...Array.from({length:40},(_,i)=>`B-${i}\t${i*7} 元\t${i}`)].join("\n")));
+  const list=withSections(doc,true,true), parts=chunks(list);
+  assert(list.every(b=>!b.text.startsWith("#")),"解析时写的 # 只用来分段"); assert(parts.every(c=>!("head" in c) && !("level" in c)));
+  const at=parts.find(c=>c.text.includes("保修三十个月")); assert.match(at.text,/乙产品/); assert.doesNotMatch(at.text,/甲产品/);
+  const tail=parts.at(-1); assert.equal(tail.text.slice(0,tail.lead),"【乙产品 › 保修】\n型号\t价格\t库存\n");
+  assert.equal(list.find(b=>b.text==="保修十八个月。").head,"【甲产品 › 保修】");
+  assert.match(read(list,{offset:4},300).segments[0].text,/^【甲产品 › 使用】\n/,"从中间续读也带章节");
+  // Markdown 保留原文的 #，代码块里的注释不是标题。
+  const md=withSections(blocks(splitText("# 部署\n```\n# 先停服务\nstop\n```\n之后启动")),true,false);
+  assert.equal(md[0].text,"# 部署"); assert.deepEqual(md.slice(1).map(b=>b.head),Array(5).fill("【部署】"));
+  // 没有样式的纯文字按「第几章」认；连着的几行是目录；# 开头的行不当标题。
+  const txt=withSections(blocks(splitText("第一章 收费\n第二章 车辆\n第三章 装修\n第一章 收费\n# 注释\n物业费每季度交一次")),false,false);
+  assert.deepEqual(txt.map(b=>b.level ?? 0),[0,0,0,0,0,0],"目录后紧跟的第一章也并在目录里");
+  assert.equal(withSections(blocks(splitText("说明\n第一章 收费\n# 注释\n物业费每季度交一次")),false,false).at(-1).head,"【第一章 收费】");
+  assert.equal(withColumns(blocks(splitText("姓名,部门,工位\n张三,技术部,A1\n李四,市场部,B2"))).at(-1).head,"姓名,部门,工位");
+  assert.equal(withColumns(blocks(splitText("1,2,3\n4,5,6"))).at(-1).head,undefined);
+});
+
+test("升级后只重读有结构的文档，表格与文本不动；搜索结果不显示标题记号", async t=>{
+  const file=path.join(tmp(t),"layout.db"), key=randomBytes(32), p=policy({roots:["docs/"],exclude:[],kinds:["text","document","pdf"],cap:512,threads:2});
+  let db=new Catalog(file,key);
+  const list=[item("docs/a.docx","document"),item("docs/b.pdf","pdf"),item("docs/c.txt")];
+  for (const f of list) db.record(p,f,"s",{text:{state:"ready",parts:splitText("旧的文字",undefined,f.kind==="pdf"?1:undefined)}});
+  db.set("versions","x"); db.set("layout",0); db.close();
+  db=new Catalog(file,key); t.after(()=>db.close());
+  assert.deepEqual(list.map(f=>db.plan(p,f,false)),[["text"],["text"],[]]);
+  db.record(p,list[0],"s",{text:{state:"ready",parts:splitText("## 第二条 付款期限\n三十日内付清")}});
+  assert.deepEqual(db.plan(p,list[0],false),[]);
+  const hits=JSON.stringify(await db.search(p,{q:"付款期限"},null,()=>false)); assert.match(hits,/第二条 付款期限/); assert.doesNotMatch(hits,/## /);
 });
 
 test("长篇概览：目录可直接续读，抽样覆盖开头到结局，长度随上限收紧，目录页不当作章节", ()=>{

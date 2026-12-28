@@ -20,6 +20,12 @@ export const MEANING: ModelSet = { folder: "bge-small-zh-v1.5-q8", files: {
   "meaning.onnx": { url: bge + "onnx/model_quantized.onnx", size: 24010842, digest: "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc" },
   "vocab.txt": { url: bge + "vocab.txt", size: 109540, digest: "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c" },
 } };
+const reranker = "https://huggingface.co/Xenova/bge-reranker-base/resolve/280bcc27a84e0b898c251e06fddb25171bd9b101/";
+/** 知识库查找的精排：BAAI/bge-reranker-base（MIT）的 int8 量化 ONNX，逐段判断与问题是否真的相关。 */
+export const RERANK: ModelSet = { folder: "bge-reranker-base-q8", files: {
+  "rerank.onnx": { url: reranker + "onnx/model_quantized.onnx", size: 279301077, digest: "dd98f3e67837d23210a6b7550c08cced4f61845b940ac45be3565840a10f3244" },
+  "tokenizer.json": { url: reranker + "tokenizer.json", size: 17098079, digest: "48564c5c7d3fa64d85d95e65414a542385f88b0f128fd8d4163fd7a57f2be05c" },
+} };
 
 const paddle = (name: string, revision: string) => `https://huggingface.co/PaddlePaddle/PP-OCRv6_small_${name}_onnx/resolve/${revision}/`;
 const DET = paddle("det", "28fe5895c24fd108c19eb3e8479f4ab385fbfc62"), REC = paddle("rec", "b8f84f0b80c529de40b4fbb3544b84fa7233a513");

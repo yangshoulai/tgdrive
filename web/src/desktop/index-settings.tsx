@@ -54,7 +54,7 @@ export function IndexSettings({session}:{session:api.Session}) {
   return <div className="ix-settings">{master}<IndexSettingsBody session={session} /></div>;
 }
 
-type ModelName = "Meaning"|"Ocr"|"Speech";
+type ModelName = "Meaning"|"Ocr"|"Speech"|"Rerank";
 type Ask = "start"|"trial"|"install"|"removeModel"|"clear"|`install${ModelName}`|`remove${ModelName}`;
 const samePolicy = (a:Policy,b:Policy)=>(Object.keys(blank) as (keyof Policy)[]).every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]));
 /** 关闭后会删除已有识别结果的方式（worker 的 prune 按 visibleAnalyzers 撤下，两种视频采样共用同一份画面）。 */
@@ -93,7 +93,7 @@ function ScopeImpact({previous,policy:p,bases}:{previous?:Policy;policy:Policy;b
 
 function ResourceUsage({status:s,policy:p}:{status:Status;policy:Policy}) {
   const cap = p.cap*1024**2;
-  const models = [s.models,s.meaning,s.ocr,s.speech].reduce((sum,m)=>sum+(m?.ready ? m.total : m?.bytes ?? 0),0);
+  const models = [s.models,s.meaning,s.ocr,s.speech,s.rerank].reduce((sum,m)=>sum+(m?.ready ? m.total : m?.bytes ?? 0),0);
   return <div className="ix-scope ix-usage">
     <div className="ix-between"><strong>索引占用 {formatBytes(s.bytes)} / {formatBytes(cap)}</strong>
       <span>模型约 {formatBytes(models)} · {p.threads} 个推理线程</span></div>
@@ -219,7 +219,7 @@ function IndexSettingsBody({session}:{session:api.Session}) {
   const update=(change:Partial<Policy>)=>{setDraft({...p,...change});setEstimate(undefined);};
   const setKinds=(next:string[])=>update({kinds:Object.keys(kinds).filter(k=>next.includes(k))});
   const inspect=async()=>{setChecking(true);try{setEstimate(await invoke("preview",p) as Estimate)}catch(e){toast.error(explain(e))}finally{setChecking(false)}};
-  const model = s?.models, meaning = s?.meaning;
+  const model = s?.models, meaning = s?.meaning, rerank = s?.rerank;
   const ocr = s?.ocr, speech = s?.speech;
   // Windows 要先下载模型，打开开关时顺便询问。
   const recognize = (change:Partial<Policy>, m:ModelState|undefined, install:Ask)=>{
@@ -307,6 +307,8 @@ function IndexSettingsBody({session}:{session:api.Session}) {
           text={"识别普通话、粤语、英语、日语和韩语，自动判断语种。"}/>}
         {meaning && <ModelRow icon="book" title="文字含义模型" name="bge-small-zh" text="知识库按意思查找，换一种说法也能找到。" state={meaning}
           onAsk={remove=>setAsking(remove?"removeMeaning":"installMeaning")} onStop={()=>void run("stopMeaning")}/>}
+        {rerank && <ModelRow icon="sort" title="查找精排模型" name="bge-reranker-base" text="知识库查找时逐段判断是否真的相关，最相关的排在前面，资料里没有答案时少返回无关内容。" state={rerank}
+          onAsk={remove=>setAsking(remove?"removeRerank":"installRerank")} onStop={()=>void run("stopRerank")}/>}
         <p className="ix-model-note">从 Hugging Face 下载，在这台电脑上运行，文件内容不会上传。</p>
       </div>
     </section>
@@ -352,6 +354,10 @@ function IndexSettingsBody({session}:{session:api.Session}) {
       description="从 Hugging Face 下载约 23 MB 的 bge-small-zh 模型和词表，用于知识库按意思查找。计算在本机进行，文字不会上传。"/>}
     {asking==="removeMeaning" && <ConfirmDialog title="卸载文字含义模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeMeaning")}
       description="知识库恢复为只按关键词查找。这台电脑上的其他账号也将无法使用它，已计算的数据保留。"/>}
+    {asking==="installRerank" && rerank && <ConfirmDialog danger={false} title="下载查找精排模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installRerank")}
+      description={`从 Hugging Face 下载约 ${formatBytes(rerank.total)} 的 bge-reranker-base 模型。计算在本机进行，文字不会上传，已有的分析不用重做。查找时会多用约 500 MB 内存，每次多等零点几秒，较慢的电脑更久一些。`}/>}
+    {asking==="removeRerank" && <ConfirmDialog title="卸载查找精排模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeRerank")}
+      description="知识库仍可按关键词和意思查找，只是不再精排。这台电脑上的其他账号也将无法使用它。"/>}
     {asking==="installOcr" && ocr && <ConfirmDialog danger={false} title="下载图片文字模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installOcr")}
       description={`从 Hugging Face 下载约 ${formatBytes(ocr.total)} 的 PP-OCRv6 模型和字表。识别在本机进行，图片不会上传。${s.builtin?"安装后会用它重新识别本机已有的图片，完成前原来的结果照常可以搜索。":""}`}/>}
     {asking==="installSpeech" && speech && <ConfirmDialog danger={false} title="下载语音识别模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installSpeech")}

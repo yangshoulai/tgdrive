@@ -15,7 +15,7 @@ export type Status = { dependencies?:Dependency[]; remainingSeconds?:number; rev
   counts:Record<string,number>; bytes:number; saved?:{id:string;name:string;query:Record<string,unknown>}[]; message:string; busy:boolean;
   models:ModelState; meaning?:ModelState;
   /** 文字与语音识别模型。builtin 表示没装文字识别模型时可以用系统自带的（macOS）。 */
-  ocr?:ModelState; speech?:ModelState; builtin?:boolean };
+  ocr?:ModelState; speech?:ModelState; /** 知识库查找的精排，beta.79 起。 */ rerank?:ModelState; builtin?:boolean };
 export const kinds:Record<string,string> = {image:"图片",text:"文本与代码",pdf:"PDF",document:"Office 文档",spreadsheet:"表格",presentation:"演示文稿",epub:"EPUB",snapshot:"网页快照",archive:"归档目录",audio:"音频",video:"视频"};
 export { explain, states };
 export function useIndex(session:api.Session, settings=false) {
@@ -35,7 +35,7 @@ export function useIndex(session:api.Session, settings=false) {
     catch (e) { setError(explain(e)); }
   },[invoke,settings]);
   // 分析或下载模型时每 1.5 秒刷新进度，空闲时放慢到 10 秒。
-  const busy = !!(status?.busy || status?.models.busy || status?.meaning?.busy || status?.ocr?.busy || status?.speech?.busy);
+  const busy = !!(status?.busy || status?.models.busy || status?.meaning?.busy || status?.ocr?.busy || status?.speech?.busy || status?.rerank?.busy);
   useEffect(()=>{
     const off = onIndexReset?.(()=>{ epoch.current++; setStatus(undefined); });
     const updated = onIndexUpdated?.(refresh);
