@@ -22,7 +22,6 @@ import random
 import shlex
 import re
 import time
-from datetime import datetime
 from urllib.parse import urlsplit
 
 from ..errors import NotFoundError
@@ -1177,11 +1176,11 @@ def _knowledge_key(ctx: ToolContext, value: object) -> str:
 def _knowledge_file(ctx: ToolContext, key: str) -> tuple[str, str]:
     """当前版本与修改时间。时间由服务端给出，模型据此判断几份说法不同的资料哪份更新。"""
     info = ctx.objects.head_object(Scope(ctx.bucket_id, ""), key)
-    return info.etag, _modified(info.modified_at)
+    return info.etag, _modified(ctx, info.modified_at)
 
 
-def _modified(stamp: float) -> str:
-    return datetime.fromtimestamp(stamp).isoformat(sep=" ", timespec="minutes")
+def _modified(ctx: ToolContext, stamp: float) -> str:
+    return ctx.moment(stamp).isoformat(sep=" ", timespec="minutes")
 
 
 class _Citations:
@@ -1462,7 +1461,7 @@ async def knowledge_files(ctx: ToolContext, args: dict) -> ToolOutput:
             continue
         # 旧外壳没有版本号，只能确认当前路径和大小，不能把旧分析状态或类型当成当前版本。
         verified = "etag" in item
-        files.append({"path": "/" + key, "size": current[1], "modified": _modified(current[2]),
+        files.append({"path": "/" + key, "size": current[1], "modified": _modified(ctx, current[2]),
                       "type": item.get("kind") if verified and item.get("kind") in _KNOWLEDGE_KINDS else None,
                       "status": _KNOWLEDGE_STATES.get(item.get("state")) if verified else None})
     return ToolOutput({"knowledge_bases": _knowledge_bases(value.get("bases")), "total": total, "files": files,

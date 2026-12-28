@@ -115,6 +115,11 @@ class ToolContext:
     memory: object | None = None
     draw: Callable[[dict, bytes | None, int], Awaitable[tuple[list[dict], str | None]]] | None = None
 
+    def moment(self, stamp: float) -> datetime:
+        """时间戳换成用户时区的时间，不带时区后缀；用户时区写在系统提示词里。服务器常在 UTC，不要直接用 datetime.fromtimestamp。"""
+        zone = ZoneInfo(self.environment["timezone"]) if self.environment.get("timezone") else None
+        return datetime.fromtimestamp(stamp, zone).replace(tzinfo=None)
+
     @property
     def db(self):
         return self.objects.metadata.db
@@ -512,14 +517,18 @@ def _str(args: dict, name: str, *, limit: int = 256) -> str:
     return unicodedata.normalize("NFC", value.strip())
 
 
-def _time(value: object, name: str) -> float | None:
+def _time(ctx: ToolContext, value: object, name: str) -> float | None:
+    """没有写时区的时间按用户时区理解。"""
     if value is None or value == "":
         return None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value.strip()).timestamp()
+            when = datetime.fromisoformat(value.strip())
+            if when.tzinfo is None and ctx.environment.get("timezone"):
+                when = when.replace(tzinfo=ZoneInfo(ctx.environment["timezone"]))
+            return when.timestamp()
         except ValueError:
             pass
     raise ToolError(f"参数 {name} 不正确：请使用 YYYY-MM-DD 或 ISO 8601 时间")
@@ -543,7 +552,7 @@ def _file(ctx: ToolContext, row) -> dict:
     key = row["key"]
     return {"path": ctx.display(key), "name": key.rsplit("/", 1)[-1], "size": row["size"],
             "type": row["content_type"] or None,
-            "modified": datetime.fromtimestamp(row["modified_at"]).isoformat(timespec="seconds")}
+            "modified": ctx.moment(row["modified_at"]).isoformat(timespec="seconds")}
 
 
 def _files(ctx: ToolContext, rows, *, details: bool = False) -> list[dict]:
@@ -864,7 +873,7 @@ async def get_file_info(ctx: ToolContext, args: dict) -> ToolOutput:
         if not exists and folder:
             raise ToolError(f"找不到 {raw}")
         return {"path": ctx.display(folder), "kind": "folder", "files": int(stats[0]), "size": int(stats[1]),
-                "last_modified": datetime.fromtimestamp(stats[2]).isoformat(timespec="seconds") if stats[2] else None,
+                "last_modified": ctx.moment(stats[2]).isoformat(timespec="seconds") if stats[2] else None,
                 "public": bool(marker is not None and marker["public_token"])}
 
     info = await _thread(ctx, read)
@@ -955,7 +964,7 @@ async def search_files(ctx: ToolContext, args: dict) -> ToolOutput:
             where.append(f"size{op}?")
             params.append(_int(args, name, 0, 0, 2**62))
     for name, op in (("modified_after", ">="), ("modified_before", "<")):
-        value = _time(args.get(name), name)
+        value = _time(ctx, args.get(name), name)
         if value is not None:
             where.append(f"modified_at{op}?")
             params.append(value)
@@ -1034,8 +1043,9 @@ async def storage_stats(ctx: ToolContext, args: dict) -> ToolOutput:
                 expression = (f"CASE WHEN instr(substr(key,{start}),'/')>0 THEN substr(key,{start},instr(substr(key,{start}),'/')) "
                               "ELSE '(当前目录)' END")
             else:
-                expression = "strftime('%Y', modified_at, 'unixepoch', 'localtime')" if group == "year" \
-                    else "strftime('%Y-%m', modified_at, 'unixepoch', 'localtime')"
+                form = "%Y" if group == "year" else "%Y-%m"
+                ctx.db.create_function("tg_period", 1, lambda stamp: ctx.moment(stamp or 0).strftime(form), deterministic=True)
+                expression = "tg_period(modified_at)"
             order = "grp DESC" if group in ("year", "month") else "size DESC"
             rows = ctx.db.execute(f"SELECT {expression} AS grp, COUNT(*) AS files, COALESCE(SUM(size),0) AS size FROM objects "
                                   f"WHERE {base} GROUP BY grp ORDER BY {order} LIMIT ?", (*params, max_groups + 1)).fetchall()
@@ -1188,8 +1198,8 @@ async def list_trash(ctx: ToolContext, args: dict) -> ToolOutput:
     rows = await _thread(ctx, read)
     items = [{"id": row["id"], "original_path": ctx.display(row["original_path"]), "folder": bool(row["is_folder"]),
               "size": row["size"], "items": row["item_count"],
-              "deleted": datetime.fromtimestamp(row["deleted_at"]).isoformat(timespec="seconds"),
-              "purge_at": datetime.fromtimestamp(row["deleted_at"] + TRASH_DAYS * 86400).isoformat(timespec="seconds")}
+              "deleted": ctx.moment(row["deleted_at"]).isoformat(timespec="seconds"),
+              "purge_at": ctx.moment(row["deleted_at"] + TRASH_DAYS * 86400).isoformat(timespec="seconds")}
              for row in rows[:limit]]
     next_cursor = f"{rows[limit - 1]['deleted_at']!r}|{rows[limit - 1]['id']}" if len(rows) > limit else None
     return ToolOutput({"entries": items, "next_cursor": next_cursor}, f"{len(items)}{'+' if next_cursor else ''} 个条目",
@@ -1205,7 +1215,7 @@ async def trash_stats(ctx: ToolContext, args: dict) -> ToolOutput:
         return ctx.db.execute(f"SELECT COUNT(*), COALESCE(SUM(size),0), MIN(deleted_at) FROM trash WHERE {where}", params).fetchone()
 
     row = await _thread(ctx, read)
-    earliest = datetime.fromtimestamp(row[2] + TRASH_DAYS * 86400).isoformat(timespec="seconds") if row[2] else None
+    earliest = ctx.moment(row[2] + TRASH_DAYS * 86400).isoformat(timespec="seconds") if row[2] else None
     return ToolOutput({"entries": int(row[0]), "size": int(row[1]), "earliest_purge_at": earliest, "retention_days": TRASH_DAYS},
                       f"{int(row[0])} 个条目 · {_fmt(int(row[1]))}")
 
@@ -1230,7 +1240,7 @@ async def list_public_links(ctx: ToolContext, args: dict) -> ToolOutput:
     for row in rows[:limit]:
         items.append({"path": ctx.display(row["key"]), "kind": "folder" if row["key"].endswith("/") else "file",
                       "size": row["size"], "has_password": bool(row["public_password"]),
-                      "expires": datetime.fromtimestamp(row["public_expires_at"]).isoformat(timespec="seconds") if row["public_expires_at"] else None,
+                      "expires": ctx.moment(row["public_expires_at"]).isoformat(timespec="seconds") if row["public_expires_at"] else None,
                       "downloads": int(row["public_downloads"] or 0)})
     next_cursor = ctx.display(rows[limit - 1]["key"]) if len(rows) > limit else None
     return ToolOutput({"items": items, "next_cursor": next_cursor}, f"{len(items)} 项", items=len(items))

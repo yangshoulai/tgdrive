@@ -59,7 +59,7 @@ export function useLocalStates(entries: Entry[], refresh = 0) {
       let changed = !last || versions.size !== last.versions.size;
       for (const item of missing) {
         const old = last?.states[item.path], value = next[item.path];
-        if (old && old.state === value?.state && old.progress === value.progress && old.error === value.error) next[item.path] = old;
+        if (old && old.state === value?.state && old.progress === value.progress && old.error === value.error && old.synced === value.synced) next[item.path] = old;
         else changed = true;
       }
       previous.current = { revision, refresh, versions, states: next };
@@ -74,7 +74,7 @@ export function useLocalStates(entries: Entry[], refresh = 0) {
 export function useMediaBadges(files: api.FileItem[]): (file: api.FileItem) => ReactNode {
   const entries = useMemo<Entry[]>(() => files.map(file => ({ kind: "file", key: file.key, file })), [files]);
   const states = useLocalStates(entries);
-  return file => states[file.key] && states[file.key].state !== "cloud" ? <LocalBadge state={states[file.key]} overlay /> : null;
+  return file => states[file.key] && (states[file.key].state !== "cloud" || states[file.key].synced) ? <LocalBadge state={states[file.key]} overlay /> : null;
 }
 
 /** 列表最后一列、网格封面右下角的状态图标。仅云端的文件夹不显示。 */
@@ -82,7 +82,7 @@ export function LocalBadge({ state, folder = false, overlay = false }: { state: 
   if (!localStore || !state) return null;
   if (state.state === "cloud" && folder) return null;
   const { label, glyph } = describe(state);
-  return <span className={`dk-local is-${state.state}${state.error ? " has-error" : ""}${overlay ? " is-overlay" : ""}`} title={label} aria-label={label} role="img">{glyph}</span>;
+  return <span className={`dk-local is-${state.synced ? "available" : state.state}${state.error ? " has-error" : ""}${overlay ? " is-overlay" : ""}`} title={label} aria-label={label} role="img">{glyph}</span>;
 }
 
 function describe(state: LocalState) {
@@ -91,7 +91,7 @@ function describe(state: LocalState) {
     return { label: state.error ? `始终保留：${state.error}` : `始终保留：正在保存 ${percent}%`, glyph: <Ring value={state.progress} /> };
   }
   if (state.state === "pinned") return { label: "始终保留", glyph: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor" /><path d="M4.8 8.2 7 10.3l4.2-4.6" fill="none" stroke="var(--surface, #fff)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg> };
-  if (state.state === "available") return { label: "本机可用", glyph: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M5.2 8.2 7.1 10l3.7-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg> };
+  if (state.state === "available" || state.synced) return { label: state.synced ? "本机可用（在同步文件夹里）" : "本机可用", glyph: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M5.2 8.2 7.1 10l3.7-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg> };
   return { label: "仅云端", glyph: <Icon name="cloud" size={14} /> };
 }
 
@@ -115,7 +115,7 @@ export async function localImageCopies(files: api.FileItem[], signal?: AbortSign
   if (!localStore || !items.length) return new Set();
   const states: Record<string, LocalState> = await localStore.states(items);
   if (signal?.aborted) return new Set();
-  return new Set(Object.entries(states).filter(([, value]) => value.state === "available"
+  return new Set(Object.entries(states).filter(([, value]) => value.state === "available" || value.synced
     || (value.state === "pinned" && (value.progress === undefined || value.progress >= 1))).map(([key]) => key));
 }
 
@@ -157,13 +157,14 @@ export function LocalCard({ entry, state }: { entry: Entry; state: LocalState | 
   const folder = entry.kind === "folder";
   const text = current.state === "pinned"
     ? current.progress !== undefined ? (current.error ?? `正在保存到本机 ${Math.round(current.progress * 100)}%`) : folder ? "文件夹里的文件会始终保留在本机，新增和变化的文件在后台保存。" : "断网也能打开，不会被自动移除。"
+    : current.synced ? "在同步文件夹里，直接打开本机的原文件，断网也能用。"
     : current.state === "available" ? "已保存在本机，可以直接打开。空间不足时会自动移除最久没用的文件。"
     : folder ? "打开过的文件会保存在本机。" : "只在云端，打开时会从服务器读取。";
   const act = async (action: LocalAction) => { if (busy.current) return; busy.current = true; try { await runLocalAction(action, [entry]); } finally { busy.current = false; } };
   return <div className="dk-ins-row">
     <LocalBadge state={current} />
     <div>
-      <strong>{current.state === "pinned" ? "始终保留" : current.state === "available" ? "本机可用" : folder ? "没有始终保留" : "仅云端"}</strong>
+      <strong>{current.state === "pinned" ? "始终保留" : current.state === "available" || current.synced ? "本机可用" : folder ? "没有始终保留" : "仅云端"}</strong>
       <p>{text}</p>
       {current.state === "pinned" && current.progress !== undefined && <Progress value={current.progress * 100} tone={current.error ? "warning" : "success"} label="保存进度" />}
     </div>

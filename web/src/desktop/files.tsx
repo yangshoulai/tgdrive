@@ -159,7 +159,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   }, [online, sorted, visible, selected, selectedEntries]);
   const local = useLocalStates(stateTargets, localRefresh);
   // 文件夹不淡化：去过的文件夹离线时也能浏览（目录记录）。
-  const offlineOnly = (key: string) => !online && !key.endsWith("/") && local[key]?.state === "cloud";
+  const offlineOnly = (key: string) => !online && !key.endsWith("/") && local[key]?.state === "cloud" && !local[key].synced;
 
   useLayoutEffect(() => {
     menu.reset();

@@ -673,6 +673,26 @@ test("PDF 按版面还原：表格分列、大字短行是标题、续行与上�
   assert.deepEqual(pdfText([[],[run("只有一页有字",0,0)]]),["","只有一页有字"]);
 });
 
+test("PDF 同一行的文字按字体分开写时按位置重排，分栏不串行，网址不当标题", async ()=>{
+  const {pdfText}=await import("../dist/indexing/documents.js");
+  const run=(str,x,y,size=10,width=[...str].reduce((n,c)=>n+(c>"\u2e80"?1:.5),0)*size)=>({str,x,y,width,size,eol:false}), end={str:"",x:0,y:0,width:0,size:0,eol:true};
+  // 先写英文和数字，再补中文；「/」单独写时，解析器把两边连成一块、中间补一个空格。
+  const page=[run("5、",40,600),end,run("16",150,700),run("log",200,700),run("号机器，留下",160,700,10,40),run("2、安装包复制到第",40,700,10,109),run("，改名",216,700),end,
+    run("http://10.1.1.1/a.git",90,740,16),run("1、git：",40,740,16,50),end,run("/",70,660,10,3),run("商品类 套餐列表",40,660,10,73),end,run("检查结果",52,600),end,run("部署说明",40,780,24),end];
+  assert.deepEqual(pdfText([page])[0].split("\n"),["# 部署说明","1、git：http://10.1.1.1/a.git","2、安装包复制到第16号机器，留下log，改名","商品类/套餐列表","5、检查结果"]);
+  // 按文件顺序就能读通的页面不动：公式里零星的倒序、从右往左的文字、旋转的水印。
+  const lines=Array.from({length:12},(_,i)=>[run("第"+i+"行正文",40,700-i*20),end]).flat();
+  assert.equal(pdfText([[...lines,run("b",60,300),run("a",55,300),end]])[0].split("\n").at(-1),"ba");
+  assert.equal(pdfText([[run("שלום",80,300,10,20),run("עולם",55,300,10,20),end]])[0],"שלוםעולם");
+  assert.equal(pdfText([[{...run("乙",60,300),turned:true},{...run("甲",50,300),turned:true}]])[0],"乙甲");
+  // 分栏的页面打散后仍先读完左栏；同样打散的表格按行读。
+  const rows=Array.from({length:6},(_,i)=>i), split=(text,x,y)=>[run(text.slice(6),x+55,y),run(text.slice(0,6),x,y)];
+  const columns=pdfText([rows.flatMap(i=>[...split("左栏第"+i+"行写满整栏的正文内容",40,700-i*20),...split("右栏第"+i+"行写满整栏的正文内容",260,700-i*20)])])[0].split("\n");
+  assert.deepEqual(columns,[...rows.map(i=>"左栏第"+i+"行写满整栏的正文内容"),...rows.map(i=>"右栏第"+i+"行写满整栏的正文内容")]);
+  const table=pdfText([rows.flatMap(i=>[run("元",60,700-i*20),run(i+"0",50,700-i*20),run("已付",260,700-i*20)])])[0].split("\n");
+  assert.deepEqual(table,rows.map(i=>i+"0元\t已付"));
+});
+
 test("转写途中暂停、开始播放不丢已完成的结果；装上模型后补做；试跑后不自动扫描", async t=>{
   const files=["a","b","c","d"].map(n=>({...item("docs/"+n+".mp3","audio"),etag:"e"+n}));
   const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"speech.sqlite")}});

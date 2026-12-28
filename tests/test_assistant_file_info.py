@@ -264,6 +264,27 @@ class FileInfoFlowTests(ActionHelpers, AssistantCase):
                 _match_rows(ctx, {"path": "/下载/", "type": "folder", "size_min": 1}, limit=100)
         self.run_async(run())
 
+    def test_times_use_the_users_timezone(self):
+        """服务器在 UTC、用户在东八区时，列表、按时间筛选、按月统计和按月归类都按用户的日期。"""
+        from tgdrive.assistant.tools import TOOLS
+        from tgdrive.assistant.write_tools import _match_rows
+        async def run():
+            await self.put("下载/a.bin", b"x")
+            with self.app.metadata.transaction() as db:
+                db.execute("UPDATE objects SET modified_at=? WHERE key='下载/a.bin'", (1_767_198_000,))  # 2025-12-31 16:20 UTC
+            ctx = FileInfoTests.context(self)
+            for zone, day, month in (("Asia/Shanghai", "2026-01-01T00:20:00", "2026-01"), ("America/New_York", "2025-12-31T11:20:00", "2025-12")):
+                ctx.environment = {"timezone": zone}
+                listed = (await TOOLS["list_folder"].handler(ctx, {"path": "/下载/"}))
+                self.assertIn(day, str(listed))
+                grouped = (await TOOLS["storage_stats"].handler(ctx, {"path": "/下载/", "group_by": "month"}))
+                self.assertIn(month, str(grouped))
+                rows = _match_rows(ctx, {"path": "/下载/", "modified_after": "2026-01-01"}, limit=10)()
+                self.assertEqual(len(rows), 1 if zone == "Asia/Shanghai" else 0)
+            ctx.environment = {"timezone": "America/New_York"}
+            self.assertEqual(len(_match_rows(ctx, {"path": "/下载/", "modified_after": "2026-01-01T00:00:00+08:00"}, limit=10)()), 1)
+        self.run_async(run())
+
     def test_rename_rule_restarts_numbering_per_group(self):
         """restart_by：按日期等分组各自编号（评测中「按拍摄日期 + 当天序号」改名时规则模式做不到，模型只能逐个映射）。"""
         async def run():

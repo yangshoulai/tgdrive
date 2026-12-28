@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { PendingQueue } from "../pending.js";
 import { DiskSpace } from "../disk-space.js";
 import { LocalStore } from "../store.js";
+import type { SyncedFiles } from "../synced-files.js";
 import { MainLog } from "../diagnostics.js";
 import type { createSettings } from "../windows/settings.js";
 
@@ -15,6 +16,7 @@ export type StorageIpcContext = {
   readonly win: BrowserWindow | null;
   readonly store: LocalStore | null;
   lastUsage: Record<string, unknown> | null;
+  readonly synced: SyncedFiles | null;
   readonly disk: DiskSpace | null;
   readonly pending: PendingQueue | null;
   changingStoreLocation: boolean;
@@ -56,7 +58,14 @@ export function registerStorageIpc(ctx: StorageIpcContext) {
     }
     throw new Error("不支持的操作");
   });
-  storeCall("store:states", value => ctx.store!.states(value));
+  storeCall("store:states", async value => {
+    const states = await ctx.store!.states(value);
+    // 没有本机副本、但在同步文件夹里有同一版本的文件：可以直接打开，断网也能用。
+    const files = (value as { path: string; etag?: string | null }[]).flatMap(({ path, etag }) => etag && states[path]?.state === "cloud" ? [{ key: path, etag }] : []);
+    const found = files.length ? await ctx.synced?.locate(files) : null;
+    files.forEach((file, n) => { if (found?.[n]) states[file.key] = { state: "cloud", synced: true }; });
+    return states;
+  });
   storeCall("store:sync-rules", () => ctx.store!.syncRules());
   storeCall("store:keep", value => ctx.store!.keep(value));
   storeCall("store:release", value => ctx.store!.release(value));
@@ -81,7 +90,12 @@ export function registerStorageIpc(ctx: StorageIpcContext) {
     }
     return record;
   });
-  storeCall("store:prefetch", value => ctx.store!.prefetch(value));
+  storeCall("store:prefetch", async value => {
+    // 同步文件夹里已有的不用预读。
+    const files = Array.isArray(value) ? value as { path: string; etag: string }[] : [];
+    const found = await ctx.synced?.locate(files.map(file => ({ key: String(file?.path ?? ""), etag: String(file?.etag ?? "") })));
+    return ctx.store!.prefetch(found ? files.filter((_, n) => !found[n]) : value);
+  });
   storeCall("store:reveal", async () => { const root = ctx.store!.root(); await fs.promises.mkdir(root, { recursive: true }); await shell.openPath(root); });
   storeCall("store:settings", value => ctx.store!.updateSettings(value));
   const changeStoreLocation = async (run: () => Promise<unknown>) => {

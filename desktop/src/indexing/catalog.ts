@@ -74,7 +74,7 @@ const PARSER = 5;
 /** 表格的提取方式（行号、日期、空单元格）变化时加一，只重读表格。 */
 const SHEETS = 1;
 /** Word、PDF、演示文稿与电子书的提取方式（标题层级、自动编号、分列）变化时加一，只重读这几类。 */
-const LAYOUT = 1;
+const LAYOUT = 2;
 /** 分卷的提取方式：变了就不能接着旧的读，要从头来。 */
 const EDITION = [PARSER, SHEETS, LAYOUT, VERSIONS.text].join(".");
 /** 单个文件里查找时细看几卷，先看命中的词最多的。候选更多时先核对原文，最多核对 CHECK 卷（约 8000 万字，一两秒）。 */

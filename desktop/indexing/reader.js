@@ -105,7 +105,7 @@ const within=(work,ms)=>{ let timer; return Promise.race([work,new Promise((_,fa
 async function pageItems(doc,number) {
   const page=await doc.getPage(number);
   try {
-    return (await page.getTextContent()).items.filter(item => item.str !== undefined).map(({ str, transform: [a, b, , , x, y], width, height, hasEOL }) => ({ str, x, y, width, size: height || Math.hypot(a, b), eol: hasEOL }));
+    return (await page.getTextContent()).items.filter(item => item.str !== undefined).map(({ str, transform: [a, b, , , x, y], width, height, hasEOL }) => ({ str, x, y, width, size: height || Math.hypot(a, b), eol: hasEOL, turned: Math.abs(b) > Math.abs(a) * 0.1 }));
   } finally { page.cleanup(); }
 }
 /**

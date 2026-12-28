@@ -32,7 +32,8 @@ export type PairDetail = { issues: Issue[]; conflicts: ConflictView[]; held: Rec
 /** 这台电脑上另一个账号正在同步的重叠文件夹；account 为邮箱，不知道时为 null。 */
 export type Taken = { account: string | null; local: string };
 /** 要在同步文件夹里找的云端文件：路径、大小与版本。 */
-export type Wanted = { key: string; size: number; etag: string };
+/** size 可以省略：etag 相同就是同一份内容，给出时再多核对一项。 */
+export type Wanted = { key: string; size?: number; etag: string };
 /** 与要找的版本一致的本机文件。读取后要再核对一次大小与时间。 */
 export type Located = Stamp & { file: string };
 export type HostOptions = {
@@ -338,7 +339,7 @@ export class SyncHost {
         for (const n of hits) {
           const { key, size, etag } = files[n]!, name = key.slice(pair.remote.length);
           const base = name && !name.endsWith("/") ? runner ? runner.confirmed(name) : row!.get(name) as (Stamp & { etag: string }) | undefined : undefined;
-          if (!base || base.etag !== etag || base.size !== size) continue;
+          if (!base || base.etag !== etag || size !== undefined && base.size !== size) continue;
           const file = path.join(pair.local, ...name.split("/")), stat = await fs.promises.lstat(file).catch(() => null);
           const now = stat?.isFile() ? { size: stat.size, mtime: stat.mtimeMs, ctime: stat.ctimeMs } : null;
           if (now && sameStamp(now, base)) out[n] = { ...now, file };

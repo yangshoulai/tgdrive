@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -76,7 +77,8 @@ def _special(var: str, spec: str | None, facts: dict) -> str:
     return clean(value)
 
 
-def render_name(template: str, row, n: int | None, groups: tuple, facts: dict | None = None) -> str:
+def render_name(template: str, row, n: int | None, groups: tuple, facts: dict | None = None,
+                moment: Callable[[float], datetime] = datetime.fromtimestamp) -> str:
     """按模板生成名称。facts 为这个文件的拍摄时间与媒体信息；不支持这些变量的场合不传。"""
     name = row["key"].rstrip("/").rsplit("/", 1)[-1]
     stem, dot, ext = name.rpartition(".")
@@ -97,7 +99,7 @@ def render_name(template: str, row, n: int | None, groups: tuple, facts: dict | 
             except ValueError as exc:
                 raise ToolError(f"模板变量 {{n:{spec}}} 的格式不正确，示例 {{n:03}}") from exc
         if var == "mtime":
-            return _moment(datetime.fromtimestamp(row["modified_at"] or 0), spec, "mtime")
+            return _moment(moment(row["modified_at"] or 0), spec, "mtime")
         if spec:
             raise ToolError(f"模板变量 {{{var}}} 不支持格式")
         if var == "name":

@@ -25,7 +25,7 @@ export function recordRead(pathname: string, response: Response | null, ms: numb
   if (!/^\/api\/user\/v1\/(?:private\/)?(?:thumbnail|content|list)$/.test(pathname)) return;
   const category = pathname.endsWith("/thumbnail") ? "cover" : pathname.endsWith("/content") ? "content" : pathname.endsWith("/list") ? "directory" : null;
   if (!category) return;
-  const via = response?.headers.get("x-tessera-local");
+  const mark = response?.headers.get("x-tessera-local"), via = mark === "synced" ? "hit" : mark;
   const source = !response || !response.ok && response.status !== 304 ? "failed" : via === "hit" || via === "partial" || via === "offline" ? via : "remote";
   current().reads[source]++;
   time(category, ms);

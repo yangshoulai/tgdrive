@@ -60,6 +60,8 @@ def render_markdown(conversation: dict, messages: list[dict], zone: tzinfo, expo
             for label, key in (("引用", "mentions"),):
                 if message.get(key):
                     lines.append(f"{label}：" + "、".join(f"`{_code(item)}`" for item in message[key]))
+            if message.get("knowledge_only"):
+                lines.append("仅依据知识库：开")
             for item in message.get("attachments") or []:
                 if isinstance(item, dict):
                     lines.append(f"附件：{_line(str(item.get('name') or ''))}")

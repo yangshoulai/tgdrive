@@ -54,6 +54,8 @@ export type GatewayOptions = {
     /** 私密空间锁定：丢弃私密层密钥（§7.3.7）。 */
     lockPrivate?(): Promise<void>;
   };
+  /** 同步文件夹里有同一版本的原件时直接从那里读（synced-files.ts），不经过本机副本，也不联网。 */
+  synced?: (request: Request, url: URL) => Promise<Response | null>;
   /** 断网使用（§4.9 [2]）：界面静态文件与启动必需的账号记录在本机留一份，连不上服务器时返回它。 */
   shelf?: OfflineShelf;
   /** 启动预取（warm.ts）：页面的第一次请求接上已经发出的那一份。 */
@@ -177,13 +179,13 @@ export function installGateway(session: Session, options: GatewayOptions) {
     const started = performance.now();
     let reported = false;
     try {
-      let response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
+      let response = await options.synced?.(request, url).catch(() => null) ?? (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
       if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
       if (request.method === "GET") { reported = true; options.onRead?.(url.pathname, response, performance.now() - started); }
       // 引擎在连不上服务器时自己返回目录记录（x-tessera-local: offline），同样算作离线。
       const proxyDown = unreachable(response.status, response.headers.get("content-type"));
       const down = proxyDown || response.headers.get("x-tessera-local") === "offline";
-      if (response.headers.get("x-tessera-local") !== "hit") connectivity?.report(!down, down ? `${request.method} ${url.pathname}：HTTP ${response.status}` : undefined);
+      if (!["hit", "synced"].includes(response.headers.get("x-tessera-local") ?? "")) connectivity?.report(!down, down ? `${request.method} ${url.pathname}：HTTP ${response.status}` : undefined);
       if (down) {
         const saved = proxyDown ? local() : null;
         if (saved) { await response.body?.cancel(); return saved; }

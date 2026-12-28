@@ -23,6 +23,7 @@ import type { Models } from "./indexing/runtime.js";
 import { clean, type IndexLog } from "./indexing/log.js";
 import { indexChange } from "./indexing/changes.js";
 import { SyncClient } from "./sync/client.js";
+import { SyncedFiles } from "./synced-files.js";
 import { registerSyncIpc } from "./sync/ipc.js";
 import { LocalStore } from "./store.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
@@ -149,6 +150,8 @@ function start() {
   let indexController: IndexController | null = null;
   /** 当前登录账号的智能索引工厂。设置里关闭智能索引时不调用它：没有工作线程、子进程和定时任务。 */
   let createIndex: (() => IndexController) | null = null;
+  /** 预览直接读取同步文件夹里的原件；登录后按账号建立。 */
+  let syncedFiles: SyncedFiles | null = null;
   let models: Required<Models>;
 
   /** 文件夹同步在主进程一侧的开关、托盘状态、传输限额与受保护的目录。 */
@@ -161,7 +164,10 @@ function start() {
     get updateTray() { return statusItem.updateTray; },
     notifyAllowed,
     get command() { return appMenu.command; },
-    filesSynced: () => indexController?.localChanged(),
+    filesSynced: () => {
+      indexController?.localChanged();
+      win?.webContents.send("store:changed", "entries"); // 列表里的本机状态随之更新
+    },
   });
   const indexUpdated = () => {
     win?.webContents.send("smart-index:updated");
@@ -457,6 +463,7 @@ function start() {
       applied: () => sendPending(true),
     });
     installGateway(ses, { localUiRoot, onRead: recordRead, foreground, covers, coverReads, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, warm, connectivity, pending,
+      synced: async (request, url) => await syncedFiles?.handle(request, url) ?? null,
       onChange: change => { indexController?.changed(change); folderSync.syncClient?.wake(true); },
       onAuthenticated: bindTransfers,
       onAccountChange: async event => {
@@ -605,6 +612,8 @@ function start() {
           },
           trash: file => shell.trashItem(file), changed: folderSync.updateSync,
           log: (level, event, detail) => log.write(level, "文件夹同步", event, ...(detail ? [clean(detail)] : [])) });
+        syncedFiles = new SyncedFiles({ bucket, client: () => current() ? folderSync.syncClient : null, folders: () => folderSync.syncViews,
+          upstream: createUpstream(foreground, cookies, activeServer, currentConnection, undefined, "engine") });
         void folderSync.applySync();
         host = imageHost = new ImageHost({ root: accountDir, uploads: bound.uploads, upstream,
           origin: account.public_base_url || server!, current: () => current() && transfers === bound && !switchingServer && !quitting,
@@ -911,6 +920,7 @@ function start() {
 
     /** 本机存储与占用统计的接口。 */
     registerStorageIpc({
+      get synced() { return syncedFiles; },
       get log() { return log; },
       get activeStorage() { return activeStorage; },
       get storageOperation() { return storageOperation; }, set storageOperation(value) { storageOperation = value; },

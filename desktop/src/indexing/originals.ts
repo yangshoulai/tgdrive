@@ -51,7 +51,7 @@ export async function downloadOriginal(file: { size: number; etag: string }, sig
 }
 /** 不超过这个大小的文档整份交给解析窗口，更大的由解析窗口按块读取。 */
 export const WHOLE_LIMIT = 32 * 1024 ** 2;
-export type Original = Wanted & { kind?: string; grid?: string | null; original?: boolean };
+export type Original = Wanted & { size: number; kind?: string; grid?: string | null; original?: boolean };
 type Store = Pick<LocalStore, "indexInput" | "indexProbe" | "localCopy">;
 
 /** 同步文件夹里的一个文件。每次读取都重新打开并核对，不长时间占用文件；中途被修改、替换或移走时返回 null。 */

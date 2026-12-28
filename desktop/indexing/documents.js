@@ -434,7 +434,7 @@ function chapterText(source) {
 }
 /**
  * 按版面还原 PDF 的文字：同一行里隔得很开的几块是表格的列，用制表符隔开；字号明显大于正文的短行是标题，写成 Markdown 的 #。
- * pages 是每页的文字块 {str,x,y,width,size,eol}，顺序沿用文件里的顺序，不重新排列（多栏排版重排容易串行）。
+ * pages 是每页的文字块 {str,x,y,width,size,eol,turned}。顺序沿用文件里的顺序；只有同一行的文字被打散时才按位置重排（设计 §44）。
  */
 export function pdfText(pages,style) {
   const out=pages.map(pdfLines), {body,large}=style??styleOf(out);
@@ -442,7 +442,9 @@ export function pdfText(pages,style) {
 }
 /** 从抽取的几十页判断正文与标题的字号。很长的文档分批读取，各批要用同一套标准。 */
 export const pdfStyle=pages=>styleOf(pages.map(pdfLines));
-const heading=(l,body)=>body>0 && l.size>=body*1.15 && l.text.trim().length<=60 && !l.text.includes("\t") && /[\p{L}]/u.test(l.text) && !/[。；;，,]$/.test(l.text.trim());
+// 带网址的行不当标题：链接常比正文大一号，当成标题会接在后面所有片段的前面，看起来像是每一段都写了它。
+const heading=(l,body)=>body>0 && l.size>=body*1.15 && l.text.trim().length<=60 && !l.text.includes("\t") && /[\p{L}]/u.test(l.text) && !/[。；;，,]$/.test(l.text.trim())
+  && !/:\/\/|\bwww\./i.test(l.text);
 function styleOf(pages) {
   const sizes=new Map();
   for (const {text,size} of pages.flat()) { const key=Math.round(size*2)/2; sizes.set(key,(sizes.get(key)??0)+text.length); }
@@ -450,6 +452,13 @@ function styleOf(pages) {
   return {body,large:[...new Set(pages.flat().filter(l=>heading(l,body)).map(l=>Math.round(l.size)))].sort((a,b)=>b-a)};
 }
 function pdfLines(items) {
+  const lines=items.length<=20_000 && scattered(items) ? placed(items) : written(items);
+  // 「合　　同」这样拉开字距的标题不是表格。
+  for (const l of lines) if (/^\S(?:\t\S)+$/u.test(l.text)) l.text=l.text.replaceAll("\t","");
+  return lines;
+}
+/** 按文件里的先后还原各行。 */
+function written(items) {
   const lines=[]; let line;
   for (const {str,x,y,width,size,eol} of items) {
     if (str.trim()) {
@@ -463,9 +472,122 @@ function pdfLines(items) {
     } else if (line && str) line.blank=true;
     if (eol && line) line.done=true;
   }
-  // 「合　　同」这样拉开字距的标题不是表格。
-  for (const l of lines) if (/^\S(?:\t\S)+$/u.test(l.text)) l.text=l.text.replaceAll("\t","");
   return lines;
+}
+/** 被打散的地方占全页行数的这个比例以上，才按位置重排；公式、图表里零星的几处不算。 */
+const SCATTERED=0.12;
+const RTL=/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
+/** 把文字块归到各自的行。大字先占行，上标、角注再归到最近的一行。 */
+function rowsOf(runs) {
+  const rows=[];
+  for (const run of [...runs].sort((a,b)=>b.size-a.size || b.y-a.y)) {
+    let best, far=Infinity;
+    for (const row of rows) { const d=Math.abs(row.y-run.y); if (d<far && d<=row.size*0.5) { best=row; far=d; } }
+    if (best) best.runs.push(run); else rows.push({y:run.y,size:run.size,runs:[run]});
+  }
+  for (const row of rows) row.runs.sort((a,b)=>a.x-b.x);
+  return rows.sort((a,b)=>b.y-a.y);
+}
+/**
+ * 同一行的文字是不是被打散了：有的导出程序按字体分组写，先写完英文和数字，再回头补中文。
+ * 只认「紧贴着补在已写文字前面」的块；多栏隔着栏距，旋转的文字和从右往左的文字不算。
+ */
+function scattered(items) {
+  const runs=items.filter(i=>i.str.trim() && !i.turned), order=new Map(runs.map((run,i)=>[run,i]));
+  const rows=rowsOf(runs), enough=Math.max(1,rows.length*SCATTERED);
+  let count=0;
+  for (const {runs:row} of rows) for (let i=1;i<row.length;i++) {
+    const [a,b]=[row[i-1],row[i]], gap=b.x-a.x-a.width, size=Math.max(a.size,b.size);
+    if (order.get(a)>order.get(b) && Math.abs(gap)<=size*1.2 && Math.abs(a.y-b.y)<=size*0.1 && !RTL.test(a.str+b.str) && ++count>=enough) return true;
+  }
+  return false;
+}
+/** 一行里隔得很开的几段。 */
+function segments(runs) {
+  const out=[];
+  for (const run of runs) {
+    const last=out.at(-1), end=run.x+run.width;
+    if (last && run.x-last.end<=Math.max(last.size,run.size)) { last.end=Math.max(last.end,end); last.size=Math.max(last.size,run.size); last.chars+=run.str.trim().length; }
+    else out.push({x:run.x,end,size:run.size,chars:run.str.trim().length});
+  }
+  return out;
+}
+const middle=list=>[...list].sort((a,b)=>a-b)[list.length>>1];
+/**
+ * 按位置排出各行的先后。连续几行都在同一处断开、两边又都写满时是分栏，先读完左栏再读右栏；
+ * 表格的单元格写不满，仍按行读。
+ */
+function inOrder(rows) {
+  if (rows.length<4) return rows;
+  const split=rows.map(row=>segments(row.runs)), tried=new Set();
+  let best;
+  for (const parts of split) for (let i=1;i<parts.length;i++) {
+    const at=(parts[i-1].end+parts[i].x)/2, key=Math.round(at/4);
+    if (tried.has(key)) continue;
+    tried.add(key);
+    for (let from=0;from<rows.length;from++) {
+      let to=from, both=[];
+      for (;to<rows.length && !split[to].some(p=>p.x<at && p.end>at);to++) {
+        const left=split[to].filter(p=>p.end<=at), right=split[to].filter(p=>p.x>=at);
+        if (left.length && right.length) both.push([left,right]);
+      }
+      if (both.length>=4 && both.length>(best?.count??0)) {
+        const band=split.slice(from,to).flat(), sides=[band.filter(p=>p.end<=at),band.filter(p=>p.x>=at)];
+        const full=sides.every((side,k)=>{
+          const width=Math.max(...side.map(p=>p.end))-Math.min(...side.map(p=>p.x)), lines=both.map(pair=>pair[k]);
+          return middle(lines.map(l=>l.length===1 ? (l[0].end-l[0].x)/width : 0))>=0.6 && middle(lines.map(l=>l.reduce((n,p)=>n+p.chars,0)))>=10;
+        });
+        if (full) best={at,from,to,count:both.length};
+      }
+      from=to;
+    }
+  }
+  if (!best) return rows;
+  const band=rows.slice(best.from,best.to), side=keep=>band.map(row=>({...row,runs:row.runs.filter(keep)})).filter(row=>row.runs.length);
+  return [...inOrder(rows.slice(0,best.from)),...inOrder(side(r=>r.x<best.at)),...inOrder(side(r=>r.x>=best.at)),...inOrder(rows.slice(best.to))];
+}
+/**
+ * 「商品类/套餐」里的斜杠单独写时，解析器把两边的字连成一块，中间补一个空格。从那个空格处断开，让出位置。
+ * 块里各字的位置不知道，按中日韩文字宽、其他窄一半估算。
+ */
+function opened(runs) {
+  const out=[...runs], wide=text=>[...text].reduce((n,c)=>n+(/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(c) ? 1 : 0.5),0);
+  for (const run of runs) {
+    const at=out.findIndex(o=>o!==run && o.x<run.x && o.x+o.width>run.x+run.width && Math.abs(o.y-run.y)<=run.size*0.1 && o.str.trim().includes(" "));
+    if (at<0) continue;
+    const box=out[at], unit=box.width/wide(box.str), middle=run.x+run.width/2;
+    let cut=-1, far=run.size;
+    for (let i=box.str.indexOf(" ");i>=0;i=box.str.indexOf(" ",i+1)) {
+      const d=Math.abs(box.x+(wide(box.str.slice(0,i))+0.25)*unit-middle);
+      if (d<far) { cut=i; far=d; }
+    }
+    if (cut>0) out.splice(at,1,{...box,str:box.str.slice(0,cut),width:run.x-box.x},{...box,after:undefined,str:box.str.slice(cut+1),x:run.x+run.width,width:box.x+box.width-run.x-run.width});
+  }
+  return out.sort((a,b)=>a.x-b.x);
+}
+/** 按位置还原整页，每行从左到右拼起来。旋转的文字放在最后，保持原来的顺序。 */
+function placed(items) {
+  const runs=[], turned=[];
+  let blank=false, last;
+  for (const item of items) {
+    if (item.turned) { turned.push(item); continue; }
+    if (!item.str.trim()) { blank||=!!item.str; continue; }
+    runs.push(last={...item,after:blank ? last : undefined}); blank=false;
+  }
+  const lines=inOrder(rowsOf(runs).map(row=>({...row,runs:opened(row.runs)}))).map(({y,runs})=>{
+    let text="", prev, size=0, most=0;
+    for (const run of runs) {
+      // 用重复描字做出来的粗体只留一份。
+      if (prev && run.str===prev.str && Math.abs(run.x-prev.x)<=run.size*0.2) continue;
+      const gap=prev ? run.x-prev.x-prev.width : 0, unit=prev ? Math.max(prev.size,run.size) : 0;
+      if (prev && gap>unit*1.6) text=text.trimEnd()+"\t"+run.str.trimStart();
+      else text+=(prev && (gap>unit*0.22 || run.after===prev) && !/\s$/.test(text) && !/^\s/.test(run.str) ? " " : "")+run.str;
+      if (run.width>most) { most=run.width; size=run.size; }
+      prev=run;
+    }
+    return {text,y,size};
+  });
+  return turned.length ? [...lines,...written(turned)] : lines;
 }
 /**
  * 逐批给出一份文档的文字：pages 是文字，at 是它们各自的页（章、工作表）序号，从 0 开始；同一页太长时会分在几批里。

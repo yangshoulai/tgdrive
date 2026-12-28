@@ -95,3 +95,7 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 - 严格模式最终消息的订阅事件可带 knowledge_verified 布尔值，仅本机统计使用。补查不重复计数，历史消息不回填。按运行编号和消息序号在当前会话去重，只把布尔值交给 v61 外壳。
 
 - 文件助手的历史搜索、输入、选库、回复来源和操作反馈使用共享控件与主题。短窗口优先保留编辑区，窄屏欢迎页隐藏重复的标题说明。桌面复用 37-assistant.css，确认、引用和消息发送沿用原逻辑。
+
+## 时间
+
+工具返回给模型的时间一律用 `ctx.moment(时间戳)` 换成用户时区（设计 §56），不要直接用 `datetime.fromtimestamp` 或 SQL 的 `localtime`：服务器通常在 UTC。解析模型给出的时间用 `_time(ctx, …)`。回归：`tests/test_assistant_file_info.py` 的 `test_times_use_the_users_timezone`。

@@ -113,7 +113,7 @@ def _match_rows(ctx: ToolContext, match: object, *, limit: int) -> list:
             where.append(f"size{op}?")
             params.append(_int(match, name, 0, 0, 2**62))
     for name, op in (("modified_after", ">="), ("modified_before", "<")):
-        value = _time(match.get(name), name)
+        value = _time(ctx, match.get(name), name)
         if value is not None:
             where.append(f"modified_at{op}?")
             params.append(value)
@@ -267,7 +267,7 @@ async def _propose(ctx: ToolContext, kind: str, items: list[dict], *, skipped: l
             if outcome.get("saved_paths"):
                 result["result"]["saved_paths"] = outcome["saved_paths"]
         return ToolOutput(result, f"{summary}（已自动执行）", items=len(items), event={**event, "auto": True})
-    result["expires_at"] = datetime.fromtimestamp(created["expires_at"]).isoformat(timespec="seconds")
+    result["expires_at"] = ctx.moment(created["expires_at"]).isoformat(timespec="seconds")
     result["status"] = "已生成待确认操作，等待用户在界面卡片上确认；确认前不会执行任何修改"
     if created.get("confirm_reason"):
         result["status"] += f"（当前为完全访问模式，但{created['confirm_reason']}）"
@@ -341,8 +341,8 @@ async def propose_rename(ctx: ToolContext, args: dict) -> ToolOutput:
             groups = pattern.search(_name_of(row["key"])).groups() if pattern else ()
             # 缺少信息而跳过的文件不占序号。
             try:
-                group = render_name(restart, row, 0, groups, facts[row["key"]]) if restart else ""
-                name = render_name(template, row, start + counters.get(group, 0), groups, facts[row["key"]])
+                group = render_name(restart, row, 0, groups, facts[row["key"]], ctx.moment) if restart else ""
+                name = render_name(template, row, start + counters.get(group, 0), groups, facts[row["key"]], ctx.moment)
             except MissingValue as exc:
                 skipped.append({"path": ctx.display(row["key"]), "reason": reason(facts[row["key"]], exc)})
                 continue
@@ -619,14 +619,14 @@ async def propose_organize(ctx: ToolContext, args: dict) -> ToolOutput:
         elif by == "ext":
             group = ext.upper() if ext else "无扩展名"
         elif by == "year":
-            group = datetime.fromtimestamp(row["modified_at"]).strftime("%Y")
+            group = ctx.moment(row["modified_at"]).strftime("%Y")
         elif by == "month":
-            group = datetime.fromtimestamp(row["modified_at"]).strftime("%Y-%m")
+            group = ctx.moment(row["modified_at"]).strftime("%Y-%m")
         elif by == "template":
             try:
-                parts = [render_name(part, row, None, (), facts[row["key"]]).strip().rstrip(".") for part in layout.split("/")]
+                parts = [render_name(part, row, None, (), facts[row["key"]], ctx.moment).strip().rstrip(".") for part in layout.split("/")]
                 if naming:
-                    name = _check_name(render_name(naming, row, None, (), facts[row["key"]]).strip())
+                    name = _check_name(render_name(naming, row, None, (), facts[row["key"]], ctx.moment).strip())
             except MissingValue as exc:
                 skipped.append({"path": ctx.display(row["key"]), "reason": reason(facts[row["key"]], exc)})
                 continue

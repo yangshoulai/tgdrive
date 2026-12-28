@@ -422,6 +422,9 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
             self.assertNotIn("此前的对话资料", str(last["messages"]))
             self.assertIn("付款条款", str(last["messages"]))
             messages = await self.messages(user, conversation)
+            self.assertEqual([m.get("knowledge_only") for m in messages if m["role"] == "user"], [None, True], "记录里能看出哪一轮开着开关")
+            exported = render_markdown({"created_at": 1, "updated_at": 2}, messages, UTC, 3).decode()
+            self.assertEqual(exported.count("仅依据知识库：开"), 1)
             final = [m for m in messages if m["role"] == "assistant"][-1]
             self.assertEqual(final["text"].count("kb:"), 2)
             self.assertEqual({item["quote"] for item in result["event"]["items"]}, {"付款条款"}, "引用随带原文")

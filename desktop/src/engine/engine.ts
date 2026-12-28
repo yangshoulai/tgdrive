@@ -18,7 +18,7 @@ import { DIRECTORY_TYPE, directoryStream } from "./directory-stream.js";
 export type EngineSettings = { autoSave: boolean; capBytes: number; /** 「始终保留」下载共用的连接数（§6，1–16）。 */ connections?: number;
   /** 私密文件也保存到本机（§6，默认关闭）。 */ privateCopies?: boolean };
 /** 一个文件或文件夹在本机的状态（§4.1）。progress：「始终保留」还没补齐时的进度（0–1）。 */
-export type LocalState = { state: "cloud" | "available" | "pinned"; progress?: number; error?: string };
+export type LocalState = { state: "cloud" | "available" | "pinned"; progress?: number; error?: string; synced?: boolean };
 export type StoreChange = "progress" | "entries" | "rules" | "scope";
 export type EngineUsage = { ruleCount: number; bytes: number; pinnedBytes: number; autoBytes: number; pinnedEntries: number; autoEntries: number; pendingBytes: number;
   capBytes: number; freeBytes: number | null; downloading: number; queued: number; speed: number; rules: { kind: "file" | "folder"; path: string }[];

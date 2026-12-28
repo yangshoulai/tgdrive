@@ -24,7 +24,7 @@
 - `ask` 的确认按「对话＋知识库」记在内存，`revoke()` 统一清空。
 - 助手不可用时，「问助手」显示服务器返回的 `config.reason`（未启用、未对账号开放、没有可用模型），不要写死成某一种原因；管理员另有「去配置」。不可用期间窗口重新获得焦点会重读助手配置（`shell.tsx`），配好后不用重启。
 - 含义向量的段序号对应 `chunks(document(…))`：改动 `chunks`、`blocks`、`mergePages` 或 `document` 的顺序时提升 `MEANING_SCHEME`，否则向量会指到别的段落。新增会改变文字结果的写入路径要经过 `dropArtifacts`。含义只用于知识库，不要改成对全部索引文件计算。
-- Word 标题与自动编号的规则与服务端 `doctext_worker.py` 的 `Word` 一致，两边一起改。Word、PDF、PPT、EPUB 的提取方式变化时提升 `LAYOUT`，只重读这几类。解析结果里标题行前的 `#` 只用来分段：`withSections()` 去掉它并记下 `level`，搜索结果在 `hit()` 里去掉，不要显示给用户。PDF 的版面还原是 `documents.js` 的纯函数 `pdfText()`，`reader.js` 只负责取文字块。章节路径与表头一样放在 `Chunk.lead` 里，只辅助排序。
+- Word 标题与自动编号的规则与服务端 `doctext_worker.py` 的 `Word` 一致，两边一起改。Word、PDF、PPT、EPUB 的提取方式变化时提升 `LAYOUT`，只重读这几类。解析结果里标题行前的 `#` 只用来分段：`withSections()` 去掉它并记下 `level`，搜索结果在 `hit()` 里去掉，不要显示给用户。PDF 的版面还原是 `documents.js` 的纯函数 `pdfText()`，默认沿用文件里的顺序，只有同一行被打散的页面才由 `placed()` 按位置重排（设计 §44），不要改成全部重排；解析器判定空格的间距由 `build-index.mjs` 打补丁，升级 `pdfjs-dist` 后写法变了构建会报错，`reader.js` 只负责取文字块。章节路径与表头一样放在 `Chunk.lead` 里，只辅助排序。
 - 查找精排（设计 §39）是可选的：`passages` 的 `judge` 返回 `undefined`（没装、超时、出错）时必须按原顺序返回，不能让查找失败。推理在 `runtime.run("rerank")`，不排后台队列。换模型或改 `refine()` 前后都要跑 `--rerank` 评测。
 - 表格每行以行号开头、各列从 A 列起对齐、日期与百分比按样式显示，规则与服务端 `doctext_worker.py` 的 `Sheets` 一致，两边一起改。桌面端提取方式变化时提升 `catalog.ts` 的 `SHEETS`：只重读表格，不动其他文件。`withHeaders()` 给表头之后的行记下工作表名与列名，切分和续读时补在开头；`Chunk.lead` 是补上的长度，正文没有命中时不算结果，不要把它当成命中的原文。
 - 整库查找用 `blend()` 合并关键词与含义：先看关键词第一段的覆盖率 `cover` 决定信哪一边（设计 §37），不要改回等权的名次融合；`fuse()` 只用于单个文件内的查找。没有含义模型时不经过它。

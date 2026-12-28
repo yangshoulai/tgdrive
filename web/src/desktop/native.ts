@@ -245,8 +245,9 @@ type TransferBridge = {
   fetch: FetchBridge;
 };
 
-/** 本机状态（docs/desktop-client-design.md §4.1）：仅云端、本机可用、始终保留；progress 是「始终保留」还没补齐时的进度。 */
-export type LocalState = { state: "cloud" | "available" | "pinned"; progress?: number; error?: string };
+/** 本机状态（docs/desktop-client-design.md §4.1）：仅云端、本机可用、始终保留；progress 是「始终保留」还没补齐时的进度。
+ * synced：没有本机副本，但同步文件夹里有同一版本，可以直接打开（没有副本可移除，所以 state 仍是 cloud）。 */
+export type LocalState = { state: "cloud" | "available" | "pinned"; progress?: number; error?: string; synced?: boolean };
 export type StoreSettings = { autoSave: boolean; capGiB: number; connections: number; location: string | null; privateCopies: boolean };
 export type StoreUsage = {
   signedOut?: true; bytes?: number; pinnedBytes?: number; autoBytes?: number; pinnedEntries?: number; autoEntries?: number; pendingBytes?: number;

@@ -987,6 +987,8 @@ class AssistantService:
         if new_scope != scope_root:
             self._change_scope(account.id, conversation_id, scope_root, new_scope)
         body = {"text": text.strip(), "location": display(location), "view": view, "scope": display(new_scope)}
+        if knowledge.client_environment(payload.get("environment")).get("knowledge_only"):
+            body["knowledge_only"] = True  # 留在记录和导出里，便于日后判断这一轮为什么没有用其他工具
         if mentions:
             body["mentions"] = [display(key) for key in mentions]
         snapshot_id = payload.get("snapshot_id")
@@ -1053,7 +1055,8 @@ class AssistantService:
             if item["scope"] is not None and item["scope"] != row["scope_root"]:
                 self._change_scope(state.user_id, state.conversation_id, row["scope_root"], item["scope"])
                 row = self.trace.conversation(state.user_id, state.conversation_id, include_hidden=True)
-            body = {"text": item["text"], "location": item["location"], "view": item["view"], "scope": display(row["scope_root"]), "steer": item["id"]}
+            body = {"text": item["text"], "location": item["location"], "view": item["view"], "scope": display(row["scope_root"]), "steer": item["id"],
+                    **({"knowledge_only": True} if self._knowledge_only(state) else {})}
             if item["mentions"]:
                 body["mentions"] = item["mentions"]
             run = run_id or state.id
@@ -1131,6 +1134,8 @@ class AssistantService:
         location = self._place(payload.get("location")) if payload.get("location") is not None else self._place(message.get("location"))
         body = {key: message[key] for key in ("text", "attachment") if key in message}
         body.update({"location": display(location), "view": view, "scope": display(row["scope_root"])})
+        if knowledge.client_environment(payload.get("environment")).get("knowledge_only"):
+            body["knowledge_only"] = True
         # 引用按当前作用域重新校验：期间文件可能被移动或删除。
         mentions = self._mentions(account.bucket_id, message.get("mentions"), row["scope_root"], token)
         if mentions:
