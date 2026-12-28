@@ -145,7 +145,8 @@ test("自动下载 32–64 MB 的文档：以前停在等待本机内容的自�
   await rpc.call("knowledgeSave", [{ name: "资料", folders: ["docs/"], exclude: [], access: "always", origin: "fetch" }]);
   await idle("第一次分析");
   assert.deepEqual(await state(), { "a云端": "waiting", "b本机": "ready", "c超限": "waiting", "d小": "waiting" });
-  assert.equal((await rpc.call("knowledge")).bases[0].limit, FETCH_DEFAULT);
+  const shown = await rpc.call("knowledge");
+  assert.deepEqual([shown.bases[0].limit, shown.downloadLimit], [FETCH_DEFAULT, FETCH_DEFAULT * M], "旧界面仍读 downloadLimit");
 
   // 知识库不用重建或重新保存，下一次核对就会补上。
   reachable = true; calls.length = 0;

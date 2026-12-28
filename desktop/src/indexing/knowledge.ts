@@ -1,9 +1,9 @@
 // 个人知识库（docs/smart-index-design.md §18）：一组普通文件夹加上助手授权。
 // 不另外保存正文：全部知识库共用同一份智能索引，这里只有知识库的定义、正文还原和片段打分，不依赖数据库与 Electron。
-import { FETCH_DEFAULT, FETCH_MAX } from "./originals.js";
 import { randomUUID } from "node:crypto";
 import { normalPath } from "../assistant-access.js";
 import type { Part } from "./catalog.js";
+import { FETCH_DEFAULT, FETCH_MAX } from "./originals.js";
 
 /** always 选中后直接查；ask 每个对话先确认一次；off 只能自己搜索。 */
 export type Access = "always" | "ask" | "off";
@@ -40,9 +40,9 @@ export function folders(value: unknown, exclude: unknown) {
   return { folders: list, exclude: [...new Set(exclude as string[])].filter(x => list.some(f => x.startsWith(f))) };
 }
 
-/** 校验并合并一份知识库，返回新列表和保存后的条目。 */
 /** 这个知识库自动下载的单个文件上限，单位字节。 */
 export const fetchLimit = (base: Pick<Base, "limit">) => (base.limit ?? FETCH_DEFAULT) * 1024 ** 2;
+/** 校验并合并一份知识库，返回新列表和保存后的条目。 */
 export function saveBase(list: Base[], value: unknown): { list: Base[]; base: Base } {
   const input = (value && typeof value === "object" ? value : {}) as Partial<Base>;
   const name = typeof input.name === "string" ? input.name.trim().normalize("NFC") : "";

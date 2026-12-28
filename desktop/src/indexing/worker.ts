@@ -691,7 +691,9 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       if (out.text?.more || !out.text && text?.long?.open) return { state:"waiting" };
       if (!blank) return { state: out.text?.state === "unsupported" || out.text?.state === "large" ? out.text.state : "waiting" };
       if (!blank.length) return { state:"ready", parts:[] };
-      const saved = db.stored(f,"ocr"), wanted = new Set(blank), long = !!(out.text ? out.text.long : text?.long);
+      const wanted = new Set(blank), long = !!(out.text ? out.text.long : text?.long), before = db.stored(f,"ocr");
+      // 正文改成整份保存后，以前分卷存的识别结果接不上，重新识别。
+      const saved = before?.long && !long ? undefined : before;
       let parts = (saved?.parts ?? []).filter(x=>x.page && wanted.has(x.page));
       const done = new Set((saved?.done ?? parts.map(x=>x.page!)).filter(n=>wanted.has(n)));
       const remaining = blank.filter(n=>!done.has(n));
@@ -1274,7 +1276,8 @@ const covered = (p:Policy|undefined, folder:string) => !!p && p.roots.some(r => 
 function knowledge() {
   const counts = settings ? db.baseCounts(settings,bases) : {}, samples = settings ? db.baseSamples(settings,bases) : {};
   const coverage = settings ? db.baseCoverage(settings,bases) : {}, over = settings ? db.baseOver(settings,bases) : {};
-  return { versionedRedo:true, bases:bases.map(b => ({ ...b, limit:fetchLimit(b)/1024**2, over:b.origin === "fetch" ? over[b.id] : 0, revision:db.revision, coverage:coverage[b.id], counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
+  // downloadLimit 只给旧界面显示，新界面用每个知识库的 limit。
+  return { versionedRedo:true, downloadLimit:FETCH_DEFAULT*1024**2, bases:bases.map(b => ({ ...b, limit:fetchLimit(b)/1024**2, over:b.origin === "fetch" ? over[b.id] : 0, revision:db.revision, coverage:coverage[b.id], counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
     kinds:settings?.kinds, ocr:settings?.ocr, busy, paused:db.get("paused") === true, meaningLeft:mode === "meaning" ? meaningLeft : 0, message:message || (db.get("paused") ? "已暂停" : "") };
 }
 /** 把文件夹加入分析范围后的设置；已经都在范围内时原样返回。放在最前面，先分析。 */
