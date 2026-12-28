@@ -2,11 +2,13 @@
  * 助手的知识库选择与引用（docs/assistant-design.md §46）。知识库由宿主提供（目前只有桌面端），网页组件不判断是否桌面端。
  * 引用编号由服务端生成并随工具消息保存，这里只认对话里保存过的编号：模型编造的编号不会变成可点击的来源。
  */
-import { createContext, useMemo, useState } from "react";
+import { createContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import * as api from "../api";
 import type { ChatMessage, Citation } from "../assistant-api";
 import { FileGlyph, getFileKind } from "../files";
 import { Icon, IconButton, Menu, toast, type MenuItem } from "../ui";
+import { quoteFocus } from "./citation-quote";
 import { usePreview } from "./preview-host";
 import { openSource, placeLabel } from "./source-link";
 
@@ -34,9 +36,57 @@ export function useCitations(messages: ChatMessage[]) {
   return useMemo(() => new Map(messages.flatMap(message => message.event?.type === "citations" ? message.event.items.map(item => [item.id, item] as const) : [])), [messages]);
 }
 
+/** 停留多久才显示、离开多久才收起：移到卡片上选择文字时不会消失。 */
+const SHOW_MS = 300, HIDE_MS = 180, EDGE = 8, GAP = 6;
+/** 编号所在段落里、编号之前的文字：用来在原文里找最接近的一句。 */
+function claimOf(node: HTMLElement) {
+  const block = node.closest("li, p, td, h1, h2, h3, h4, blockquote");
+  if (!block) return "";
+  const range = document.createRange();
+  range.setStart(block, 0); range.setEndBefore(node);
+  const text = range.toString();
+  // 一段里常有几条结论，只看最近的一句；太短时（如「见」）再往前取。
+  const sentences = text.split(/(?<=[。！？!?；;])/).filter(part => part.trim());
+  let claim = "";
+  while (sentences.length && claim.length < 12) claim = sentences.pop() + claim;
+  return claim.slice(-300);
+}
+
+/** 悬停或聚焦引用时显示原文，不用打开文件就能核对。 */
+function QuoteCard({ item, anchor, id, onEnter, onLeave }: { item: Citation; anchor: HTMLElement; id: string; onEnter: () => void; onLeave: () => void }) {
+  const card = useRef<HTMLDivElement>(null), place = placeLabel(item.path, item);
+  const quote = useMemo(() => quoteFocus(item.quote ?? "", claimOf(anchor)), [item, anchor]);
+  useLayoutEffect(() => {
+    const node = card.current;
+    if (!node) return;
+    const box = anchor.getClientRects()[0] ?? anchor.getBoundingClientRect(), { offsetWidth: width, offsetHeight: height } = node;
+    const above = box.top - GAP - height;
+    node.style.left = `${Math.round(Math.max(EDGE, Math.min(box.left, innerWidth - width - EDGE)))}px`;
+    node.style.top = `${Math.round(above >= EDGE ? above : Math.min(box.bottom + GAP, Math.max(EDGE, innerHeight - height - EDGE)))}px`;
+  }, [anchor, quote]);
+  return createPortal(<div ref={card} id={id} role="tooltip" className="ai-quote" onPointerEnter={onEnter} onPointerLeave={onLeave}>
+    <header><FileGlyph kind={getFileKind(null, item.path)} size={14} /><strong>{item.path.split("/").pop()}</strong>{place && <em>{place}</em>}</header>
+    <blockquote>{quote.before}{quote.hit && <mark>{quote.hit}</mark>}{quote.after}</blockquote>
+    <footer>{[item.libraries?.join("、"), item.near ? "意思相近" : "", item.partial ? "文件只分析了一部分" : "", "点击引用打开原文"].filter(Boolean).join(" · ")}</footer>
+  </div>, (document.fullscreenElement as HTMLElement | null) ?? document.body);
+}
+
 export function CitationChip({ item }: { item?: Citation }) {
   const preview = usePreview();
   const [busy, setBusy] = useState(false);
+  const chip = useRef<HTMLButtonElement>(null), timer = useRef<number | undefined>(undefined), id = useId();
+  const [shown, setShown] = useState(false);
+  const turn = (on: boolean, wait: number) => { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => setShown(on), wait); };
+  const close = () => { window.clearTimeout(timer.current); setShown(false); };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    if (!shown) return;
+    // 滚动后位置不对，直接收起；在卡片里滚动不算。
+    const scroll = (event: Event) => { if (!(event.target instanceof Element && event.target.closest(".ai-quote"))) close(); };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); close(); } };
+    document.addEventListener("scroll", scroll, true); document.addEventListener("keydown", key, true); window.addEventListener("blur", close);
+    return () => { document.removeEventListener("scroll", scroll, true); document.removeEventListener("keydown", key, true); window.removeEventListener("blur", close); };
+  }, [shown]);
   if (!item) return <span className="ai-cite is-unknown" title="找不到对应的来源：可能在更早的消息里，或不是从知识库查到的"><Icon name="info" size={12} />来源未核对</span>;
   const place = placeLabel(item.path, item), name = item.path.split("/").pop()!;
   const open = async () => {
@@ -46,8 +96,14 @@ export function CitationChip({ item }: { item?: Citation }) {
     finally { setBusy(false); }
   };
   const title = ["打开原文", "/"+item.path, place, item.libraries?.join("、"), item.near ? "意思相近" : ""].filter(Boolean).join("\n");
-  return <button type="button" className="ai-cite" disabled={busy} title={title} onClick={() => void open()}>
-    <FileGlyph kind={getFileKind(null, item.path)} size={12} /><span>{name}</span>{place && <em>{place}</em>}</button>;
+  // 旧对话的引用没有保存原文，仍用普通提示。
+  const quoted = !!item.quote;
+  return <><button ref={chip} type="button" className="ai-cite" disabled={busy} title={quoted ? undefined : title} aria-describedby={shown ? id : undefined}
+    onPointerEnter={quoted ? event => { if (event.pointerType !== "touch") turn(true, SHOW_MS); } : undefined} onPointerLeave={quoted ? () => turn(false, HIDE_MS) : undefined}
+    onFocus={quoted ? event => { if (event.currentTarget.matches(":focus-visible")) turn(true, 0); } : undefined} onBlur={quoted ? () => turn(false, 0) : undefined}
+    onClick={() => { close(); void open(); }}>
+    <FileGlyph kind={getFileKind(null, item.path)} size={12} /><span>{name}</span>{place && <em>{place}</em>}</button>
+    {shown && chip.current && <QuoteCard item={item} anchor={chip.current} id={id} onEnter={() => window.clearTimeout(timer.current)} onLeave={() => turn(false, HIDE_MS)} />}</>;
 }
 
 /** 只归纳本轮工具实际给出的引用，不能从当前选库或会话其他轮次推断。 */

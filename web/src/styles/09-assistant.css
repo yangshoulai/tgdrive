@@ -1039,6 +1039,14 @@
 .ai-cite > em { flex: none; font-style: normal; font-variant-numeric: tabular-nums; opacity: .8; }
 .ai-cite:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .ai-cite:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* 引用的原文卡片：悬停或键盘聚焦时显示，可以移上去选择文字。 */
+.ai-quote { position: fixed; z-index: var(--z-menu); box-sizing: border-box; width: min(380px, calc(100vw - 16px)); padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--menu-radius); background: var(--surface-raised); box-shadow: var(--overlay-shadow); color: var(--ink); font-size: var(--text-xs); line-height: 1.65; animation: fade var(--duration-fast) var(--ease-out); }
+.ai-quote > header { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ai-quote > header > strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ai-quote > header > em { flex: none; color: var(--ink-3); font-style: normal; font-variant-numeric: tabular-nums; }
+.ai-quote > blockquote { max-height: min(220px, 40dvh); margin: 6px 0; padding: 0; overflow-y: auto; border: 0; color: var(--ink-2); overflow-wrap: anywhere; white-space: pre-wrap; tab-size: 2; overscroll-behavior: contain; }
+.ai-quote mark { border-radius: 3px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--ink); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.ai-quote > footer { color: var(--ink-3); font-size: var(--text-micro); }
 .ai-cite.is-unknown { background: var(--surface-hover); color: var(--ink-3); cursor: default; }
 
 /* ---------- 执行过程、排队补充与文件引用（§47） ---------- */

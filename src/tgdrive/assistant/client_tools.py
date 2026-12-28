@@ -1137,7 +1137,8 @@ _KNOWLEDGE_BOOK = (
 _KNOWLEDGE_VERSIONS = (
     "- 几份资料说法不同时分别列出，写明各自的来源和时间，不要只挑一份：先看正文写明的日期、版本或「修订」「作废」，正文没有写时再参考 modified，以较新的为准并说明理由。"
     "modified 是文件在空间里最后更新的时间，不一定是内容的日期，不要当成签订或生效日期。\n"
-    "- Excel 表格每行开头是行号，之后各列从 A 列起用制表符隔开，空着的列也占一格，按表头对应列名。")
+    "- Excel 表格每行开头是行号，之后各列从 A 列起用制表符隔开，空着的列也占一格，按表头对应列名。\n"
+    "- 片段开头的【…】是它在文档里的章节位置，用来分清说的是哪一部分，不是原文，不要当作原文引用。")
 _KNOWLEDGE_GUIDE = (
     "- 个人知识库：用户为这条消息选用了知识库，涉及资料内容的问题先查知识库再回答，不要凭常识代替资料，也不要改用其他工具在知识库以外找答案。"
     "用 knowledge_search 查找，terms 给 2–6 个关键词或短语（含同义词、缩写、另一种说法），question 用一句话写出要找的内容；没有结果时换一组词再试一次。"
@@ -1189,9 +1190,14 @@ class _Citations:
     def __init__(self) -> None:
         self.items: dict[str, dict] = {}
 
-    def add(self, key: str, etag: str, place: dict) -> str:
+    # 随引用保存的原文长度：界面悬停即可核对，不用打开文件（docs/assistant-design.md §54）。
+    QUOTE = 2400
+
+    def add(self, key: str, etag: str, place: dict, text: str = "") -> str:
         cite = "kb:" + hashlib.sha256(json.dumps([key, etag, place], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:8]
         self.items[cite] = {"id": cite, "path": key, "etag": etag, **place}
+        if quote := text.strip()[:self.QUOTE]:
+            self.items[cite]["quote"] = quote
         return cite
 
     def event(self) -> dict | None:
@@ -1269,7 +1275,7 @@ def _verified(ctx: ToolContext, items: object, limit: int, cites: _Citations, ro
         rect = item.get("rect")
         if isinstance(rect, dict) and all(type(rect.get(k)) in (float, int) and 0 <= rect[k] <= 1 for k in ("x", "y", "w", "h")):
             place["rect"] = {k: rect[k] for k in ("x", "y", "w", "h")}
-        passage = {"cite": cites.add(key, etag, place), "path": "/" + key, **place, "modified": modified, "text": item["text"][:1200]}
+        passage = {"cite": cites.add(key, etag, place, item["text"][:1200]), "path": "/" + key, **place, "modified": modified, "text": item["text"][:1200]}
         if item.get("selected") is True:
             passage["selected"] = True
         if item.get("near") is True:
@@ -1411,7 +1417,7 @@ async def knowledge_read(ctx: ToolContext, args: dict) -> ToolOutput:
         if not isinstance(item, dict) or not isinstance(item.get("text"), str):
             raise ToolError("知识库返回的内容不正确")
         position = _place(item)
-        cite = cites.add(key, etag, position)
+        cite = cites.add(key, etag, position, item["text"])
         if libraries:
             cites.items[cite]["libraries"] = libraries
         if value.get("state") == "partial":

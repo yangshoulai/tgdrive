@@ -124,7 +124,7 @@ class DesktopEnvironmentTests(unittest.TestCase):
         self.assertNotIn("line", passage)
         self.assertEqual(passage["modified"], "2026-03-01 09:30", "新旧资料冲突时模型要能比较时间")
         self.assertEqual(output.result["knowledge_bases"], [{"name": "合同", "files": 9, "analyzed": 7}])
-        self.assertEqual(output.event, {"type": "citations", "items": [{"id": passage["cite"], "path": "资料/合同.pdf", "etag": "e1", "page": 12}]})
+        self.assertEqual(output.event, {"type": "citations", "items": [{"id": passage["cite"], "path": "资料/合同.pdf", "etag": "e1", "page": 12, "quote": "违约金"}]})
         self.assertRegex(passage["cite"], r"^kb:[0-9a-f]{8}$")
         self.assertEqual(scopes[0].bucket_id, 7)
         self.assertEqual(tainted, ["读取过知识库内容"])
@@ -415,12 +415,24 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
             self.assertEqual(result["status"], "ok")
             last = self.model.calls[-1]
             self.assertEqual(set(last["tools"]), {"knowledge_search", "knowledge_read", "knowledge_files"})
-            self.assertNotIn("上一轮不作为依据", str(last["messages"]))
+            asked = next(m for m in last["messages"] if m["role"] == "user")["content"]
+            self.assertIn("[之前的问答]", asked)
+            self.assertIn("用户：上一轮不作为依据", asked)
+            self.assertTrue(asked.endswith("[当前问题]\n对比两份资料"))
             self.assertNotIn("此前的对话资料", str(last["messages"]))
             self.assertIn("付款条款", str(last["messages"]))
             messages = await self.messages(user, conversation)
             final = [m for m in messages if m["role"] == "assistant"][-1]
             self.assertEqual(final["text"].count("kb:"), 2)
+            self.assertEqual({item["quote"] for item in result["event"]["items"]}, {"付款条款"}, "引用随带原文")
+            # 追问：上一轮只查了知识库、引用也都核对过，回答作为背景带上，但去掉编号，不能直接拿来当依据。
+            self.model.replies = [answer("第二份更宽松 " + " ".join(sorted(set(__import__("re").findall(r"kb:[0-9a-f]{8}", final["text"]))))), answer("仍然没有查")]
+            await self.send(user, conversation, "那第二份呢", environment=env)
+            asked = next(m for m in self.model.calls[-1]["messages"] if m["role"] == "user")["content"]
+            self.assertIn("助手：按原文对比", asked)
+            self.assertNotIn("kb:", asked)
+            self.assertNotIn("此前的对话资料", asked)
+            self.assertIn("没有足够的可核验资料", [m for m in await self.messages(user, conversation) if m["role"] == "assistant"][-1]["text"])
             self.assertNotIn("knowledge_verified", final)
             self.assertEqual([e["knowledge_verified"] for e in self.service.runs[final["run_id"]].events if "knowledge_verified" in e], [True])
             self.assertFalse(any(e["type"] == "text_delta" for e in self.service.runs[final["run_id"]].events))

@@ -6,7 +6,7 @@ import json
 
 from .knowledge import OVERVIEW
 
-PROMPT_VERSION = "2026.12-p49"
+PROMPT_VERSION = "2026.12-p51"
 
 
 def full_access_confirms(*, auto_share: bool, auto_purge: bool, can_http: bool,

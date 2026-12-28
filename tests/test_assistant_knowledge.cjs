@@ -102,3 +102,28 @@ test("回答依据只认本轮成功的工具引用，按版本去重，文件�
   assert.equal(files[1].cited.length,0);
   assert.deepEqual(files[0].libraries,["合同"]);
 });
+
+test("引用卡片：标出与结论最接近的一句，对不上时从头显示", () => {
+  const { quoteFocus } = load("user/citation-quote.ts", {});
+  const quote = "第三条 押金。乙方退租并结清费用后，甲方在七日内无息返还押金。\n第四条 违约。逾期支付租金的，按每日千分之三支付滞纳金；超过三十日的，甲方可以解除合同。";
+  const found = quoteFocus(quote, "逾期付租金每天要付千分之三的滞纳金");
+  assert.equal(found.hit, "逾期支付租金的，按每日千分之三支付滞纳金；");
+  assert.ok(found.before.endsWith("第四条 违约。")); assert.ok(found.after.startsWith("超过三十日的"));
+  assert.equal(quoteFocus(quote, "押金 7 天内退").hit, "", "只对上一个词时不标，免得标错");
+  assert.deepEqual(quoteFocus(quote, "wholly unrelated").hit, "");
+  const long = quoteFocus("开头。" + "无关内容".repeat(400) + "。保修期为三年。" + "结尾".repeat(300), "保修期是三年");
+  assert.equal(long.hit, "保修期为三年。"); assert.ok(long.before.startsWith("…") && long.after.endsWith("…"));
+  assert.ok((long.before + long.hit + long.after).length < 275);
+  assert.deepEqual(quoteFocus("", "任意"), { before: "", hit: "", after: "" });
+});
+
+test("记住选用的知识库：范围或授权方式变过、已删除、改为不允许的都不恢复", () => {
+  const { restoreChoice, choiceText } = load("desktop/knowledge.tsx", { react: {} });
+  const a = { id: "a", folders: ["甲/"], exclude: [], access: "always" }, b = { id: "b", folders: ["乙/"], exclude: [], access: "ask" };
+  const raw = choiceText(["a", "b", "没有这个"], true, [a, b]);
+  assert.deepEqual(restoreChoice(raw, [a, b]), { ids: ["a", "b"], only: true });
+  assert.deepEqual(restoreChoice(raw, [{ ...a, folders: ["甲/", "丙/"] }, b]), { ids: ["b"], only: true });
+  assert.deepEqual(restoreChoice(raw, [{ ...a, access: "ask" }, { ...b, access: "off" }]), { ids: [], only: false });
+  assert.deepEqual(restoreChoice(raw, []), { ids: [], only: false });
+  for (const bad of [null, "", "x", "[]", "{\"items\":1}"]) assert.deepEqual(restoreChoice(bad, [a]), { ids: [], only: false });
+});

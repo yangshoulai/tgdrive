@@ -236,7 +236,7 @@ export type PlanEvent = { type: "plan"; id?: string; run_id?: string; version?: 
     /** 没有关联的成功工具结果，由助手说明依据后标为完成。 */
     unverified?: boolean }[] };
 /** 知识库引用：编号、文件与位置由服务端核对后生成（§46）。 */
-export type Citation = { selected?:boolean; nameOnly?:boolean; partial?:boolean; libraries?:string[]; near?:boolean; rect?:{x:number;y:number;w:number;h:number}; index?:number; id: string; path: string; etag: string; page?: number; chapter?: number; line?: number; second?: number };
+export type Citation = { selected?:boolean; nameOnly?:boolean; partial?:boolean; libraries?:string[]; near?:boolean; rect?:{x:number;y:number;w:number;h:number}; index?:number; /** 查到的原文，旧对话没有。 */ quote?: string; id: string; path: string; etag: string; page?: number; chapter?: number; line?: number; second?: number };
 export type ToolEvent =
   | { type: "citations"; items: Citation[] }
   | { type: "image"; operation: "generate" | "edit"; attachment: MessageAttachment; /** 一次生成多张时的全部图片，含 attachment。 */ attachments?: MessageAttachment[] }
