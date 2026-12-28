@@ -157,7 +157,7 @@ test("片段检索：只在所选知识库内，带页码，换一种说法也�
 
 test("工作线程：保存知识库自动加入分析范围，按需下载，改为不下载的不取原件；删除、变更后不可读", async t=>{
   const file=path.join(tmp(t),"worker.db");
-  const files=[item("a/云端.txt"),item("a/本机.txt"),{...item("a/大.pdf","pdf"),size:40*1024**2},{...item("a/片.mp4","video"),size:9},item("b/云端.txt"),item("c/云端.txt")];
+  const files=[item("a/云端.txt"),item("a/本机.txt"),{...item("a/大.pdf","pdf"),size:70*1024**2},{...item("a/片.mp4","video"),size:9},item("b/云端.txt"),item("c/云端.txt")];
   const local=new Set(["a/本机.txt"]), asked=[];
   let map=new Map(files.map(f=>[f.key,f])), online=true;
   const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file}});

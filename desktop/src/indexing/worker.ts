@@ -6,7 +6,7 @@ import { statfsSync } from "node:fs";
 import { setImmediate as yieldTurn, setTimeout as sleep } from "node:timers/promises";
 import { normalPath } from "../assistant-access.js";
 import { Channel } from "../engine/channel.js";
-import { READ_LIMIT } from "./originals.js";
+import { DOWNLOAD_LIMIT, READ_LIMIT, WHOLE_LIMIT } from "./originals.js";
 import { Catalog, allowed, decode, policy, revision, splitText, plainCues, FRAME_SLOTS, VERSIONS, type PageRef,
   scanAnalyzers, visibleAnalyzers, kinds, type Analyzer, type Hit, type Outcome, type Part, type Policy, type Query, type Source } from "./catalog.js";
 import { Round, Timings, cause, type Detail } from "./log.js";
@@ -498,9 +498,9 @@ async function preview(p:Policy) {
   return {available, scanned, eligible, extraBytes, model, unsupported};
 }
 
-/** 超过 32 MiB 的文档只读本机副本，由解析窗口按块读取，不经过主进程和索引线程。纯文本在索引线程里切分，上限不变。 */
+/** 超过 32 MiB 的文档由解析窗口按块读取：先用本机副本，没有时才按知识库的设置下载到主进程内存。纯文本在索引线程里切分，上限不变。 */
 const STREAMED = new Set<Source["kind"]>(["pdf","document","spreadsheet","presentation","epub","snapshot","archive"]);
-const streamed = (f:Source) => STREAMED.has(f.kind) && f.size > DOWNLOAD_LIMIT;
+const streamed = (f:Source) => STREAMED.has(f.kind) && f.size > WHOLE_LIMIT;
 function oversized(f:Source) {
   return f.size > (f.kind === "text" ? 8*1024**2 : STREAMED.has(f.kind) ? LOCAL_LIMIT : IMAGE_LIMIT) && !(f.kind === "image" && f.grid);
 }
@@ -563,6 +563,8 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       : rpc.call<Input | null>("input",[f,false,false,false],signal).then(small => small ?? (download ? input(true) : null)));
     return inputs.get(key)!;
   };
+  /** 文档的原件。返回 undefined 时改为按块读取本机副本；较大的文档只有本机没有、又允许下载时才取到内存，正文与页面识别共用一份。 */
+  const original = async () => streamed(f) && (!download || (await rpc.call<boolean[]>("probe",[[{...f,original:true}]],signal))[0]) ? undefined : input(true);
   try {
     for (const a of needed) {
       signal.throwIfAborted();
@@ -669,7 +671,7 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       const blank = out.text?.blank ?? db.stored(f,"text")?.blank;
       if (!blank) return { state: out.text?.state === "unsupported" || out.text?.state === "large" ? out.text.state : "waiting" };
       if (!blank.length) return { state:"ready", parts:[] };
-      const bytes = streamed(f) ? undefined : await input(true);
+      const bytes = await original();
       if (bytes === null || bytes instanceof Uint8Array) return { state:"waiting" };
       const saved = db.stored(f,"ocr"), wanted = new Set(blank);
       const parts = (saved?.parts ?? []).filter(x=>x.page && wanted.has(x.page));
@@ -713,7 +715,7 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
     }
     // 正文
     if (oversized(f)) return { state:"large" };
-    const large = streamed(f), bytes = large ? undefined : await input(true);
+    const bytes = await original();
     if (bytes === null) return { state:"waiting" };
     if (f.kind === "text") {
       if (!(bytes instanceof Uint8Array)) return { state:"failed" };
@@ -1072,8 +1074,8 @@ async function delta(p:Policy, epoch:number, signal:AbortSignal) {
 
 // ---------- 知识库（knowledge.ts，docs/smart-index-design.md §18） ----------
 
-/** 只在云端的文件取到内存里分析的上限，与完整存在本机的图片、文档的上限。 */
-const DOWNLOAD_LIMIT = 32 * 1024**2, IMAGE_LIMIT = READ_LIMIT, LOCAL_LIMIT = 200 * 1024**2;
+/** 完整存在本机的图片、文档的上限。 */
+const IMAGE_LIMIT = READ_LIMIT, LOCAL_LIMIT = 200 * 1024**2;
 /** 下载后能得到文字或画面特征的文件。视频和超过上限的文件不下载。 */
 function downloadable(p:Policy, f:Source, model:boolean) {
   if (!f.size || f.size > DOWNLOAD_LIMIT || f.kind === "video") return false;
@@ -1089,7 +1091,7 @@ const covered = (p:Policy|undefined, folder:string) => !!p && p.roots.some(r => 
 function knowledge() {
   const counts = settings ? db.baseCounts(settings,bases) : {}, samples = settings ? db.baseSamples(settings,bases) : {};
   const coverage = settings ? db.baseCoverage(settings,bases) : {};
-  return { versionedRedo:true, bases:bases.map(b => ({ ...b, revision:db.revision, coverage:coverage[b.id], counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
+  return { versionedRedo:true, downloadLimit:DOWNLOAD_LIMIT, bases:bases.map(b => ({ ...b, revision:db.revision, coverage:coverage[b.id], counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
     kinds:settings?.kinds, ocr:settings?.ocr, busy, paused:db.get("paused") === true, meaningLeft:mode === "meaning" ? meaningLeft : 0, message:message || (db.get("paused") ? "已暂停" : "") };
 }
 /** 把文件夹加入分析范围后的设置；已经都在范围内时原样返回。放在最前面，先分析。 */

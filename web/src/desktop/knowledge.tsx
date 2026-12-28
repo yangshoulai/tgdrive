@@ -15,7 +15,7 @@ export type Access = "always" | "ask" | "off";
 type Origin = "local" | "fetch" | "keep";
 export type Draft = { id?: string; name: string; folders: string[]; exclude: string[]; access: Access; origin: Origin };
 export type Base = Draft & { id: string; created: number; revision?:string; coverage?:{readable:number;partial:number;nameOnly:number;semantic:number}; counts: Record<string, number>; /** 最近更新的几个文件，旧外壳没有。 */ recent?: { key: string; etag: string; kind: string; modified?: number }[]; uncovered: string[] };
-export type List = { versionedRedo?:boolean; bases: Base[]; kinds?: string[]; busy: boolean; paused?: boolean; message: string; meaning?: ModelState; /** 还有多少份内容没有计算含义。 */ meaningLeft?: number };
+export type List = { versionedRedo?:boolean; /** 自动下载的单个文件上限；旧外壳没有这一项，是 32 MB。 */ downloadLimit?:number; bases: Base[]; kinds?: string[]; busy: boolean; paused?: boolean; message: string; meaning?: ModelState; /** 还有多少份内容没有计算含义。 */ meaningLeft?: number };
 export type Passage = Place & { revision:string; key: string; etag: string; kind: string; size: number; state: string; text: string; named?: boolean; /** 没有出现查询的词，只按意思匹配。 */ near?: boolean };
 
 export const access: Record<Access, { label: string; short: string; hint: string }> = {

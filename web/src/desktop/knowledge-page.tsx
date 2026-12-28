@@ -25,11 +25,20 @@ const FILE_STATES: Record<string, [string, string?]> = {
   ready: ["可查找"],
   partial: ["部分可查找", "已经读出的文字可以查找。其余内容（如语音、视频画面）还在等本机副本，或者没有全部读出"],
   model: ["待安装模型", "识别图片和录音需要先安装本机模型"],
-  waiting: ["等待本机内容", (indexesSynced ? "保存到本机或同步到这台电脑后自动分析。" : "保存到本机后自动分析。") + "可以把文件夹设为「始终保留」，或在知识库设置里允许自动下载（超过 32 MB 的只能先保存到本机）"],
+  waiting: ["等待本机内容"],
   failed: ["分析失败", "在文件信息中查看原因和重试时间，或右键重新分析"],
   large: ["文件过大", `存在本机的 PDF、Office、电子书和压缩包最大 200 MB，图片 ${indexesSynced ? 64 : 32} MB，文本 8 MB`],
   unsupported: ["读不出文字", "格式不支持、文件已加密或损坏，或者里面没有文字"],
 };
+const megabytes = (list?: List) => Math.round((list?.downloadLimit ?? 32 * 1024 ** 2) / 1024 ** 2);
+/** 状态的说明。等待本机内容的原因取决于这个知识库怎样处理只在云端的文件。 */
+function stateHint(state: string, base: Base, list?: List) {
+  if (state !== "waiting") return FILE_STATES[state]?.[1];
+  const saved = indexesSynced ? "保存到本机或同步到这台电脑" : "保存到本机";
+  return base.origin === "local" ? `这个知识库设为「不下载」，只在云端的文件${saved}后才会分析。`
+    : base.origin === "keep" ? "文件夹设为「始终保留」，下载到本机后自动分析。"
+    : `不超过 ${megabytes(list)} MB 的文件会在联网后自动下载分析。更大的文件和视频要先${saved}。`;
+}
 type FileRow = { key: string; size: number; state: string; kind: string; /** 没有时不显示本机状态和封面。 */ etag?: string };
 /** 文件行的操作：打开原文、所在文件夹、问助手、找相似图片。 */
 type RowTools = { open: (source: Place & { path: string; etag?: string }) => void; onOpenFolder: (path: string) => void; onAskFiles?: (entries: Entry[]) => void; onSimilar?: (key: string) => void; /** 找内容相近的文件，要装好含义模型。 */ onRelated?: (key: string) => void };
@@ -45,8 +54,8 @@ function Choice<T extends string>({ name, value, options, onChange }: { name: st
 }
 
 /** 新建与编辑。文件夹变化后自动估算，选择自动下载时先看到数量和大小再保存。 */
-function KnowledgeDialog({ initial, folder: preset, knowledge, onClose, onSaved }: { initial?: Base; /** 从文件页带来的文件夹。 */ folder?: string; knowledge: Knowledge; onClose: () => void; onSaved: (id: string) => void }) {
-  const [draft, setDraft] = useState<Draft>(() => initial ? { id: initial.id, name: initial.name, folders: initial.folders, exclude: initial.exclude, access: initial.access, origin: initial.origin }
+function KnowledgeDialog({ initial, download, folder: preset, knowledge, onClose, onSaved }: { initial?: Base; /** 打开时直接选中「自动下载」，仍要用户保存。 */ download?: boolean; /** 从文件页带来的文件夹。 */ folder?: string; knowledge: Knowledge; onClose: () => void; onSaved: (id: string) => void }) {
+  const [draft, setDraft] = useState<Draft>(() => initial ? { id: initial.id, name: initial.name, folders: initial.folders, exclude: initial.exclude, access: initial.access, origin: download ? "fetch" : initial.origin }
     : preset ? { name: baseName(preset.replace(/\/$/, "")).slice(0, 48), folders: [preset], exclude: [], access: "always", origin: "fetch" }
     : { name: "", folders: [], exclude: [], access: "always", origin: "fetch" });
   const [pick, setPick] = useState<"folders" | "exclude">(), [folder, setFolder] = useState("");
@@ -113,7 +122,7 @@ function KnowledgeDialog({ initial, folder: preset, knowledge, onClose, onSaved 
     </section>
     <section className="kb-form-section"><strong>只在云端的文件</strong>
       <Choice name="只在云端的文件" value={draft.origin} onChange={origin => { setConfirmed(false); change({ origin }); }} options={[
-        { value: "fetch", label: "自动下载", hint: "逐个下载，提取文字后立即丢弃原件，不占用磁盘。以后新增的文件也会处理。" },
+        { value: "fetch", label: "自动下载", hint: `逐个下载，提取文字后立即丢弃原件，不占用磁盘。以后新增的文件也会处理。单个文件最大 ${megabytes(knowledge.list)} MB，视频不下载。` },
         { value: "keep", label: "下载并保留", hint: "文件夹设为「始终保留」，包括视频等所有文件，断网也能打开原件。", disabled: !localStore || draft.folders.includes("") },
         { value: "local", label: "不下载", hint: "只分析已经保存在这台电脑上的文件。" },
       ]} />
@@ -201,8 +210,8 @@ function Results({ items, query, busy, covers, online, tools, selection }: { sel
 }
 
 /** 知识库里的文件，分页显示；只标出不能完整查找的，并可按这些状态筛选。分析有进展时重新读取当前页。 */
-function Files({ base, invoke, covers, online, tools, choice, setChoice, versionedRedo, paused }: {
-  choice:string; setChoice:(value:string)=>void; versionedRedo?:boolean; paused?:boolean; base: Base; invoke: Knowledge["invoke"]; covers: IndexCovers; online: boolean; tools: RowTools }) {
+function Files({ base, invoke, covers, online, tools, choice, setChoice, versionedRedo, paused, hint }: {
+  hint:(state:string)=>string|undefined; choice:string; setChoice:(value:string)=>void; versionedRedo?:boolean; paused?:boolean; base: Base; invoke: Knowledge["invoke"]; covers: IndexCovers; online: boolean; tools: RowTools }) {
   const [data, setData] = useState<{ items: FileRow[]; filter: string; number: number }>(), [failure, setFailure] = useState(""), [wanted, setNumber] = useState(1);
   const { pageSize, changePageSize, sizes } = usePageSize("tessera:task-page:knowledge");
   const [diagnosis,setDiagnosis] = useState<FileRow>();
@@ -263,9 +272,9 @@ function Files({ base, invoke, covers, online, tools, choice, setChoice, version
   const pick = (key: string) => { setChoice(key); setNumber(1); };
   return <section ref={surface} tabIndex={-1} className="kb-files" aria-label="知识库里的文件" aria-busy={stale}>
     {warning}
-    {issues.length > 0 && <div className="kb-filters" role="group" aria-label="按状态筛选">{["", ...issues].map(key => <button key={key} type="button" aria-pressed={filter === key} title={FILE_STATES[key]?.[1]} onClick={() => pick(key)}>
+    {issues.length > 0 && <div className="kb-filters" role="group" aria-label="按状态筛选">{["", ...issues].map(key => <button key={key} type="button" aria-pressed={filter === key} title={hint(key)} onClick={() => pick(key)}>
       {key && <i data-state={key} aria-hidden="true" />}{key ? FILE_STATES[key][0] : "全部"}<span>{(key ? base.counts[key] : total).toLocaleString()}</span></button>)}</div>}
-    {filter && <p className="kb-muted kb-advice">{FILE_STATES[filter]?.[1]}
+    {filter && <p className="kb-muted kb-advice">{hint(filter)}
       {filter==="model" && <button type="button" className="kb-link" onClick={()=>void appSettings?.open("index")}>索引设置</button>}</p>}
     {batch.toolbar}{batch.dialog}
     {diagnosis?.etag && <Modal title="分析诊断" size="sm" onClose={()=>setDiagnosis(undefined)}>
@@ -280,7 +289,7 @@ function Files({ base, invoke, covers, online, tools, choice, setChoice, version
         {batch.any && <Checkbox label={"选择 "+item.key} disabled={batch.busy || !batch.selectable(rowId(item))} checked={batch.selected.has(rowId(item))} onChange={checked=>batch.toggle(rowId(item),checked)}/>}
         <button type="button" className="kb-file" disabled={!online} onClick={() => tools.open({ path: item.key, etag:item.etag })}>
         <span className="kb-file-name"><IndexIcon hit={{ ...item, etag: item.etag ?? "" }} covers={covers} offline={!online} size="row" /><strong title={item.key}>{baseName(item.key)}</strong>
-          {!filter && item.state !== "ready" && FILE_STATES[item.state] && <em title={FILE_STATES[item.state][1]}><i data-state={item.state} aria-hidden="true" />{FILE_STATES[item.state][0]}</em>}</span>
+          {!filter && item.state !== "ready" && FILE_STATES[item.state] && <em title={hint(item.state)}><i data-state={item.state} aria-hidden="true" />{FILE_STATES[item.state][0]}</em>}</span>
         {placed && <span className="kb-file-place" title={place || undefined}>{place}</span>}
         <span className="kb-file-size">{formatBytes(item.size)}</span>{hasLocal && <span className="dk-col-local"><LocalBadge state={local[item.key]} /></span>}</button>
         {item.etag && <IconButton icon="info" size="sm" label={baseName(item.key)+" 的分析诊断"} onClick={()=>setDiagnosis(item)}/>}
@@ -293,7 +302,7 @@ function Files({ base, invoke, covers, online, tools, choice, setChoice, version
 }
 
 function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit, onRemove, onOpenFolder, onAskFiles, onSimilar }: Omit<RowTools, "open"> & { initialFilter?:string; base: Base; list: List; knowledge: Knowledge; toolsHost: HTMLElement | null;
-  onAsk: (question?:string,items?:Passage[]) => void; onEdit: () => void; onRemove: () => void }) {
+  onAsk: (question?:string,items?:Passage[]) => void; onEdit: (download?: boolean) => void; onRemove: () => void }) {
   const { invoke } = knowledge, online = useOnline(), preview = usePreview();
   const meaning = list.meaning;
   const [choice,setChoice] = useState(initialFilter ?? "");
@@ -352,7 +361,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
     meaning && !meaning.ready && meaning.busy && <span key="model">正在下载含义模型 {formatBytes(meaning.bytes)} / {formatBytes(meaning.total)}</span>,
     meaning && !meaning.ready && !meaning.busy && meaning.error && <span key="error">{meaning.error}</span>,
     meaning && !meaning.ready && !meaning.busy && <button key="install" type="button" className="kb-link" disabled={working} onClick={() => void act("installMeaning")}>下载 {formatBytes(meaning.total)} 模型，按意思查找</button>,
-    origin === "local" && !!base.counts.waiting && <button key="fetch" type="button" className="kb-link" onClick={onEdit}>自动下载只在云端的文件</button>,
+    origin === "local" && !!base.counts.waiting && <span key="fetch">{base.counts.waiting.toLocaleString()} 份文件等待本机内容，这个知识库设为「不下载」 <button type="button" className="kb-link" onClick={() => onEdit(true)}>改为自动下载</button></span>,
     !!base.counts.model && <button key="engines" type="button" className="kb-link" onClick={() => void appSettings?.open("index")}>安装本机模型，识别图片和录音</button>,
   ].filter(Boolean);
   const open = (source: Place & { path: string; etag?: string }) => void openSource(preview, source, true).catch(reason => toast.error(api.errorMessage(reason, "无法打开原文")));
@@ -367,7 +376,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
   return <div className="kb-detail">
     {toolsHost && createPortal(<>
       <button type="button" className="dk-button is-primary" disabled={base.access === "off"} title={base.access === "off" ? "已设为不允许助手使用" : undefined} onClick={()=>onAsk(text ? `请在所选知识库查找「${text}」，根据原文回答并标明出处。` : undefined)}><Icon name="sparkle" size={15} />问助手</button>
-      <Menu label="更多操作" items={[{ label: "编辑", icon: "edit", onSelect: onEdit, restoreFocusOnSelect: true }, { label: "删除知识库", icon: "trash", danger: true, divider: true, onSelect: onRemove, restoreFocusOnSelect: true }]} />
+      <Menu label="更多操作" items={[{ label: "编辑", icon: "edit", onSelect: () => onEdit(), restoreFocusOnSelect: true }, { label: "删除知识库", icon: "trash", danger: true, divider: true, onSelect: onRemove, restoreFocusOnSelect: true }]} />
     </>, toolsHost)}
     {base.uncovered.length > 0 && <Notice tone="warning"><p>{base.uncovered.map(folderLabel).join("、")} 已移出智能索引的分析目录，里面的文件现在查不到。</p>
       <Button size="sm" loading={working} onClick={() => void act("knowledgeSave", { id, name, folders, exclude, access: base.access, origin })}>重新加入</Button></Notice>}
@@ -412,7 +421,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
       : <EmptyState icon="search" title="没有内容相近的文件" description="只比较这个知识库里已经计算含义的文件。" />
       : items ? items.length ? <Results selection={selection} items={items} query={text} busy={loading} covers={covers} online={online} tools={tools} />
       : <EmptyState icon="search" title="没有找到" description="换一种说法再试。只查找已经分析的文件。" />
-      : <Files choice={choice} setChoice={setChoice} versionedRedo={list.versionedRedo} paused={list.paused} base={base} invoke={invoke} covers={covers} online={online} tools={tools} />}
+      : <Files hint={state=>stateHint(state,base,list)} choice={choice} setChoice={setChoice} versionedRedo={list.versionedRedo} paused={list.paused} base={base} invoke={invoke} covers={covers} online={online} tools={tools} />}
   </div>;
 }
 
@@ -426,7 +435,7 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
   const visible = list?.bases.filter(item=>(!attention || needsHelp(item)) &&
     [item.name,...item.folders].some(value=>value.toLowerCase().includes(search.trim().toLowerCase()))) ?? [];
   const [editing, setEditing] = useState<Base | "new">(), [removing, setRemoving] = useState<Base>();
-  const [preset, setPreset] = useState<string>();
+  const [download, setDownload] = useState(false), [preset, setPreset] = useState<string>();
   useEffect(() => { if (newFolder === undefined) return; setPreset(newFolder); setEditing("new"); onNewFolderUsed(); }, [newFolder, onNewFolderUsed]);
   const create = () => { setPreset(undefined); setEditing("new"); };
   const surface = useRef<HTMLUListElement>(null), menu = useFileMenu(surface, "knowledge");
@@ -434,13 +443,13 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
   const status = !list ? "" : (base ? `${count(base).toLocaleString()} 个文件` : `${list.bases.length} 个知识库`) + (list.busy ? " · 正在分析" : "");
   useEffect(() => { onStats(status); }, [onStats, status]);
   const dialogs: ReactNode = <>
-    {editing && <KnowledgeDialog knowledge={knowledge} folder={editing === "new" ? preset : undefined} initial={editing === "new" ? undefined : editing} onClose={() => setEditing(undefined)} onSaved={id => { setEditing(undefined); onOpen(id); }} />}
+    {editing && <KnowledgeDialog knowledge={knowledge} download={download} folder={editing === "new" ? preset : undefined} initial={editing === "new" ? undefined : editing} onClose={() => { setEditing(undefined); setDownload(false); }} onSaved={id => { setEditing(undefined); setDownload(false); onOpen(id); }} />}
     {removing && <ConfirmDialog title={`删除知识库「${removing.name}」？`} confirmLabel="删除" onClose={() => setRemoving(undefined)}
       description="文件、已有的索引和其他知识库都不受影响。文件夹仍在智能索引的分析目录里，需要时可在索引设置中移除。"
       onConfirm={async () => { try { await knowledge.invoke("knowledgeDelete", removing.id); await knowledge.refresh(); setRemoving(undefined); onOpen(""); } catch (reason) { toast.error(explain(reason)); } }} />}
   </>;
   if (!list) return error ? <EmptyState icon="alert" title="知识库暂不可用" description={error} /> : <LoadingState label="正在读取知识库…" />;
-  if (base) return <><Detail initialFilter={jump?.id===base.id ? jump.state : undefined} key={JSON.stringify([base.id,base.folders,base.exclude,base.uncovered,base.access])} base={base} list={list} knowledge={knowledge} toolsHost={toolsHost} onAsk={(question,items) => onAsk(base.id,question,items)} onEdit={() => setEditing(base)}
+  if (base) return <><Detail initialFilter={jump?.id===base.id ? jump.state : undefined} key={JSON.stringify([base.id,base.folders,base.exclude,base.uncovered,base.access])} base={base} list={list} knowledge={knowledge} toolsHost={toolsHost} onAsk={(question,items) => onAsk(base.id,question,items)} onEdit={value => { setDownload(value === true); setEditing(base); }}
     onRemove={() => setRemoving(base)} onOpenFolder={onOpenFolder} onAskFiles={onAskFiles} onSimilar={onSimilar} />{dialogs}</>;
   if (!list.bases.length) return <><EmptyState icon="graduation" title="用自己的文件回答问题"
     description="选几个文件夹组成知识库，在这里直接查找，或在文件助手里选用。打开「仅依据知识库」后，助手需要引用库内原文才能回答。"
@@ -466,7 +475,7 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
       </button>
       <div className="kb-issues">
         {!!item.uncovered.length && <button type="button" className="kb-warning" onClick={()=>onOpen(item.id)}>{item.uncovered.length} 个目录未覆盖</button>}
-        {problems(item).map(state=><button type="button" key={state} data-state={state} title={FILE_STATES[state][1]}
+        {problems(item).map(state=><button type="button" key={state} data-state={state} title={stateHint(state,item,list)}
           onClick={()=>{setJump({id:item.id,state});onOpen(item.id);}}>{FILE_STATES[state][0]} {item.counts[state]}</button>)}
         {!needsHelp(item) && !!count(item) && <span><Icon name="checkCircle" size={13}/>分析完成</span>}
       </div>

@@ -8,10 +8,11 @@ import os from "node:os";
 import path from "node:path";
 import type { Upstream } from "../engine/keys.js";
 import type { LocalStore } from "../store.js";
+import { BLOCK_SIZE } from "../engine/crypto.js";
 import { Channel, Owned } from "../engine/channel.js";
 import { checkFile } from "../local-paths.js";
 import { normalPath } from "../assistant-access.js";
-import { Originals, type Original } from "./originals.js";
+import { DOWNLOAD_LIMIT, Originals, WHOLE_LIMIT, downloadTimeout, type Original } from "./originals.js";
 import type { Located, Wanted } from "../sync/host.js";
 import { VideoSource } from "./video-source.js";
 import { ENGINES, Runtime, type Models } from "./runtime.js";
@@ -26,6 +27,7 @@ type Options = {
   /** 同步文件夹里与云端版本一致的文件；没有开启同步时返回空列表。 */ synced:(files:Wanted[])=>Promise<(Located|null)[]>;
   online:()=>boolean; playing:()=>boolean; confirm:(question:Question,signal:AbortSignal)=>Promise<boolean>; ffmpeg:()=>string|null; models:Required<Models>; reset:()=>void; updated:()=>void; log:IndexLog;
 };
+const DOCUMENTS = new Set<string>(["pdf","document","spreadsheet","presentation","epub","snapshot","archive"]);
 type Result = { hits:Hit[]; total:number; covered:number; offline:boolean; next:number|null; snapshot:string };
 /** confirmed：设置窗口已经显示过确认框，由主进程核对来源后写入，不接受其他窗口传来的值。 */
 type Request = { op:string; value?:unknown; confirmed?:boolean };
@@ -254,7 +256,7 @@ export class IndexController {
   }
   /** 未发起下载时返回 null；已经请求的按原因退避，禁止把上游错误正文传给索引。 */
   private async download(file:Pick<Source,"key"|"etag"|"size">, signal?:AbortSignal) {
-    if (!this.opt.online() || !file.size || file.size>32*1024**2) return null;
+    if (!this.opt.online() || !file.size || file.size>DOWNLOAD_LIMIT) return null;
     const transfer=this.metrics.transfer;
     // 连续失败时只放慢后续云端读取，本机读取和前台预览不受限。等待期间暂停不增加文件失败次数。
     const active=AbortSignal.any([this.abort.signal,...(signal ? [signal] : [])]);
@@ -267,7 +269,7 @@ export class IndexController {
     try {
       const res = await this.opt.upstream("/api/user/v1/content?"+new URLSearchParams({path:file.key}),
         {headers:{range:`bytes=0-${file.size-1}`,"if-range":`"${file.etag}"`,"x-tessera-background":"cache"},
-          signal:AbortSignal.any([active,AbortSignal.timeout(180_000)])});
+          signal:AbortSignal.any([active,AbortSignal.timeout(downloadTimeout(file.size))])});
       if (res.status!==206 || !res.body || res.headers.get("etag")?.replace(/^W\/|"/g,"")!==file.etag) {
         await res.body?.cancel();
         if (res.status===401 || res.status===403) throw new Error("原件读取未授权");
@@ -371,7 +373,7 @@ export class IndexController {
         case "ocrPages": {
           // 扫描版 PDF：渲染出的页面图片留在主进程直接交给 OCR，只把文字和位置交回工作线程。
           const pages = (Array.isArray(b) ? b : []).filter(Number.isInteger).slice(0,16) as number[];
-          const rendered = typeof a==="string" ? await this.runtime.run("pdf-pages",{bytes:this.held(a),pages},c as number)
+          const rendered = typeof a==="string" ? await this.parse("pdf-pages",this.held(a),c as number,pages)
             : await this.streamed(a as Source,"pdf-pages",epoch,pages);
           if (rendered===null) return null;
           if (!Array.isArray(rendered)) return {unsupported:true};
@@ -399,7 +401,7 @@ export class IndexController {
           if (!kinds.includes(a as string)) throw new Error("不支持的索引请求");
           // 原件按句柄取主进程里的那份；视频采样的小图和查询文字直接随请求传来。
           const input = typeof b==="object" && b!==null && "handle" in b ? this.held((b as {handle:string}).handle) : b as Uint8Array | string;
-          return this.runtime.run(a as string,input,c as number);
+          return DOCUMENTS.has(a as string) && input instanceof Uint8Array ? this.parse(a as string,input,c as number) : this.runtime.run(a as string,input,c as number);
         }
         default: throw new Error("不支持的索引请求");
       }
@@ -413,9 +415,14 @@ export class IndexController {
     // 没装文字识别模型时能不能用系统自带的识别。
     return {models:clip.status(),meaning:meaning.status(),ocr:ocr.status(),speech:speech.status(),builtin:process.platform==="darwin"};
   }
+  /** 已经取到内存的文档。较大的同样按块交给解析窗口，不整份复制，解析时限也更长。 */
+  private parse(kind:string, bytes:Uint8Array, threads:number, pages?:number[]) {
+    if (bytes.byteLength<=WHOLE_LIMIT) return this.runtime.run(kind,pages ? {bytes,pages} : bytes,threads);
+    return this.runtime.run(kind,{source:new VideoSource(inMemory(bytes),"application/octet-stream",Math.ceil(bytes.byteLength/BLOCK_SIZE)+1),pages},threads);
+  }
   /** 较大的文档：解析窗口通过隔离协议按块读取完整的本机副本或同步文件夹里的文件，原件不进主进程内存。没有副本时返回 null。 */
   private async streamed(file:Source, kind:string, epoch:number, pages?:number[]) {
-    if (!["pdf","document","spreadsheet","presentation","epub","snapshot","archive"].includes(file?.kind) || !normalPath(file.key) || file.size>200*1024**2) return null;
+    if (!DOCUMENTS.has(file?.kind) || !normalPath(file.key) || file.size>200*1024**2) return null;
     const copy = await this.originals.copy(file,true);
     if (!copy) return null;
     try {

@@ -74,8 +74,10 @@
 ## Office 解析上限
 
 - `documents.js` 里单个条目解开后最多 64 MiB、整份 96 MiB。以前是 4／16 MiB，几百 KB 的表格文档就会超过。实测 42 MiB 的 Word 正文约 3 秒，解析窗口内存峰值约 0.7 GB。
-- 文件大小上限在 `worker.ts` 的 `oversized()`：文本 8 MiB、本机图片 `IMAGE_LIMIT` 64 MiB（即 `originals.ts` 的 `READ_LIMIT`）、本机文档 `LOCAL_LIMIT` 200 MiB，下载分析 `DOWNLOAD_LIMIT` 32 MiB（设计 §26、§35）。超过上限的状态是 `large`，读不了的是 `unsupported`，不要混用；改上限时同步界面说明与文档站，并提升 `PARSER`。
-- 超过 32 MiB 的文档（`streamed()`）不走 `input`：控制器的 `streamed` 把本机副本交给 `VideoSource`，解析窗口经 `tessera-index://` 读取。`reader.html` 的 `connect-src` 必须包含这个协议。读取中断回报 `unread`，按失败重试，不能记成 `unsupported`。
+- 文件大小上限在 `worker.ts` 的 `oversized()`：文本 8 MiB、本机图片 `IMAGE_LIMIT` 64 MiB（即 `originals.ts` 的 `READ_LIMIT`）、本机文档 `LOCAL_LIMIT` 200 MiB，下载分析 `DOWNLOAD_LIMIT` 64 MiB（在 `originals.ts`，索引线程与控制器共用；设计 §26、§35、§38）。超过上限的状态是 `large`，读不了的是 `unsupported`，不要混用；改上限时同步界面说明与文档站，并提升 `PARSER`。
+- 超过 `WHOLE_LIMIT`（32 MiB）的文档按块交给解析窗口：本机有副本时控制器的 `streamed` 把副本交给 `VideoSource`，解析窗口经 `tessera-index://` 读取；只在云端且允许下载时先取到主进程内存，再由 `parse` 同样按块提供。选哪一种由 `analyze` 的 `original()` 决定，正文与页面识别共用一份，不能各下载一次。
+- 界面从 `knowledge` 返回的 `downloadLimit` 取自动下载上限，旧外壳没有这一项（32 MB），不要在界面里写死。「等待本机内容」的说明随知识库的 `origin` 变化（`stateHint`）。
+- 上面两种按块读取：`reader.html` 的 `connect-src` 必须包含这个协议。读取中断回报 `unread`，按失败重试，不能记成 `unsupported`。
 - 读不了的固定原因在 `REASONS` 里，会写进诊断日志的汇总。解析器支持的范围扩大时把 `catalog.ts` 的 `PARSER` 加一：只重试以前读不了（`unsupported`）和没读完（`partial`，用 `more` 标记，重读成功前保留已有文字）的文档，其余结果不动。
 - EPUB 没有文字的章节（封面、插图页）不算没读完，整本都没有文字才是 `unsupported`。章节先按 XML 解析，失败再按网页解析。每本最多 5000 章、200 万字。
 

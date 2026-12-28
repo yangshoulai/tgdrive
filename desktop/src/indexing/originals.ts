@@ -9,6 +9,12 @@ import type { LocalCopy } from "../transfer/downloads.js";
 
 /** 整份读进内存分析的本机文件上限。更大的文档按块读取，见 worker.ts 的 streamed。 */
 export const READ_LIMIT = 64 * 1024 ** 2;
+/** 知识库自动下载到内存里分析的单个文件上限。 */
+export const DOWNLOAD_LIMIT = READ_LIMIT;
+/** 下载时限按大小放宽：32 MiB 以内 3 分钟，64 MiB 6 分钟。AbortSignal.timeout 只接受整数。 */
+export const downloadTimeout = (size: number) => Math.max(180_000, Math.ceil(size / DOWNLOAD_LIMIT * 360_000));
+/** 不超过这个大小的文档整份交给解析窗口，更大的由解析窗口按块读取。 */
+export const WHOLE_LIMIT = 32 * 1024 ** 2;
 export type Original = Wanted & { kind?: string; grid?: string | null; original?: boolean };
 type Store = Pick<LocalStore, "indexInput" | "indexProbe" | "localCopy">;
 

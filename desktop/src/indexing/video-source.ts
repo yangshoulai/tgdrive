@@ -7,7 +7,7 @@ export class VideoSource {
   readonly url="tessera-index://video/"+randomUUID();
   private closed=false;
   private reads=0;
-  constructor(private copy:LocalCopy,private mime:string,private maxReads=256) {}
+  constructor(private copy:Pick<LocalCopy,"size">&{read(block:number):Promise<Uint8Array|null|undefined>},private mime:string,private maxReads=256) {}
   close() { this.closed=true; }
   response(req:Request) {
     const {size}=this.copy;

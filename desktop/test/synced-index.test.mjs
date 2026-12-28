@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import { Worker } from "node:worker_threads";
 import { Channel } from "../dist/engine/channel.js";
 import { Catalog, policy } from "../dist/indexing/catalog.js";
-import { Originals, READ_LIMIT, syncedCopy } from "../dist/indexing/originals.js";
+import { DOWNLOAD_LIMIT, Originals, READ_LIMIT, downloadTimeout, syncedCopy } from "../dist/indexing/originals.js";
 import { SyncHost } from "../dist/sync/host.js";
 import { MockCloud } from "./support/sync-cloud.mjs";
 
@@ -81,7 +81,7 @@ test("先用加密副本，再用同步文件夹；读取途中变化就作废�
   }
 });
 
-test("本机图片上限 64 MB：只在云端的等待本机内容，云端下载仍不超过 32 MB；以前标为过大的重新判断", async t => {
+test("本机图片上限 64 MB：没有知识库时只在云端的等待本机内容，知识库自动下载同样以 64 MB 为限；以前标为过大的重新判断", async t => {
   const picture = (name, size) => ({ key: "docs/" + name, kind: "image", etag: name, size, source: name, media: {}, assets: [] });
   const files = [picture("a本机.png", 50 * M), picture("b云端.png", 50 * M), picture("c超大.png", 65 * M)], calls = [];
   const dir = temp(), key = randomBytes(32), db = path.join(dir, "index.db");
@@ -110,5 +110,48 @@ test("本机图片上限 64 MB：只在云端的等待本机内容，云端下�
   assert.equal((await rpc.call("search", [{ q: "发票" }])).hits[0].key, "docs/a本机.png");
   await rpc.call("knowledgeSave", [{ name: "图", folders: ["docs/"], exclude: [], access: "always", origin: "fetch" }]);
   await until(async () => !(await rpc.call("status")).busy, "知识库分析结束");
-  assert.ok(!calls.some(([name, download]) => name.includes("云端") && download), "超过 32 MB 的不从云端下载");
+  assert.ok(calls.some(([name, download]) => name.includes("云端") && download), "64 MB 以内的允许从云端下载");
+  assert.ok(!calls.some(([name]) => name.includes("超大")), "超过 64 MB 的不下载");
+});
+
+test("下载时限随大小放宽，始终是 AbortSignal.timeout 接受的整数", () => {
+  for (const size of [1, 5_269_515, 32 * M + 1, 41_968_927, 65_037_221, DOWNLOAD_LIMIT]) assert.doesNotThrow(() => AbortSignal.timeout(downloadTimeout(size)));
+  assert.deepEqual([downloadTimeout(1), downloadTimeout(32 * M), downloadTimeout(DOWNLOAD_LIMIT)], [180_000, 180_000, 360_000]);
+});
+
+test("自动下载 32–64 MB 的文档：以前停在等待本机内容的自动补上，正文与页面识别只下载一次；本机有副本时按块读取，超过上限不下载", async t => {
+  const pdf = (name, size) => ({ key: "docs/" + name, kind: "pdf", etag: name, size, source: name, media: {}, assets: [] });
+  const files = [pdf("a云端.pdf", 60 * M), pdf("b本机.pdf", 60 * M), pdf("c超限.pdf", 65 * M), pdf("d小.pdf", M)], calls = [];
+  let reachable = false;
+  const w = new Worker(new URL("../dist/indexing/worker.js", import.meta.url), { workerData: { key: randomBytes(32), file: path.join(temp(), "worker.db") } });
+  const rpc = new Channel(w, (op, args) => {
+    const [arg, second] = args;
+    if (op === "manifest") return arg.since !== undefined ? { files: [], next: null, now: 1000 } : { files: arg.paths ? files.filter(f => arg.paths.includes(f.key)) : arg.cursor ? [] : files, cursor: null };
+    if (op === "pressure") return ""; if (op === "online") return true; if (op === "engines") return { ocr: "m" }; if (op === "ready") return false;
+    if (op === "probe") return arg.map(f => f.key.includes("本机")); if (["release", "log", "updated"].includes(op)) return;
+    const document = { pages: ["违约条款", ""], blank: [2], partial: false };
+    if (op === "input") { calls.push(["input", arg.key.slice(5), args[3]]); return reachable && args[3] ? { handle: "h:" + arg.key, size: arg.size, head: Buffer.from("%PDF-1.7") } : null; }
+    if (op === "process") { calls.push(["process", second.handle]); return document; }
+    if (op === "document") { calls.push(["document", arg.key]); return arg.key.includes("本机") ? document : null; }
+    if (op === "ocrPages") { calls.push(["ocrPages", typeof arg === "string" ? arg : arg.key]); return [{ page: 2, items: [{ text: "扫描文字", x: 0, y: 0, w: 1, h: 1 }], engine: "m" }]; }
+    throw Error(op);
+  });
+  t.after(async () => { rpc.close(); await w.terminate(); });
+  const idle = label => until(async () => !(await rpc.call("status")).busy, label);
+  const state = async () => Object.fromEntries((await rpc.call("search", [{ q: "" }])).hits.map(h => [h.key.slice(5, -4), h.state]));
+  await rpc.call("start", [policy({ roots: ["docs/"], exclude: [], kinds: ["pdf"], cap: 512, threads: 2, ocr: true }), false]);
+  await rpc.call("knowledgeSave", [{ name: "资料", folders: ["docs/"], exclude: [], access: "always", origin: "fetch" }]);
+  await idle("第一次分析");
+  assert.deepEqual(await state(), { "a云端": "waiting", "b本机": "ready", "c超限": "waiting", "d小": "waiting" });
+  assert.equal((await rpc.call("knowledge")).downloadLimit, 64 * M);
+
+  // 知识库不用重建或重新保存，下一次核对就会补上。
+  reachable = true; calls.length = 0;
+  await rpc.call("refresh"); await idle("再次核对");
+  assert.deepEqual(await state(), { "a云端": "ready", "b本机": "ready", "c超限": "waiting", "d小": "ready" });
+  const about = name => calls.filter(call => call[1].includes(name));
+  assert.deepEqual(about("a云端"), [["input", "a云端.pdf", true], ["process", "h:docs/a云端.pdf"], ["ocrPages", "h:docs/a云端.pdf"]]);
+  assert.equal(about("b本机").length, 0, "已完成的不再读取");
+  assert.ok(!about("c超限").some(call => call[0] === "input"), "超过 64 MB 的不下载");
+  assert.equal((await rpc.call("search", [{ q: "扫描" }])).hits.length, 3);
 });
