@@ -466,11 +466,14 @@ export class Catalog {
     this.listing = this.within = this.baseCache = undefined; this.writes++;
   }
   close() { this.resetMemory(); this.statements.clear(); this.db.close(); }
-  /** 知识库的定义是用户建立的，不随索引清除；账号密钥变化时（all）旧数据都解不开，一并删除。 */
+  /**
+   * 数据格式的标记也留着：清空后新写入的都是当前格式，删掉标记会让下次启动把它们当成旧数据，全部重读一遍。
+   * 知识库的定义是用户建立的，不随索引清除；账号密钥变化时（all）旧数据都解不开，一并删除。
+   */
   clear(all = false) {
     this.resetMemory();
     this.db.exec(`BEGIN; DELETE FROM files; DELETE FROM parked; DELETE FROM contents; DELETE FROM results; DELETE FROM volumes; DELETE FROM grams; DELETE FROM vectors; DELETE FROM meanings; DELETE FROM meant;
-      DELETE FROM settings WHERE k!='identity'${all ? "" : " AND k!='knowledge'"}; COMMIT; PRAGMA wal_checkpoint(TRUNCATE); VACUUM;`);
+      DELETE FROM settings WHERE k!='identity'${all ? "" : " AND k NOT IN ('knowledge','grams','parser','sheets','layout','meaning','ocr-checkpoints')"}; COMMIT; PRAGMA wal_checkpoint(TRUNCATE); VACUUM;`);
   }
   get<T>(k: string): T | undefined {
     const row = this.sql("SELECT v FROM settings WHERE k=?").get(k);

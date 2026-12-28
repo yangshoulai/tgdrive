@@ -2,6 +2,10 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [未发布]
+
+- 修复清除智能索引并重新分析后，下次启动又把文档全部重读一遍、自动下载的文件重新下载的问题。
+
 ## [1.0.0-beta.81] - 2026-12-28
 
 适用于 [Tessera 2.38.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.38.0)，服务器 2.20.0 及以上也可以使用，标明「需要新的服务器」的改动要更新服务器后才有。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。

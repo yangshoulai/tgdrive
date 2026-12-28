@@ -309,3 +309,13 @@ test("工作线程：很大的纯文本按块读取，编码、行号和跨块�
     await b.close();
   }
 });
+
+test("清除索引后重新分析的文件，下次启动不会当成旧数据再读一遍", () => {
+  const db = path.join(temp(), "i.db"), key = randomBytes(32), files = [item("docs/a.pdf", "pdf"), item("docs/b.xlsx", "spreadsheet")];
+  const fill = c => { for (const f of files) c.record(p, f, "s", { text: { state: "ready", blank: [], parts: [{ text: "违约金" }] } }); };
+  const first = new Catalog(db, key); fill(first); first.clear(); fill(first);
+  assert.ok(files.every(f => !first.plan(p, f, false).includes("text"))); first.close();
+  const again = new Catalog(db, key);
+  assert.deepEqual(files.map(f => again.plan(p, f, false).includes("text")), [false, false]);
+  again.close();
+});
