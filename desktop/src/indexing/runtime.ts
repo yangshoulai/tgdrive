@@ -12,13 +12,15 @@ import type { Speech } from "./speech.js";
 import { RECOGNIZER } from "../resource-usage.js";
 const asset = (file: string) => fileURLToPath(new URL(file, import.meta.url));
 const UNSUPPORTED = { unsupported: true } as const;
-/** 正在采样的视频。协议处理器随解析分区常驻、只注册一次（重复注册会抛错），解析窗口和 Runtime 重建后继续从这里取。 */
-let playing: VideoSource | undefined;
+/** 正在读取的来源，按地址查找。协议处理器随解析分区常驻、只注册一次（重复注册会抛错），解析窗口和 Runtime 重建后继续从这里取。 */
+const sources = new Map<string, VideoSource>();
 /** 本机的几套模型。没有安装文字识别模型时，macOS 改用系统自带的识别。 */
 export type Models = { clip: ModelFiles; meaning?: ModelFiles; ocr?: ModelFiles; speech?: ModelFiles; rerank?: ModelFiles };
 /** 识别结果是哪个引擎给出的：装上模型后，系统识别过的文件会重新识别。 */
 export const ENGINES = { ocr: OCR.folder, speech: SPEECH.folder };
-type Input = Uint8Array | string | Rerank | { source: VideoSource; done?: number[]; pages?: number[] } | { bytes: Uint8Array; pages: number[] };
+type Input = Uint8Array | string | Rerank | number | { source: VideoSource; done?: number[]; pages?: number[]; resume?: unknown } | { bytes: Uint8Array; pages?: number[]; resume?: unknown };
+/** 分批交回文字的文档格式：结果带 next 时用 more 接着取。 */
+export const DOCUMENTS = new Set<string>(["pdf", "document", "spreadsheet", "presentation", "epub", "snapshot", "archive"]);
 
 /**
  * 推理和非可信文件解码各自隔离。
@@ -27,7 +29,8 @@ type Input = Uint8Array | string | Rerank | { source: VideoSource; done?: number
  */
 export class Runtime {
   private reader?: BrowserWindow;
-  private video?: VideoSource;
+  /** 正在分批读取的文档，读完或换下一份时关闭来源。 */
+  private reading?: { id: number; source?: VideoSource };
   private children = new Set<ChildProcess>();
   private child?: UtilityProcess;
   private threads = 0;
@@ -41,7 +44,7 @@ export class Runtime {
   constructor(readonly models: Models, private log: IndexLog = () => undefined) {}
   close() {
     this.epoch++;
-    this.video?.close(); this.video = undefined;
+    this.finishReading();
     for (const child of this.children) child.kill();
     this.children.clear();
     clearTimeout(this.idle);
@@ -49,6 +52,19 @@ export class Runtime {
     for (const done of this.requests.values()) done({ ok: false });
     this.requests.clear();
     this.reader?.destroy(); this.reader = undefined;
+  }
+  private finishReading() {
+    const source = this.reading?.source;
+    this.reading = undefined;
+    if (source) { sources.delete(source.url); source.close(); }
+  }
+  /** 接着读下一批。解析窗口已经换过时按中断处理，由调用方从保存的位置重新开始。 */
+  more(id: number) { return this.run("next", id, 0); }
+  /** 不再读下去。 */
+  leave(id: number) {
+    if (this.reading?.id !== id) return;
+    this.finishReading();
+    this.reader?.webContents.send("extract", { kind: "close" });
   }
   /** 手动释放内存：没有任务时关掉识别进程和解析窗口，下次用到再启动。返回是否关掉了什么。 */
   release() {
@@ -83,19 +99,31 @@ export class Runtime {
       clearTimeout(this.idle);
       this.active++; this.step = kind;
       try {
-        if (kind === "ocr") return await this.ocr(input as Uint8Array, threads, epoch);
+        if (kind === "ocr") return await this.ocr(input as Uint8Array | { source: VideoSource }, threads, epoch);
+        if (kind === "next") {
+          if (this.reading?.id !== input) throw new Error("解析中断");
+          const value = await this.decode(kind, input, 180_000);
+          if (epoch !== this.epoch) throw new Error("已停止");
+          return this.batch(value, this.reading?.source);
+        }
         if (typeof input === "object" && "source" in input) {
-          this.video = playing = input.source;
+          const { source } = input;
+          sources.set(source.url, source);
+          let kept = false;
           try {
-            const value = await this.decode(kind, { url: this.video.url, done: input.done ?? [], pages: input.pages }, kind.startsWith("video") ? 45_000 : 180_000);
+            if (DOCUMENTS.has(kind)) this.finishReading();
+            const value = await this.decode(kind, { url: source.url, size: source.size, done: input.done ?? [], pages: input.pages, resume: input.resume }, kind.startsWith("video") ? 45_000 : 180_000);
+            if (DOCUMENTS.has(kind)) { const result = this.batch(value, source); kept = this.reading?.source === source; return result; }
             // 副本读到一半被清理不是文件的问题，按失败重试，不记成不支持。
             if ((value as { unread?: boolean })?.unread) throw new Error("本机副本已变化");
-            return value;
+            return kind === "image" && value instanceof Uint8Array ? await this.embed(value, threads, epoch) : value;
           }
-          finally { input.source.close(); this.video = undefined; if (playing === input.source) playing = undefined; }
+          finally { if (!kept) { sources.delete(source.url); source.close(); } }
         }
-        const value = await this.decode(kind, input as Uint8Array | { bytes: Uint8Array; pages: number[] }, kind === "pdf-pages" ? 180_000 : 45_000);
+        if (DOCUMENTS.has(kind)) this.finishReading();
+        const value = await this.decode(kind, input as Uint8Array | { bytes: Uint8Array; pages?: number[] }, kind === "pdf-pages" ? 180_000 : 60_000);
         if (epoch !== this.epoch || !value) throw new Error("无法解码");
+        if (DOCUMENTS.has(kind)) return this.batch(value);
         if (kind === "image-cover" && (value as { unsupported?: boolean }).unsupported && input instanceof Uint8Array &&
             String.fromCharCode(...input.subarray(4,8)) === "ftyp") {
           return await this.helper("tessera-ocr",input,10_000,true);
@@ -111,6 +139,13 @@ export class Runtime {
     return task;
   }
 
+  /** 记下还没读完的文档；来源要留到最后一批。 */
+  private batch(value: unknown, source?: VideoSource) {
+    const next = (value as { next?: number })?.next;
+    if (!next) this.finishReading(); else if (this.reading?.id !== next) this.reading = { id: next, source };
+    if ((value as { unread?: boolean })?.unread) throw new Error("本机副本已变化");
+    return value;
+  }
   private async embed(input: string | Uint8Array, threads: number, epoch: number, meaning = false) {
     const vec = await this.ask(meaning ? { kind: "meaning", input: input as string } : { kind: "clip", input }, threads, epoch);
     if (vec instanceof Float32Array && vec.length === 512 && vec.every(Number.isFinite)) return vec;
@@ -118,15 +153,21 @@ export class Runtime {
   }
 
   /** 图片文字识别。装了模型就用模型；浏览器解不了的格式（HEIC）和没装模型时，macOS 用系统识别。 */
-  private async ocr(input: Uint8Array, threads: number, epoch: number) {
-    const engine = this.models.ocr?.status().ready ? ENGINES.ocr : undefined;
-    if (engine) {
-      const image = await this.decode("pixels", input) as Pixels & { unsupported?: boolean };
-      if (epoch !== this.epoch) throw new Error("已停止");
-      if (!image.unsupported) return { items: await this.ask({ kind: "ocr", input: image }, threads, epoch, 300_000), engine, megapixels: Math.round(image.width * image.height / 1e5) / 10 };
-    }
-    const result = await this.helper("tessera-ocr", input, 30_000) as object;
-    return { ...result, engine };
+  private async ocr(input: Uint8Array | { source: VideoSource }, threads: number, epoch: number) {
+    const engine = this.models.ocr?.status().ready ? ENGINES.ocr : undefined, source = "source" in input ? input.source : undefined;
+    if (source) sources.set(source.url, source);
+    try {
+      if (engine) {
+        const image = await this.decode("pixels", source ? { url: source.url, size: source.size } : input as Uint8Array) as Pixels & { unsupported?: boolean; unread?: boolean };
+        if (epoch !== this.epoch) throw new Error("已停止");
+        if (image.unread) throw new Error("本机副本已变化");
+        if (!image.unsupported) return { items: await this.ask({ kind: "ocr", input: image }, threads, epoch, 300_000), engine, megapixels: Math.round(image.width * image.height / 1e5) / 10 };
+      }
+      if (process.platform !== "darwin") return { ...UNSUPPORTED, engine };
+      const bytes = source ? await source.bytes() : input as Uint8Array;
+      if (!bytes) throw new Error("本机副本已变化");
+      return { ...await this.helper("tessera-ocr", bytes, 30_000) as object, engine };
+    } finally { if (source) { sources.delete(source.url); source.close(); } }
   }
 
   /** 识别一路音频，与其他后台分析排在同一个队列里。feed 逐批送入采样，返回 null 表示中途让路。 */
@@ -220,18 +261,19 @@ export class Runtime {
     });
   }
 
-  private async decode(kind: string, bytes: Uint8Array | { url: string; done: number[]; pages?: number[] } | { bytes: Uint8Array; pages: number[] }, timeout = 45_000) {
+  private async decode(kind: string, bytes: number | Uint8Array | { url: string; size: number; done?: number[]; pages?: number[]; resume?: unknown } | { bytes: Uint8Array; pages?: number[]; resume?: unknown }, timeout = 45_000) {
     if (!this.reader || this.reader.isDestroyed()) {
       const ses = session.fromPartition("index-parser", { cache: false });
       ses.setPermissionRequestHandler((_w,_p,cb) => cb(false));
       const base = new URL("./", import.meta.url).href;
       if (!ses.protocol.isProtocolHandled("tessera-index"))
-        ses.protocol.handle("tessera-index",req=>playing?.response(req)??new Response(null,{status:403}));
+        ses.protocol.handle("tessera-index",req=>sources.get(req.url)?.response(req)??new Response(null,{status:403}));
       ses.webRequest.onBeforeRequest((details, cb) => cb({ cancel: !details.url.startsWith(base) && !details.url.startsWith("tessera-index://") }));
       const win = this.reader = new BrowserWindow({ show:false, webPreferences: { session:ses, sandbox:true,
         nodeIntegration:false, contextIsolation:true, backgroundThrottling:false, preload:asset("reader-preload.cjs") } });
       win.webContents.setWindowOpenHandler(() => ({ action:"deny" }));
       win.webContents.on("will-navigate", e => e.preventDefault());
+      win.once("closed", () => { if (this.reader === win) { this.reader = undefined; this.finishReading(); } });
       win.webContents.once("render-process-gone", (_event, details) => { this.log("warn", "解析窗口意外退出", { reason: details.reason, code: details.exitCode, step: this.step }); if (!win.isDestroyed()) win.destroy(); });
       try { await win.loadFile(asset("reader.html")); }
       catch (error) { win.destroy(); this.log("warn", "解析窗口打不开", { reason: cause(error) }); throw new Error("本机提取器加载失败"); }

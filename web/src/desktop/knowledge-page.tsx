@@ -27,22 +27,26 @@ const FILE_STATES: Record<string, [string, string?]> = {
   model: ["待安装模型", "识别图片和录音需要先安装本机模型"],
   waiting: ["等待本机内容"],
   failed: ["分析失败", "在文件信息中查看原因和重试时间，或右键重新分析"],
-  large: ["文件过大", `存在本机的 PDF、Office、电子书和压缩包最大 200 MB，图片 ${indexesSynced ? 64 : 32} MB，文本 8 MB`],
+  large: ["文件过大", "这一版桌面端对文件大小有限制，更新桌面版后会重新分析"],
   unsupported: ["读不出文字", "格式不支持、文件已加密或损坏，或者里面没有文字"],
 };
-const megabytes = (list?: List) => Math.round((list?.downloadLimit ?? 32 * 1024 ** 2) / 1024 ** 2);
+const sizeText = (megabytes: number) => megabytes >= 1024 ? `${megabytes / 1024} GB` : `${megabytes} MB`;
+/** 自动下载的单个文件上限。旧外壳全部知识库共用一个固定的上限。 */
+const limitText = (base: Pick<Base, "limit">, list?: List) => sizeText(list?.fetchLimits ? base.limit ?? DEFAULT_LIMIT : Math.round((list?.downloadLimit ?? 32 * 1024 ** 2) / 1024 ** 2));
+const DEFAULT_LIMIT = 64;
 /** 状态的说明。等待本机内容的原因取决于这个知识库怎样处理只在云端的文件。 */
 function stateHint(state: string, base: Base, list?: List) {
   if (state !== "waiting") return FILE_STATES[state]?.[1];
   const saved = indexesSynced ? "保存到本机或同步到这台电脑" : "保存到本机";
   return base.origin === "local" ? `这个知识库设为「不下载」，只在云端的文件${saved}后才会分析。`
     : base.origin === "keep" ? "文件夹设为「始终保留」，下载到本机后自动分析。"
-    : `不超过 ${megabytes(list)} MB 的文件会在联网后自动下载分析。更大的文件和视频要先${saved}。`;
+    : `不超过 ${limitText(base, list)} 的文件会在联网后自动下载分析。更大的文件和视频要先${saved}。`;
 }
 type FileRow = { key: string; size: number; state: string; kind: string; /** 没有时不显示本机状态和封面。 */ etag?: string };
 /** 文件行的操作：打开原文、所在文件夹、问助手、找相似图片。 */
 type RowTools = { open: (source: Place & { path: string; etag?: string }) => void; onOpenFolder: (path: string) => void; onAskFiles?: (entries: Entry[]) => void; onSimilar?: (key: string) => void; /** 找内容相近的文件，要装好含义模型。 */ onRelated?: (key: string) => void };
-type Estimate = { total: number; ready: number; local: number; fetch: number; bytes: number; other: number; keepBytes?: number };
+type Cloud = { fetch: number; bytes: number; /** 超过自动下载上限，beta.81 起。 */ over?: number };
+type Estimate = Cloud & { total: number; ready: number; local: number; /** 每一档上限各自的结果，beta.81 起。 */ steps?: (Cloud & { limit: number })[]; other: number; keepBytes?: number };
 const ASSISTANT: Record<Access, string> = { always: "助手可直接查找", ask: "助手每个对话确认一次", off: "不允许助手使用" };
 const folderLabel = (path: string) => ["全部文件", ...path.split("/").filter(Boolean)].join(" / ");
 
@@ -55,9 +59,9 @@ function Choice<T extends string>({ name, value, options, onChange }: { name: st
 
 /** 新建与编辑。文件夹变化后自动估算，选择自动下载时先看到数量和大小再保存。 */
 function KnowledgeDialog({ initial, download, folder: preset, knowledge, onClose, onSaved }: { initial?: Base; /** 打开时直接选中「自动下载」，仍要用户保存。 */ download?: boolean; /** 从文件页带来的文件夹。 */ folder?: string; knowledge: Knowledge; onClose: () => void; onSaved: (id: string) => void }) {
-  const [draft, setDraft] = useState<Draft>(() => initial ? { id: initial.id, name: initial.name, folders: initial.folders, exclude: initial.exclude, access: initial.access, origin: download ? "fetch" : initial.origin }
-    : preset ? { name: baseName(preset.replace(/\/$/, "")).slice(0, 48), folders: [preset], exclude: [], access: "always", origin: "fetch" }
-    : { name: "", folders: [], exclude: [], access: "always", origin: "fetch" });
+  const [draft, setDraft] = useState<Draft>(() => initial ? { id: initial.id, name: initial.name, folders: initial.folders, exclude: initial.exclude, access: initial.access, origin: download ? "fetch" : initial.origin, limit: initial.limit ?? DEFAULT_LIMIT }
+    : preset ? { name: baseName(preset.replace(/\/$/, "")).slice(0, 48), folders: [preset], exclude: [], access: "always", origin: "fetch", limit: DEFAULT_LIMIT }
+    : { name: "", folders: [], exclude: [], access: "always", origin: "fetch", limit: DEFAULT_LIMIT });
   const [pick, setPick] = useState<"folders" | "exclude">(), [folder, setFolder] = useState("");
   const [estimated, setEstimate] = useState<{scope:string; value:Estimate}>(), [failure, setFailure] = useState(""), [saving, setSaving] = useState(false);
   const [retry, setRetry] = useState(0), [confirmed, setConfirmed] = useState(false);
@@ -67,7 +71,8 @@ function KnowledgeDialog({ initial, download, folder: preset, knowledge, onClose
   const offer = !!meaning && !meaning.ready && !meaning.busy;
   const scope = JSON.stringify([draft.folders, draft.exclude]);
   const estimate = estimated?.scope === scope ? estimated.value : undefined;
-  const changed = initial?.origin !== draft.origin || scope !== JSON.stringify([initial?.folders, initial?.exclude]);
+  const cloud: Cloud | undefined = estimate?.steps?.find(step => step.limit === draft.limit) ?? estimate, limits = knowledge.list?.fetchLimits;
+  const changed = initial?.origin !== draft.origin || draft.origin === "fetch" && !!limits && draft.limit !== (initial?.limit ?? DEFAULT_LIMIT) || scope !== JSON.stringify([initial?.folders, initial?.exclude]);
   const keep = draft.origin === "keep" && (initial?.origin !== "keep" || JSON.stringify(initial.folders) !== JSON.stringify(draft.folders));
   const needsEstimate = keep || (changed && draft.origin === "fetch");
   const confirmKeep = keep && (draft.exclude.length > 0 || estimate?.keepBytes === undefined);
@@ -103,7 +108,7 @@ function KnowledgeDialog({ initial, download, folder: preset, knowledge, onClose
       onSaved(base.id);
     } catch (reason) { toast.error(explain(reason)); setSaving(false); }
   };
-  const downloads = changed && !paused && draft.origin === "fetch" && estimate?.fetch ? formatBytes(estimate.bytes) : "";
+  const downloads = changed && !paused && draft.origin === "fetch" && cloud?.fetch ? formatBytes(cloud.bytes) : "";
   return <Modal className="kb-dialog" title={initial ? "编辑知识库" : "新建知识库"} dismissible={!saving} onClose={onClose}
     footer={<><span className="kb-dialog-hint">{!draft.folders.length ? "先添加文件夹" : !draft.name.trim() ? "还没有填写名称" : ""}</span><Button data-cancel="" disabled={saving} onClick={onClose}>取消</Button>
       <Button variant="primary" disabled={!ready} loading={saving} onClick={() => void save()}>{(initial ? "保存" : "创建") + (downloads ? `并下载 ${downloads}` : "")}</Button></>}>
@@ -118,14 +123,18 @@ function KnowledgeDialog({ initial, download, folder: preset, knowledge, onClose
       </ul> : <p className="kb-muted">可以添加多个文件夹，包含全部子文件夹。私密空间不能加入。</p>}
       {failure ? <Notice tone="warning">{failure} <Button size="sm" onClick={() => setRetry(n => n + 1)}>重新统计</Button></Notice> : draft.folders.length > 0 && <p className="kb-muted" role="status">{!estimate ? "正在统计文件…"
         : estimate.total ? <>共 {estimate.total.toLocaleString()} 个文件：{[estimate.ready && `${estimate.ready.toLocaleString()} 个已分析`, estimate.local && `${estimate.local.toLocaleString()} 个在本机、待分析`,
-          estimate.fetch && `${estimate.fetch.toLocaleString()} 个只在云端（${formatBytes(estimate.bytes)}）`, estimate.other && `${estimate.other.toLocaleString()} 个没有可分析的文字或过大`].filter(Boolean).join("，")}。</> : "文件夹里还没有文件，以后加入的文件会自动分析。"}</p>}
+          cloud!.fetch && `${cloud!.fetch.toLocaleString()} 个只在云端（${formatBytes(cloud!.bytes)}）`, cloud!.over && `${cloud!.over.toLocaleString()} 个只在云端、超过 ${limitText(draft, knowledge.list)}`, estimate.other && `${estimate.other.toLocaleString()} 个没有可分析的文字`].filter(Boolean).join("，")}。</> : "文件夹里还没有文件，以后加入的文件会自动分析。"}</p>}
     </section>
     <section className="kb-form-section"><strong>只在云端的文件</strong>
       <Choice name="只在云端的文件" value={draft.origin} onChange={origin => { setConfirmed(false); change({ origin }); }} options={[
-        { value: "fetch", label: "自动下载", hint: `逐个下载，提取文字后立即丢弃原件，不占用磁盘。以后新增的文件也会处理。单个文件最大 ${megabytes(knowledge.list)} MB，视频不下载。` },
+        { value: "fetch", label: "自动下载", hint: `逐个下载，提取文字后立即丢弃原件，不占用磁盘。以后新增的文件也会处理，视频不下载。${limits ? "" : `单个文件最大 ${limitText(draft, knowledge.list)}。`}` },
         { value: "keep", label: "下载并保留", hint: "文件夹设为「始终保留」，包括视频等所有文件，断网也能打开原件。", disabled: !localStore || draft.folders.includes("") },
         { value: "local", label: "不下载", hint: "只分析已经保存在这台电脑上的文件。" },
       ]} />
+      {draft.origin === "fetch" && limits && <label className="kb-limit"><span>单个文件上限<small>更大的文件不下载，保存到本机后才分析。下载时整份放在内存里，内存小的电脑不要设得太大。</small></span>
+        <select className="input" value={draft.limit} onChange={event => change({ limit: Number(event.target.value) })}>
+          {[...new Set([...limits, draft.limit!])].sort((a, b) => a - b).map(size => <option key={size} value={size}>{sizeText(size)}</option>)}
+        </select></label>}
       {synced.length > 0 && <p className="kb-muted">{synced.length === draft.folders.length ? "所选文件夹" : synced.map(folder => `「${baseName(folder.replace(/\/$/, ""))}」`).join("、")}已同步到这台电脑，分析时直接读取同步文件夹里的文件，不用下载。{draft.origin === "keep" && "选择「下载并保留」会再存一份加密副本，多占一份空间。"}</p>}
       {paused && <p className="kb-muted">智能索引已暂停，保存后仍保持暂停。手动选择的本机保留和模型下载会单独执行。</p>}
       {keep && estimate && <p className="kb-muted" role="status">{estimate.keepBytes === undefined ? "当前桌面版无法统计完整目录大小。" : `完整目录共 ${formatBytes(estimate.keepBytes)}，含视频、已在本机和不参与分析的文件。`}</p>}
@@ -367,6 +376,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
     meaning?.ready && rerank && !rerank.ready && !rerank.busy && rerank.error && <span key="rerank-error">{rerank.error}</span>,
     meaning?.ready && rerank && !rerank.ready && !rerank.busy && <button key="rerank-install" type="button" className="kb-link" title="查找时逐段判断是否真的相关。在本机运行，多用约 500 MB 内存" disabled={working} onClick={() => void act("installRerank")}>下载 {formatBytes(rerank.total)} 精排模型，让最相关的排在前面</button>,
     origin === "local" && !!base.counts.waiting && <span key="fetch">{base.counts.waiting.toLocaleString()} 份文件等待本机内容，这个知识库设为「不下载」 <button type="button" className="kb-link" onClick={() => onEdit(true)}>改为自动下载</button></span>,
+    !!base.over && <span key="over">{base.over.toLocaleString()} 份文件超过 {limitText(base, list)}，没有自动下载 {base.limit !== list.fetchLimits?.at(-1) && <button type="button" className="kb-link" onClick={() => onEdit()}>调整上限</button>}</span>,
     !!base.counts.model && <button key="engines" type="button" className="kb-link" onClick={() => void appSettings?.open("index")}>安装本机模型，识别图片和录音</button>,
   ].filter(Boolean);
   const open = (source: Place & { path: string; etag?: string }) => void openSource(preview, source, true).catch(reason => toast.error(api.errorMessage(reason, "无法打开原文")));

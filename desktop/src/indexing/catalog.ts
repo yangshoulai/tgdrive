@@ -5,17 +5,18 @@
 // - parked：已移到回收站的文件。不参与检索，只留住分析结果和标签，还原后直接续用；永久删除后清掉。
 // - results：每份内容每个分析器一行（正文、OCR、图像特征、视频画面、语音、字幕歌词），各自记录版本、状态和重试时间。
 //   选项或分析器版本变化时只重算对应的一项，其他结果保留。
+// - volumes：很长的文档（见 Long）分卷保存的文字，每卷各自压缩、加密，并带一个二元组过滤表。读一批存一批，中断后接着读；查找时只解密可能命中的几卷。
 // - grams：正文的二元组倒排表。键是带密钥的 48 位散列，用来缩小候选，命中后再解密原文逐字核对。
 // - vectors：图像与视频画面的 int8 量化向量，查询时整体常驻在工作线程内存里。
 import { CLEAR, MAYBE, direction } from "./picture-match.js";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { createCipheriv, createDecipheriv, createHmac, createSecretKey, randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { TierKeys } from "../engine/crypto.js";
 import { PictureGroups } from "./collections.js";
 import { normalPath } from "../assistant-access.js";
-import { READ_LIMIT } from "./originals.js";
-import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blend, blocks, chunks, expand, fuse, inside, mergePages, normalize, plain, rank, refine, RERANK_EXTRA, RERANK_POOL, withColumns, withHeaders, withSections, type Base, type Block, type Passage } from "./knowledge.js";
+import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blend, blocks, chunks, expand, fetchLimit, fuse, inside, mergePages, normalize, plain, rank, refine, RERANK_EXTRA, RERANK_POOL, withColumns, withHeaders, withSections, position, SPAN, type Base, type Block, type Carry, type Passage, type Range, type Volumes } from "./knowledge.js";
 
 export type Kind = "image" | "text" | "pdf" | "epub" | "snapshot" | "archive" | "document" | "spreadsheet" | "presentation" | "audio" | "video";
 export type Source = { key: string; etag: string; size: number; kind: Kind; source: string; grid?: string | null;
@@ -36,13 +37,28 @@ export type Hit = Part & { labels?:string[]; group?:number; sampled?:number; slo
 /** sort 不填时按相关程度，没有查询词时最近修改的在前。since 是修改时间的起点（秒）。 */
 export type MatchSource = "path" | "label" | "tag" | "text" | "ocr" | "speech" | "subtitle" | "content";
 export type Query = { source?: MatchSource; sort?: "time" | "size" | "name"; desc?: boolean; since?: number; groups?:boolean; tag?:string; q?: string; similar?: string; root?: string; kind?: string; offset?: number; filter?: State };
+/** 正文超过其中任何一项时分卷保存。不超过的照旧整份存一行。 */
+export const WHOLE = { pages: 500, chars: 2_000_000, parts: 50_000 };
+/** 一卷的大小。先满足其中一项，再在下一页开头断开；同一页（工作表）太长时在行之间断开。 */
+const VOLUME = { pages: 100, chars: 200_000, parts: 5000 };
+export type Volume = { parts: Part[]; range: Range };
+/**
+ * 分卷结果的一次写入：从第 from 卷起追加 items。open 为真表示还没读完，下次从这里继续。
+ * read、total 是已读和全部的页数；style 是解析器判断标题用的字号，续读时要沿用。
+ */
+export type Long = { from: number; items: Volume[]; open: boolean; read?: number; total?: number; style?: unknown };
+type LongMeta = { dir: Range[]; carry?: Carry; open: boolean; layout: string; read?: number; total?: number; style?: unknown };
 /** 一次分析的结果。没有数据的结果（等待、失败）不会覆盖同版本已有的结果。 */
 export type Outcome = { state: State; parts?: Part[]; blank?: number[]; vec?: Float32Array;
   /** PDF 的空白页中已经识别完成的页（包括无字页）。 */
   done?: number[]; more?: boolean; reason?: "network"|"changed"|"access"|"limit"|"recognition"|"analysis";
   frames?: { slots: number; items: { slot: number; second: number; vec: Float32Array }[] };
+  /** 读不出来的页，从 1 开始。 */
+  bad?: number[];
+  long?: Long;
   /** 由哪个本机模型识别；系统自带的识别不填。 */
   engine?: string };
+type Stored = { parts?: Part[]; blank?: number[]; bad?: number[]; slots?: number; done?: number[]; reason?: Outcome["reason"]; long?: LongMeta };
 
 export const kinds: Kind[] = ["image", "text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation", "audio", "video"];
 export const ANALYZERS: Analyzer[] = ["text", "ocr", "clip", "frames", "speech", "assets", "tracks"];
@@ -54,19 +70,28 @@ export const VERSIONS: Record<Analyzer, number> = { text: 4, ocr: 2, clip: 1, fr
 const TEXTUAL = new Set<Analyzer>(["text", "ocr", "speech", "assets", "tracks"]);
 const DOCUMENTS = new Set<Kind>(["text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation"]);
 /** 解析器支持的范围扩大时加一。 */
-const PARSER = 4;
+const PARSER = 5;
 /** 表格的提取方式（行号、日期、空单元格）变化时加一，只重读表格。 */
 const SHEETS = 1;
 /** Word、PDF、演示文稿与电子书的提取方式（标题层级、自动编号、分列）变化时加一，只重读这几类。 */
 const LAYOUT = 1;
+/** 分卷的提取方式：变了就不能接着旧的读，要从头来。 */
+const EDITION = [PARSER, SHEETS, LAYOUT, VERSIONS.text].join(".");
+/** 单个文件里查找时细看几卷，先看命中的词最多的。候选更多时先核对原文，最多核对 CHECK 卷（约 8000 万字，一两秒）。 */
+const WITHIN = 40, CHECK = 400;
+/** 整库查找时每个文件细看几卷，全部文件合计最多核对多少卷。 */
+const EACH = 8, VOLUMES = 400;
 export const FRAME_SLOTS = 480;
 // 不分页的旧调用仍有结果上限。分页调用保存排序后的行号与位置，翻到该页再还原摘要。
 const RESULT_LIMIT = 2000;
+/** 分页引用里的命中位置：卷号乘以它再加卷内序号，只在内存里用。 */
+const PLACE = 2 ** 32;
 export type PageRef = { id:number; hash:string; rev:string; score:number; via?:Hit["via"]; at?:number };
 type Ranked = Sortable & PageRef;
 const NEVER = Number.MAX_SAFE_INTEGER;
 const folder = (value: string) => normalPath(value) && (!value || value.endsWith("/"));
 // 建索引、查询与逐字核对都用 knowledge.ts 的 normalize（NFKC＋小写）：PDF 字体常把「二」映射成康熙部首「⼆」，全角字母数字也要与半角一致。
+const overlaps = (a: Range, b: Range) => !!a.page && !!b.page && a.page[0] <= b.page[1] && b.page[0] <= a.page[1];
 /** 建倒排表的文字：另加同一页里相邻两行首尾相接的字对，PDF 按版面断行的词才能成为候选。 */
 const indexed = (parts: Part[]) => [...parts.map(x => x.text), ...parts.slice(1).flatMap((x, i) => {
   const pair = x.page !== undefined && x.page === parts[i].page ? parts[i].text.trimEnd().slice(-1) + x.text.trimStart().slice(0, 1) : "";
@@ -140,10 +165,11 @@ export function plainCues(text: string) {
     .map(([, at, words]) => `[${at.replace(/:(\d+)$/, (all, tail) => at.includes(".") ? all : "." + tail)}]` + words.replace(/\{[^}]*\}/g, "").replace(/\\[Nnh]/g, " ").trim()).join("\n");
 }
 
-export function splitText(text: string, track?: string, page?: number): Part[] {
+/** from 是这段文字之前已有的行数，分批读取时行号要接上。 */
+export function splitText(text: string, track?: string, page?: number, from = 0): Part[] {
   if (text.includes("\0")) throw new Error("文件包含二进制数据");
   const parts: Part[] = [];
-  let line = 0, second: number | undefined;
+  let line = from, second: number | undefined;
   for (const [raw] of text.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
     line++;
     let value = readable(raw.trim());
@@ -159,11 +185,80 @@ export function splitText(text: string, track?: string, page?: number): Part[] {
       } else if (/^\d+$/.test(value) || value === "WEBVTT") continue;
     }
     for (let pos = 0; pos < value.length; pos += 768) {
-      if (parts.length >= 50_000) throw new Error("文件片段过多");
       parts.push({ text:value.slice(pos,pos+1024), line:page || track ? undefined : line, page, track, second });
     }
   }
   return parts;
+}
+
+/** 把依次读出的片段分成卷。断开的位置只取决于内容，重新读取时每一卷都相同，才能接着上次的位置继续。 */
+export class Splitter {
+  /** 已经完整的卷。 */
+  readonly ready: Volume[] = [];
+  private parts: Part[] = [];
+  private chars = 0;
+  private first?: number;
+  private last?: number;
+  /** solid：不在一页中间断开。能从指定页续读的格式要按整页保存。 */
+  constructor(private readonly unit?: "page" | "chapter", private readonly solid = false) {}
+  /** place 是页（章、工作表）号，没有页的不填。没有文字的页也要登记，页码范围才完整。 */
+  add(parts: Part[], place?: number) {
+    if (this.unit && place !== undefined && place !== this.last) {
+      if (this.full()) this.cut();
+      this.first ??= place; this.last = place;
+    }
+    let from = 0;
+    for (let i = 0; i < parts.length; i++) {
+      // 一行切成的几段要放在一起。
+      if (!this.solid && this.full(this.unit ? 1.5 : 1) && (parts[i].line === undefined || parts[i].line !== (parts[i - 1] ?? this.parts.at(-1))?.line)) {
+        this.parts.push(...parts.slice(from, i)); from = i; this.cut();
+        if (place !== undefined) this.first = this.last = place;
+      }
+      this.chars += parts[i].text.length; this.count++;
+    }
+    for (let i = from; i < parts.length; i++) this.parts.push(parts[i]);
+  }
+  private count = 0;
+  private full(scale = 1) {
+    return this.chars >= VOLUME.chars * scale || this.count >= VOLUME.parts * scale || this.unit === "page" && scale === 1 && this.first !== undefined && this.last! - this.first + 1 >= VOLUME.pages;
+  }
+  private cut() {
+    if (!this.parts.length && this.first === undefined) return;
+    const range: Range = { chars: this.chars }, lines = this.parts.filter(p => p.line !== undefined);
+    if (this.unit && this.first !== undefined) range[this.unit] = [this.first, this.last!];
+    if (lines.length) range.line = [lines[0].line!, lines.at(-1)!.line!];
+    this.ready.push({ parts: this.parts, range });
+    this.parts = []; this.chars = this.count = 0; this.first = this.last = undefined;
+  }
+  /** 全部读完，剩下的成为最后一卷。 */
+  end() { this.cut(); return this.ready; }
+}
+
+/**
+ * 过滤表另外记下连续四位和六位的字母和数字。编号、日期拆成两位后几乎每一卷都有，只靠二元组分不出来。
+ * 过滤表整份加密保存，这里不需要带密钥的散列。
+ */
+function quads(texts: string[], out = new Set<number>()) {
+  for (const text of texts) for (const [run] of normalize(text).matchAll(/[a-z0-9]{4,}/g)) for (const size of [4, 6]) for (let i = 0; i + size <= run.length; i++) {
+    let a = 0x811c9dc5, b = 0x9e3779b9;
+    for (let j = i; j < i + size; j++) { a = Math.imul(a ^ run.charCodeAt(j), 0x01000193) >>> 0; b = Math.imul(b ^ run.charCodeAt(j), 0x5bd1e995) >>> 0; b = (b ^ b >>> 13) >>> 0; }
+    out.add((a & 0xffffff) * 0x1000000 + (b >>> 8));
+  }
+  return out;
+}
+/** 一卷文字的二元组过滤表：说没有就一定没有，说有时约 1% 是误判，解密后还会核对。每个二元组约 10 位。 */
+class Sieve {
+  static of(grams: Set<number>) {
+    const sieve = new Sieve(Buffer.alloc(Math.ceil(Math.max(64, grams.size * 10) / 8)));
+    for (const g of grams) for (const bit of sieve.bits(g)) sieve.data[bit >> 3] |= 1 << (bit & 7);
+    return sieve;
+  }
+  constructor(readonly data: Buffer) {}
+  private bits(g: number) {
+    const size = this.data.length * 8, a = g % 0x1000000, b = Math.floor(g / 0x1000000) | 1;
+    return [0, 1, 2, 3, 4].map(i => (a + i * b) % size);
+  }
+  has(grams: number[]) { return grams.every(g => this.bits(g).every(bit => this.data[bit >> 3] & 1 << (bit & 7))); }
 }
 
 /** AES-256-GCM，附加数据绑定所在的行：把一行的密文挪到另一行会校验失败。密钥只准备一次。 */
@@ -189,10 +284,10 @@ type Header = { file: Source; labels?: string[]; gt?: string };
 type FileRow = { id: number; h: string; record: Uint8Array; cid: number; rev: string; state: State; seen: string; pending: number };
 type ResultRow = { version: number; input: string; state: State; attempts: number; retry: number; more: number; data: Uint8Array | null };
 /** dead 是已经作废的行数：对应的 cid 置为 -1，攒多了再整体重读。 */
-type Matrix = { n: number; dead: number; data: Int8Array; scale: Float32Array; cid: Int32Array; second: Float32Array; frame: Uint8Array };
+type Matrix = { n: number; dead: number; data: Int8Array; scale: Float32Array; cid: Int32Array; second: Float64Array; frame: Uint8Array };
 // 每个常驻矩阵最多约 33 MiB。超出后按主键分批遍历，仍搜索全部向量。
 const MATRIX_LIMIT = 65_536, MATRIX_BATCH = 2048;
-const emptyMatrix = (): Matrix => ({ n: 0, dead: 0, data: new Int8Array(0), scale: new Float32Array(0), cid: new Int32Array(0), second: new Float32Array(0), frame: new Uint8Array(0) });
+const emptyMatrix = (): Matrix => ({ n: 0, dead: 0, data: new Int8Array(0), scale: new Float32Array(0), cid: new Int32Array(0), second: new Float64Array(0), frame: new Uint8Array(0) });
 export type Lookup = Header & { id: number; cid: number; revision: string; state: State };
 
 /** 引号内精确匹配，负号排除。无引号时维持多个词可在不同位置出现的语义。 */
@@ -290,7 +385,7 @@ export class Catalog {
     if (Number(this.db.prepare("PRAGMA user_version").get()!.user_version) !== 2) {
       // 旧格式（一行混合多种结果）无法逐项迁移：派生数据丢弃后重建，保留分析设置、标签以外的检索条件，进度从头开始。
       this.db.exec(`BEGIN; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS content; DROP TABLE IF EXISTS contents; DROP TABLE IF EXISTS results;
-        DROP TABLE IF EXISTS grams; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS parked; DELETE FROM settings WHERE k='progress'; PRAGMA user_version=2; COMMIT;`);
+        DROP TABLE IF EXISTS volumes; DROP TABLE IF EXISTS grams; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS parked; DELETE FROM settings WHERE k='progress'; PRAGMA user_version=2; COMMIT;`);
     }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, h TEXT NOT NULL UNIQUE, record BLOB NOT NULL, cid INTEGER NOT NULL,
@@ -306,6 +401,8 @@ export class Catalog {
       CREATE TABLE IF NOT EXISTS results(cid INTEGER NOT NULL, analyzer TEXT NOT NULL, version INTEGER NOT NULL, input TEXT NOT NULL,
         state TEXT NOT NULL, attempts INTEGER NOT NULL, retry INTEGER NOT NULL, more INTEGER NOT NULL, data BLOB,
         PRIMARY KEY(cid, analyzer)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS volumes(id INTEGER PRIMARY KEY, cid INTEGER NOT NULL, analyzer TEXT NOT NULL, vol INTEGER NOT NULL,
+        sieve BLOB NOT NULL, data BLOB NOT NULL, UNIQUE(cid, analyzer, vol));
       CREATE TABLE IF NOT EXISTS grams(g INTEGER NOT NULL, doc INTEGER NOT NULL, PRIMARY KEY(g, doc)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS grams_doc ON grams(doc);
       CREATE TABLE IF NOT EXISTS vectors(id INTEGER PRIMARY KEY, cid INTEGER NOT NULL, analyzer TEXT NOT NULL, second REAL, v BLOB NOT NULL);
@@ -325,18 +422,13 @@ export class Catalog {
     this.db.exec("CREATE INDEX IF NOT EXISTS results_retry ON results(retry,cid) WHERE retry>0");
     if (this.get<number>("grams") !== GRAM_SCHEME) this.rebuildGrams();
     if (this.get<number>("parser") !== PARSER) this.batch(() => {
-      // 解析器能读的文件变多了：只重试以前读不了和没读完的。没读完的留着已有文字，用 more 标记待重读。清掉版本记录会触发一次全量核对。
-      this.db.exec("DELETE FROM results WHERE analyzer IN ('text','ocr') AND state='unsupported'; UPDATE results SET more=1 WHERE analyzer='text' AND state='partial'"); this.set("versions", ""); this.set("parser", PARSER);
+      // 解析器能读的文件变多了：只重试以前读不了、过大和没读完的。没读完的留着已有文字，用 more 标记待重读。清掉版本记录会触发一次全量核对。
+      this.db.exec("DELETE FROM results WHERE analyzer IN ('text','ocr') AND state='unsupported' OR state='large'; UPDATE results SET more=1,retry=0 WHERE analyzer IN ('text','ocr') AND state='partial'"); this.set("versions", ""); this.set("parser", PARSER);
     });
     // 提取方式变了：只重读受影响的类型，读完之前照常使用已有文字；分段变了，含义重新计算。
     // 表格：旧版读出的日期是数字、空单元格后面的列会错位。文档：旧版没有标题层级、自动编号和 PDF 的分列。
     this.reread("sheets", SHEETS, ["spreadsheet"]);
     this.reread("layout", LAYOUT, ["document", "pdf", "presentation", "epub"]);
-    if (this.get<number>("image-limit") !== READ_LIMIT) this.batch(() => {
-      // 图片的大小上限放宽了：以前标为过大的重新判断一次，其他结果不动。
-      if (this.db.prepare("DELETE FROM results WHERE analyzer IN ('clip','ocr') AND state='large'").run().changes) this.set("versions", "");
-      this.set("image-limit", READ_LIMIT);
-    });
     if (this.get<string>("meaning") !== MEANING_SCHEME) this.batch(() => {
       this.db.exec("DELETE FROM meanings; DELETE FROM meant;"); this.set("meaning", MEANING_SCHEME);
     });
@@ -348,8 +440,13 @@ export class Catalog {
       for (const row of this.sql("SELECT r.cid AS cid, r.analyzer AS a, r.data AS data, c.k AS k FROM results r JOIN contents c ON c.id=r.cid WHERE r.data IS NOT NULL").all()) {
         const a = row.a as Analyzer;
         if (!TEXTUAL.has(a)) continue;
-        const parts = this.open<{ parts?: Part[] }>(String(row.k), a, row.data as Uint8Array)?.parts ?? [];
-        this.indexText(Number(row.cid) * 8 + ANALYZERS.indexOf(a), indexed(parts));
+        const { parts = [], long } = this.open<Stored>(String(row.k), a, row.data as Uint8Array) ?? {}, doc = Number(row.cid) * 8 + ANALYZERS.indexOf(a);
+        this.indexText(doc, indexed(parts));
+        for (let v = 0; v < (long?.dir.length ?? 0); v++) {
+          const texts = indexed(this.volume(Number(row.cid), String(row.k), a, v)), grams = this.grams(texts);
+          this.indexGrams(doc, grams); quads(texts, grams);
+          this.sql("UPDATE volumes SET sieve=? WHERE cid=? AND analyzer=? AND vol=?").run(this.data.seal(Sieve.of(grams).data, `f|${row.k}|${a}|${v}`), row.cid, a, v);
+        }
       }
       for (const row of this.sql("SELECT id,h,record FROM files").iterate() as Iterable<FileRow>) {
         const head = this.header(row);
@@ -372,7 +469,7 @@ export class Catalog {
   /** 知识库的定义是用户建立的，不随索引清除；账号密钥变化时（all）旧数据都解不开，一并删除。 */
   clear(all = false) {
     this.resetMemory();
-    this.db.exec(`BEGIN; DELETE FROM files; DELETE FROM parked; DELETE FROM contents; DELETE FROM results; DELETE FROM grams; DELETE FROM vectors; DELETE FROM meanings; DELETE FROM meant;
+    this.db.exec(`BEGIN; DELETE FROM files; DELETE FROM parked; DELETE FROM contents; DELETE FROM results; DELETE FROM volumes; DELETE FROM grams; DELETE FROM vectors; DELETE FROM meanings; DELETE FROM meant;
       DELETE FROM settings WHERE k!='identity'${all ? "" : " AND k!='knowledge'"}; COMMIT; PRAGMA wal_checkpoint(TRUNCATE); VACUUM;`);
   }
   get<T>(k: string): T | undefined {
@@ -528,6 +625,7 @@ export class Catalog {
 
   private dropArtifacts(cid: number, a: Analyzer) {
     if (TEXTUAL.has(a)) {
+      this.sql("DELETE FROM volumes WHERE cid=? AND analyzer=?").run(cid, a);
       this.readable.delete(cid * 8 + ANALYZERS.indexOf(a));
       this.sql("DELETE FROM grams WHERE doc=?").run(cid * 8 + ANALYZERS.indexOf(a));
     }
@@ -536,20 +634,95 @@ export class Catalog {
 
   private dropMeaning(cid: number) {
     this.sql("DELETE FROM meant WHERE cid=?").run(cid);
-    if (this.sql("DELETE FROM meanings WHERE cid=?").run(cid).changes) {
+    this.dropVectors(cid, 0, Infinity);
+  }
+  /** 只去掉其中几卷的向量，其余不用重算。 */
+  private dropVectors(cid: number, from: number, to: number) {
+    const [low, high] = [from * SPAN, Math.min(to * SPAN, Number.MAX_SAFE_INTEGER)];
+    if (this.sql("DELETE FROM meanings WHERE cid=? AND seq>=? AND seq<?").run(cid, low, high).changes) {
       this.meaningBlocks=[];
-      this.meanings=this.bury(this.meanings,cid);
+      this.meanings=this.bury(this.meanings,cid,low,high);
     }
   }
   /** 从内存里去掉一份内容的向量。删一个文件不必重新解密全部向量；作废的太多时才放弃，由下次检索重读。 */
-  private bury(m: Matrix | undefined, cid: number) {
+  private bury(m: Matrix | undefined, cid: number, low = -Infinity, high = Infinity) {
     if (!m) return undefined;
-    for (let i = 0; i < m.n; i++) if (m.cid[i] === cid) { m.cid[i] = -1; m.dead++; }
+    for (let i = 0; i < m.n; i++) if (m.cid[i] === cid && m.second[i] >= low && m.second[i] < high) { m.cid[i] = -1; m.dead++; }
     return m.dead > Math.max(1024, m.n / 4) ? undefined : m;
+  }
+
+  // ---------- 分卷保存的长文档 ----------
+
+  private volume(cid: number, k: string, a: Analyzer, v: number): Part[] {
+    const row = this.sql("SELECT data FROM volumes WHERE cid=? AND analyzer=? AND vol=?").get(cid, a, v);
+    const plain = row && this.data.open(row.data as Uint8Array, `s|${k}|${a}|${v}`);
+    if (!plain) throw new Error("索引校验失败");
+    return (JSON.parse(inflateRawSync(plain).toString()) as { parts: Part[] }).parts;
+  }
+  /** 一个词在过滤表里要全部出现的键；单字没有。 */
+  private sieveKeys(word: string) { return [...quads([word], this.grams([word]))]; }
+  /** 各卷的过滤表，按卷号排列。 */
+  private sieves(cid: number, k: string, a: Analyzer) {
+    return this.sql("SELECT vol,sieve FROM volumes WHERE cid=? AND analyzer=? ORDER BY vol").all(cid, a).map(row => {
+      const data = this.data.open(row.sieve as Uint8Array, `f|${k}|${a}|${row.vol}`);
+      if (!data) throw new Error("索引校验失败");
+      return new Sieve(data);
+    });
+  }
+  /** 追加几卷。from 为 0 时从头开始，替换以前的结果。 */
+  private writeLong(c: { id: number; k: string }, a: Analyzer, file: Source, o: Outcome, old: ResultRow | undefined, now: number) {
+    const long = o.long!, input = ENGINED.has(a) ? o.engine ?? this.engines[a] ?? "" : this.inputFor(a, file);
+    const saved = long.from ? this.open<Stored>(c.k, a, old?.data ?? null)?.long : undefined;
+    if (long.from !== (saved?.dir.length ?? 0)) throw new Error("索引校验失败");
+    if (!saved) { this.dropArtifacts(c.id, a); if (a === "text" || old?.data) this.dropMeaning(c.id); }
+    const dir = saved?.dir ?? [], carry = saved?.carry ?? {}, doc = c.id * 8 + ANALYZERS.indexOf(a);
+    let readable = this.readable.get(doc) === true;
+    for (const { parts, range } of long.items) {
+      const v = dir.length, texts = indexed(parts), grams = this.grams(texts), before = structuredClone(carry);
+      this.indexGrams(doc, grams); quads(texts, grams);
+      // 开头所在的章节与表头随这一卷保存，单独读它时才知道说的是哪一章、哪一列。
+      if (a === "text") this.arrange(file, blocks(parts), [], carry);
+      const data = deflateRawSync(JSON.stringify({ parts, carry: before }), { level: 3 });
+      this.sql("INSERT INTO volumes(cid,analyzer,vol,sieve,data) VALUES(?,?,?,?,?)").run(c.id, a, v,
+        this.data.seal(Sieve.of(grams).data, `f|${c.k}|${a}|${v}`), this.data.seal(data, `s|${c.k}|${a}|${v}`));
+      dir.push(range);
+      readable ||= parts.some(x => x.text.trim());
+      // 扫描页的文字并进正文的对应几卷，那几卷的含义要重算。
+      if (a === "ocr" && range.page) this.textRanges(c).forEach((r, i) => { if (overlaps(r, range)) this.dropVectors(c.id, i, i + 1); });
+    }
+    if (long.items.length) this.sql("DELETE FROM meant WHERE cid=?").run(c.id);
+    const failed = !!o.more && !!o.reason, attempts = failed ? (old?.attempts ?? 0) + 1 : 0;
+    const meta: LongMeta = { dir, carry, open: long.open, layout: EDITION, read: long.read, total: long.total, style: long.style };
+    this.sql("INSERT OR REPLACE INTO results VALUES(?,?,?,?,?,?,?,?,?)").run(c.id, a, VERSIONS[a], input, o.state, attempts,
+      failed ? this.backoff(o, attempts, now) : 0, o.more ? 1 : 0,
+      this.data.seal(Buffer.from(JSON.stringify({ blank: o.blank, bad: o.bad, done: o.done, reason: o.reason, long: meta } satisfies Stored)), "d|" + c.k + "|" + a));
+    this.readable.set(doc, readable);
+    this.resultWrites++;
+  }
+  private textRanges(c: { id: number; k: string }) { return this.open<Stored>(c.k, "text", this.result(c.id, "text")?.data ?? null)?.long?.dir ?? []; }
+  private backoff(o: Outcome, attempts: number, now: number) {
+    const delay = o.reason === "network" || o.reason==="changed" ? 60_000 : 3_600_000;
+    return attempts >= 4 || o.reason==="access" ? NEVER : now + delay * 4 ** (attempts - 1);
+  }
+  /** 上次没读完、可以接着读的位置。提取方式变过、已经读完要重读的都从头来。 */
+  resume(file: Source) {
+    const { long, blank, bad } = this.stored(file, "text") ?? {};
+    return long?.open && long.layout === EDITION && long.dir.length ? { volumes: long.dir.length, read: long.read ?? 0, style: long.style, blank: blank ?? [], bad: bad ?? [] } : undefined;
   }
 
   private writeResult(c: { id: number; k: string }, a: Analyzer, file: Source, o: Outcome, now: number) {
     const old = this.result(c.id, a);
+    if (o.long) return this.writeLong(c, a, file, o, old, now);
+    const kept = old && TEXTUAL.has(a) && !o.parts && this.same(old, a, file) ? this.open<Stored>(c.k, a, old.data) : undefined;
+    if (kept?.long && old) {
+      // 已经保存的几卷继续可用；等待本机内容、模型时不动，失败时按次数推迟重试，从断开处继续。
+      if (o.state === "waiting" || o.state === "model" || !old.more) return;
+      const attempts = old.attempts + 1, reason = o.reason ?? "analysis", stopped = o.state !== "failed";
+      this.sql("UPDATE results SET attempts=?,retry=?,more=?,data=? WHERE cid=? AND analyzer=?").run(attempts, stopped ? 0 : this.backoff({ ...o, reason }, attempts, now), stopped ? 0 : 1,
+        this.data.seal(Buffer.from(JSON.stringify({ ...kept, reason })), "d|" + c.k + "|" + a), c.id, a);
+      this.resultWrites++;
+      return;
+    }
     // PDF 断点之后的取回或识别异常也要退避，同时保留已经完成的页面和可检索文字。
     if (TEXTUAL.has(a) && o.state==="failed" && old?.more && this.same(old,a,file)) {
       const saved = this.open<Pick<Outcome,"parts"|"done">>(c.k,a,old.data);
@@ -571,8 +744,7 @@ export class Catalog {
     }
     const failed = o.state === "failed" || !!o.more && !!o.reason;
     const attempts = failed ? (same ? old!.attempts + 1 : 1) : 0;
-    const delay = o.reason === "network" || o.reason==="changed" ? 60_000 : 3_600_000;
-    const retry = failed ? (attempts >= 4 || o.reason==="access" ? NEVER : now + delay * 4 ** (attempts - 1)) : 0;
+    const retry = failed ? this.backoff(o, attempts, now) : 0;
     let state = o.state, more = o.more ? 1 : 0, data: Buffer | null = null;
     if (a === "frames" && o.frames) {
       const prev = same ? this.open<{ slots: number; done: number[] }>(c.k, a, old!.data) : undefined;
@@ -592,7 +764,7 @@ export class Catalog {
       this.dropArtifacts(c.id, a);
       if (o.vec) this.insertVector(c.id, c.k, "clip", null, o.vec);
       if (o.parts || o.reason) {
-        data = this.data.seal(Buffer.from(JSON.stringify({ parts:o.parts, blank:o.blank, done:o.done, reason:o.reason })), "d|" + c.k + "|" + a);
+        data = this.data.seal(Buffer.from(JSON.stringify({ parts:o.parts, blank:o.blank, bad:o.bad, done:o.done, reason:o.reason } satisfies Stored)), "d|" + c.k + "|" + a);
         if (o.parts) this.indexText(c.id * 8 + ANALYZERS.indexOf(a), indexed(o.parts));
       }
     }
@@ -696,9 +868,10 @@ export class Catalog {
     }
     return out;
   }
-  private indexText(doc: number, texts: string[]) {
+  private indexText(doc: number, texts: string[]) { this.indexGrams(doc, this.grams(texts)); }
+  private indexGrams(doc: number, grams: Set<number>) {
     const insert = this.sql("INSERT OR IGNORE INTO grams VALUES(?,?)");
-    for (const g of this.grams(texts)) insert.run(g, doc);
+    for (const g of grams) insert.run(g, doc);
   }
   /** 返回包含查询全部二元组的文档；查询少于 2 个字符时返回 undefined（需要逐项核对）。 */
   private candidates(q: string): Set<number> | undefined {
@@ -737,7 +910,7 @@ export class Catalog {
   private push(m: Matrix, cid: number, frame: boolean, second: number, payload: Buffer) {
     if (payload.length !== 516) throw new Error("索引校验失败");
     if (m.n === m.cid.length) {
-      const cap = Math.max(1024, m.n * 2), grow = <T extends Int8Array | Float32Array | Int32Array | Uint8Array>(a: T, size: number) => {
+      const cap = Math.max(1024, m.n * 2), grow = <T extends Int8Array | Float32Array | Float64Array | Int32Array | Uint8Array>(a: T, size: number) => {
         const next = new (a.constructor as new (n: number) => T)(size); next.set(a); return next;
       };
       m.data = grow(m.data, cap * 512); m.scale = grow(m.scale, cap); m.cid = grow(m.cid, cap); m.second = grow(m.second, cap); m.frame = grow(m.frame, cap);
@@ -831,7 +1004,7 @@ export class Catalog {
     const c = this.content(file, false);
     const r = c && this.result(c.id, a);
     if (!c || !r || !this.same(r, a, file)) return undefined;
-    return this.open<{ parts?: Part[]; blank?: number[]; slots?: number; done?: number[]; reason?:Outcome["reason"] }>(c.k, a, r.data);
+    return this.open<Stored>(c.k, a, r.data);
   }
   framesDone(file: Source) { return this.stored(file, "frames")?.done ?? []; }
   /** 等待本机内容或模型的文件，供增量处理逐批取用。 */
@@ -1055,7 +1228,7 @@ export class Catalog {
       if (!this.readable.has(doc)) {
         const result=this.result(cid,a,false);
         const ready=result && (result.state==="ready" || result.state==="partial");
-        const has=ready && (!!hasWord.get(doc) || this.readyParts(cid,a,file).some(x=>x.text.trim()));
+        const has=ready && (!!hasWord.get(doc) || [...this.readyVolumes(cid,a,file)].some(v=>v.parts.some(x=>x.text.trim())));
         this.readable.set(doc,!!has);
       }
       if (this.readable.get(doc) && (a!=="assets" && a!=="tracks" || this.same(this.result(cid,a,false),a,file))) return true;
@@ -1063,14 +1236,15 @@ export class Catalog {
     return false;
   }
   /** 各知识库的文件数与状态。每个文件只算一次路径判断，结果随写入次数缓存。 */
-  private baseCache?: { key: string; value: Record<string, Record<string, number>>; samples: Record<string, Source[]>; coverage:Record<string,Coverage> };
+  private baseCache?: { key: string; value: Record<string, Record<string, number>>; samples: Record<string, Source[]>; coverage:Record<string,Coverage>; over:Record<string,number> };
   baseCounts(p: Policy, list: Base[]) {
-    const key = JSON.stringify([this.revision, p, list.map(b => [b.id, b.folders, b.exclude])]);
+    const key = JSON.stringify([this.revision, p, list.map(b => [b.id, b.folders, b.exclude, b.limit])]);
     if (this.baseCache?.key === key) return this.baseCache.value;
     const value: Record<string, Record<string, number>> = Object.fromEntries(list.map(b => [b.id, {}]));
     const samples: Record<string, Source[]> = Object.fromEntries(list.map(b => [b.id, []]));
     // 旧索引的加密结果没有正文计数字段。有倒排字对就有文字，单字/空白再读原结果判定。
     const coverage:Record<string,Coverage> = Object.fromEntries(list.map(b=>[b.id,{readable:0,partial:0,nameOnly:0,semantic:0}]));
+    const over:Record<string,number> = Object.fromEntries(list.map(b=>[b.id,0]));
     const visible=visibleAnalyzers(p), semantic=new Set<number>();
     if (list.length) for(const r of this.sql("SELECT DISTINCT cid FROM meanings").iterate()) semantic.add(Number(r.cid));
     const newest = (top: Source[], file: Source) => {
@@ -1083,6 +1257,7 @@ export class Catalog {
       let has:boolean|undefined;
       for (const b of list) if (inside(b, file.key)) {
         value[b.id][row.state] = (value[b.id][row.state] ?? 0) + 1;
+        if (row.state === "waiting" && file.kind !== "video" && file.size > fetchLimit(b)) over[b.id]++;
         const c=coverage[b.id];
         has ??= this.hasText(visible,row.cid,file);
         if (!has) c.nameOnly++;
@@ -1093,9 +1268,11 @@ export class Catalog {
         newest(samples[b.id], file);
       }
     }
-    this.baseCache = { key, value, samples, coverage };
+    this.baseCache = { key, value, samples, coverage, over };
     return value;
   }
+  /** 等待本机内容、又超过自动下载上限的文件数。 */
+  baseOver(p:Policy,list:Base[]) { this.baseCounts(p,list); return this.baseCache!.over; }
   baseCoverage(p:Policy,list:Base[]) { this.baseCounts(p,list); return this.baseCache!.coverage; }
   /** 每个知识库最近更新的几个文件，与数量同一次统计。 */
   baseSamples(p: Policy, list: Base[]) { this.baseCounts(p, list); return this.baseCache!.samples; }
@@ -1171,36 +1348,81 @@ export class Catalog {
       this.set(name, version);
     });
   }
-  meaningTexts(p: Policy, file: Source) { return chunks(this.document(p, file)).map(c => c.text); }
+  meaningTexts(p: Policy, file: Source, volume = 0) { return chunks(this.volumes(p, file).load(volume)).map(c => c.text); }
+  /** 还没有向量的卷。很长的文档一卷一卷地算，算完一卷保存一卷。 */
+  meaningVolumes(p: Policy, file: Source, cid: number) {
+    const has = this.sql("SELECT 1 FROM meanings WHERE cid=? AND seq>=? AND seq<? LIMIT 1"), { count } = this.volumes(p, file);
+    return Array.from({ length: count }, (_, v) => v).filter(v => count === 1 || !has.get(cid, v * SPAN, (v + 1) * SPAN));
+  }
   /** 保存一份内容的全部向量。写入前正文有变化（revision 以外的重新分析）时由调用方重新取文字，这里只按编号整份替换。 */
-  saveMeaning(cid: number, vecs: Float32Array[]) {
+  saveMeaning(cid: number, vecs: Float32Array[], volume = 0, last = true) {
     this.batch(() => {
       const k = this.contentK(cid);
       if (!k) return;
-      this.dropMeaning(cid);
+      if (this.sql("SELECT 1 FROM volumes WHERE cid=? AND analyzer='text' LIMIT 1").get(cid)) this.dropVectors(cid, volume, volume + 1); else this.dropMeaning(cid);
       if (vecs.length) this.meaningBlocks=[];
       const insert = this.sql("INSERT INTO meanings VALUES(?,?,?)");
-      vecs.forEach((vec, seq) => {
-        const payload = this.quantize(vec);
+      vecs.forEach((vec, i) => {
+        const seq = volume * SPAN + i, payload = this.quantize(vec);
         insert.run(cid, seq, this.vecBox.seal(payload, `m|${k}|${seq}`));
         if (this.meanings?.n === MATRIX_LIMIT) this.meanings = undefined;
         if (this.meanings) this.push(this.meanings, cid, false, seq, payload);
       });
-      this.sql("INSERT OR REPLACE INTO meant VALUES(?)").run(cid);
+      if (last) this.sql("INSERT OR REPLACE INTO meant VALUES(?)").run(cid);
       this.resultWrites++;
     });
   }
-  /** 一份文件的全部可见文字，按阅读顺序排列。 */
-  document(p: Policy, file: Source): Block[] {
-    const visible = visibleAnalyzers(p);
-    const get = (a: Analyzer) => visible.has(a) ? blocks(this.stored(file, a)?.parts ?? []) : [];
-    if (file.kind === "spreadsheet") return withHeaders(get("text"));
-    if (/\.(?:csv|tsv)$/i.test(file.key)) return withColumns(get("text"));
+  /** 按类型整理一段正文：合并扫描页，补上章节、表头。carry 是前一卷末尾的状态，处理后更新。 */
+  private arrange(file: Source, text: Block[], ocr: Block[], carry: Carry = {}): Block[] {
+    if (file.kind === "spreadsheet") return withHeaders(text, carry);
+    if (/\.(?:csv|tsv)$/i.test(file.key)) return withColumns(text, carry);
     // 代码与配置里 # 开头的行不是标题。
-    const parsed = file.kind !== "text", marked = parsed || /\.(?:md|markdown|mdx)$/i.test(file.key);
-    const body = mergePages(get("text"), get("ocr"));
-    return [...(marked || /\.txt$/i.test(file.key) ? withSections(body, marked, parsed) : body), ...get("speech"), ...get("assets"), ...get("tracks")];
+    const parsed = file.kind !== "text", marked = parsed || /\.(?:md|markdown|mdx)$/i.test(file.key), body = mergePages(text, ocr);
+    return marked || /\.txt$/i.test(file.key) ? withSections(body, marked, parsed, carry) : body;
   }
+  finishMeaning(cid: number) { this.sql("INSERT OR REPLACE INTO meant VALUES(?)").run(cid); }
+  /** 一份文件的全部可见文字，按阅读顺序排列。很长的文档分成多卷，用到哪一卷才解密哪一卷。 */
+  volumes(p: Policy, file: Source): Volumes {
+    const visible = visibleAnalyzers(p), text = visible.has("text") ? this.stored(file, "text") : undefined;
+    const get = (a: Analyzer) => visible.has(a) ? blocks(this.stored(file, a)?.parts ?? []) : [];
+    if (!text?.long) return { count: 1, load: () => [...this.arrange(file, blocks(text?.parts ?? []), get("ocr")), ...get("speech"), ...get("assets"), ...get("tracks")] };
+    const c = this.content(file, false)!, { dir } = text.long, scanned = visible.has("ocr") ? this.stored(file, "ocr") : undefined;
+    return { count: dir.length, ranges: dir, load: v => {
+      const plain = this.data.open(this.sql("SELECT data FROM volumes WHERE cid=? AND analyzer='text' AND vol=?").get(c.id, v)?.data as Uint8Array ?? new Uint8Array(0), `s|${c.k}|text|${v}`);
+      if (!plain) throw new Error("索引校验失败");
+      const { parts, carry } = JSON.parse(inflateRawSync(plain).toString()) as { parts: Part[]; carry?: Carry }, [from, to] = dir[v].page ?? [0, -1];
+      const ocr = [...scanned?.parts ?? [], ...(scanned?.long?.dir ?? []).flatMap((r, i) => overlaps(r, dir[v]) ? this.volume(c.id, c.k, "ocr", i) : [])];
+      return this.arrange(file, blocks(parts), blocks(ocr.filter(x => x.page! >= from && x.page! <= to)), carry);
+    } };
+  }
+  /** 整份正文。很长的文档会全部解密，只用于确定不长的内容和测试。 */
+  document(p: Policy, file: Source): Block[] { const { count, load } = this.volumes(p, file); return Array.from({ length: count }, (_, v) => load(v)).flat(); }
+  /**
+   * 分卷的文档里最可能命中的几卷。过滤表只能说明两个字在这一卷里都出现过，常见的字几乎每卷都有；
+   * 候选比要看的多时，再核对原文里是不是真有这些词，否则真正写着它的一卷可能排不进来。最多核对 budget 卷。
+   */
+  private async likely(p: Policy, file: Source, cid: number, { count, ranges }: Volumes, units: { text: string; weight: number }[], limit: number, budget: number, cancelled: () => boolean) {
+    if (count === 1) return { picked: [0], checked: 0 };
+    const k = this.contentK(cid), text = this.sieves(cid, k, "text"), ocr = visibleAnalyzers(p).has("ocr") ? this.sieves(cid, k, "ocr") : [];
+    const pages = ocr.length ? this.stored(file, "ocr")?.long?.dir ?? [] : [], keys = units.map(u => this.sieveKeys(u.text));
+    const near = (v: number) => pages.flatMap((r, i) => overlaps(r, ranges![v]) ? [i] : []);
+    // 到处都有的词不用来分辨是哪一卷。
+    const order = (found: { v: number; has: boolean[] }[]) => {
+      const values = units.map((u, i) => { const n = found.reduce((t, x) => t + Number(x.has[i]), 0); return u.weight * Math.log(1 + (found.length - n + 0.5) / (n + 0.5)); });
+      return found.map(({ v, has }) => ({ v, score: values.reduce((t, value, i) => t + (has[i] ? value : 0), 0) })).filter(x => x.score > 0).sort((a, b) => b.score - a.score || a.v - b.v).map(x => x.v);
+    };
+    const maybe = order(text.map((sieve, v) => { const all = [sieve, ...near(v).map(i => ocr[i])]; return { v, has: keys.map(key => all.some(s => s.has(key))) }; }));
+    if (maybe.length <= limit) return { picked: maybe, checked: 0 };
+    const checked = maybe.slice(0, Math.max(limit, budget)), real: { v: number; has: boolean[] }[] = [];
+    for (const [i, v] of checked.entries()) {
+      const words = plain([...this.volume(cid, k, "text", v), ...near(v).flatMap(n => this.volume(cid, k, "ocr", n))].map(x => x.text).join("\n"));
+      real.push({ v, has: units.map(u => words.includes(u.text)) });
+      if (i % 8 === 7) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
+    }
+    return { picked: order(real).slice(0, limit), checked: checked.length };
+  }
+  /** 片段序号对应的片段。 */
+  chunkAt(source: Volumes, index: number) { const [v, i] = position(source, index); return v < source.count ? chunks(source.load(v))[i] : undefined; }
   /**
    * 多个关键词的片段检索。倒排表给出每个词的候选文件与出现范围，先按文件粗排，再解密前 120 个文件逐段打分。
    */
@@ -1241,6 +1463,7 @@ export class Catalog {
       if (score>(best.get(cid)?.score ?? 0)) best.set(cid,{id,score,order:i});
     }
     const top = [...best.values()].sort((a,b)=>b.score-a.score || a.order-b.order).slice(0,120);
+    let budget = VOLUMES;
     for (const {id} of top) {
       await yieldTurn();
       if (cancelled()) throw new Error("搜索已取消");
@@ -1249,7 +1472,14 @@ export class Catalog {
       const head=this.header(row);
       if (!allowed(p,head.file) || !list.some(b=>inside(b,head.file.key))) continue;
       const name = normalize(head.file.key), bonus = units.reduce((v, u) => v + (name.includes(u.text) ? u.weight * u.idf * 0.5 : 0), 0);
-      const found = rank(this.document(p, head.file), units);
+      const source = this.volumes(p, head.file), found: Passage[] = [];
+      const { picked, checked } = await this.likely(p, head.file, row.cid, source, units, EACH, budget, cancelled);
+      budget -= checked;
+      for (const v of picked) {
+        for (const item of rank(source.load(v), units)) found.push({ ...item, index: v * SPAN + item.index });
+        if (source.count > 1) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
+      }
+      if (source.count > 1) { found.sort((a, b) => b.score - a.score); found.length = Math.min(3, found.length); }
       const cover = (text: string) => units.reduce((v, u) => v + (name.includes(u.text) || text.includes(u.text) ? u.weight * u.idf : 0), 0) / whole;
       for (const item of found) out.push({ ...item, score: item.score + bonus, cover: cover(plain(item.text)), file: head.file, revision: row.rev, state: row.state });
       if (!found.length && bonus) out.push({ text: "", index: -1, score: bonus, cover: cover(""), named: true, file: head.file, revision: row.rev, state: row.state });
@@ -1286,15 +1516,27 @@ export class Catalog {
   async passagesIn(p: Policy, file: Source, terms: string[], cancelled: () => boolean, vector?: Float32Array, limit = 15): Promise<Found[]> {
     const row = this.sql("SELECT * FROM files WHERE h=?").get(this.hash("p|" + file.key)) as FileRow | undefined;
     if (!row) return [];
-    const head = this.header(row), source = this.document(p, head.file);
-    const texts = chunks(source).map(c => normalize(c.text).replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, ""));
-    const units = expand(terms).flatMap(unit => {
-      const n = texts.reduce((v, text) => v + Number(text.includes(unit.text)), 0);
-      return n ? [{ ...unit, idf: Math.log(1 + (texts.length - n + 0.5) / (n + 0.5)) }] : [];
-    });
-    await yieldTurn();
-    if (cancelled()) throw new Error("搜索已取消");
-    const exact: Found[] = rank(source, units, limit * 2).map(item => ({ ...item, file: head.file, revision: row.rev, state: row.state }));
+    const head = this.header(row), source = this.volumes(p, head.file), words = expand(terms);
+    const { picked } = await this.likely(p, head.file, row.cid, source, words, WITHIN, CHECK, cancelled);
+    const seen = new Map<string, number>();
+    let total = 0;
+    for (const v of picked) {
+      for (const c of chunks(source.load(v))) {
+        const text = normalize(c.text).replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, "");
+        total++;
+        for (const { text: word } of words) if (text.includes(word)) seen.set(word, (seen.get(word) ?? 0) + 1);
+      }
+      await yieldTurn();
+      if (cancelled()) throw new Error("搜索已取消");
+    }
+    const units = words.flatMap(unit => { const n = seen.get(unit.text); return n ? [{ ...unit, idf: Math.log(1 + (total - n + 0.5) / (n + 0.5)) }] : []; });
+    const exact: Found[] = [];
+    for (const v of units.length ? picked : []) {
+      for (const item of rank(source.load(v), units, limit * 2)) exact.push({ ...item, index: v * SPAN + item.index, file: head.file, revision: row.rev, state: row.state });
+      if (source.count > 1) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
+    }
+    exact.sort((a, b) => b.score - a.score);
+    exact.length = Math.min(exact.length, limit * 2);
     if (!vector) return exact.slice(0, limit);
     const semantic = await this.near(p, [], vector, cancelled, { cids: new Map([[row.cid, row.id]]), limit: limit * 2 });
     return fuse([exact, semantic], () => "", limit);
@@ -1347,9 +1589,14 @@ export class Catalog {
       if (cancelled()) throw new Error("搜索已取消");
       const row = byId.get(scope.get(cid)!) as FileRow | undefined;
       if (!row || row.cid!==cid) continue;
-      const { file } = this.header(row), parts=chunks(this.document(p,file));
-      for (const item of top) if (item.cid===cid && parts[item.index])
-        out.push({ ...parts[item.index], index:item.index, score:item.score, near:true, file, revision:row.rev, state:row.state });
+      const { file } = this.header(row), source=this.volumes(p,file), loaded=new Map<number,ReturnType<typeof chunks>>();
+      const part=(index:number)=>{
+        const [v,i]=position(source,index);
+        if (v<source.count && !loaded.has(v)) loaded.set(v,chunks(source.load(v)));
+        return loaded.get(v)?.[i];
+      };
+      for (const item of top) if (item.cid===cid && part(item.index))
+        out.push({ ...part(item.index)!, index:item.index, score:item.score, near:true, file, revision:row.rev, state:row.state });
     }
     out.sort((a,b)=>b.score-a.score);
     if (cancelled()) throw new Error("搜索已取消");
@@ -1412,7 +1659,7 @@ export class Catalog {
       const { file } = this.header(row);
       await yieldTurn();
       if (cancelled()) throw new Error("搜索已取消");
-      const chunk = chunks(this.document(p, file))[index];
+      const chunk = this.chunkAt(this.volumes(p, file), index);
       if (chunk) out.push({ ...chunk, index, score, near: true, file, revision: row.rev, state: row.state });
     }
     return out;
@@ -1455,6 +1702,8 @@ export class Catalog {
       return { analyzer: a, state: state === "ready" && a === "frames" && r?.more === 1 ? "partial" as State : state,
         ...(detail?.reason ? {reason:detail.reason} : {}),
         ...(r?.attempts ? {attempts:r.attempts, retryAt:r.retry===NEVER ? null : r.retry} : {}),
+        ...(a==="text" && detail?.long?.open && detail.long.total ? {read:detail.long.read ?? 0,pages:detail.long.total} : {}),
+        ...(detail?.bad?.length ? {bad:detail.bad.slice(0,20),badCount:detail.bad.length} : {}),
         ...(a==="ocr" && file.kind==="pdf" && detail?.done ? {completed:detail.done.length,total:this.stored(file,"text")?.blank?.length} : {}) };
     });
   }
@@ -1498,9 +1747,10 @@ export class Catalog {
       const head=this.header(row);
       let part:Part={text:row.state};
       if (ref.at!==undefined && ref.via) {
+        const volume=Math.floor(ref.at/PLACE), index=ref.at%PLACE;
         let at=0, found:Part|undefined;
-        for (const x of locations(this.readyParts(row.cid,ref.via as Analyzer,head.file),[...words,...omit])) {
-          if (at++===ref.at) { found=x; break; }
+        for (const {parts} of this.readyVolumes(row.cid,ref.via as Analyzer,head.file,undefined,volume)) for (const x of locations(parts,[...words,...omit])) {
+          if (at++===index) { found=x; break; }
         }
         if (!found || words.length && !words.some(w=>normalize(found.text).includes(w))) continue;
         part={...found,text:around(found.text,words)};
@@ -1615,7 +1865,7 @@ export class Catalog {
     // 正文检索：倒排表给出候选，再解密逐字核对。空格隔开的几个词都要出现在同一个文件里，可以分别在文件名、标签和正文的不同位置。
     const {words,omit}=searchTerms(q);
     const terms=[...words,...omit];
-    const texts = new Map<string, Part[]>();
+    const texts = new Map<string, { volume:number; parts:Part[] }[]>();
     const textBudget = 12 * 1024 ** 2;
     let textBytes = 0;
     let n = 0;
@@ -1652,17 +1902,24 @@ export class Catalog {
       for (const a of sources) {
         if (excluded || !visible.has(a) || !omit.length && !sourceMatches(query.source,a)) continue;
         const id=row.cid+"|"+a+"|"+this.inputFor(a,head.file);
-        let parts=texts.get(id);
-        if (!parts) {
-          parts=this.readyParts(row.cid,a,head.file);
-          const bytes=parts.reduce((sum,x)=>sum+192+2*x.text.length,0);
-          if (textBytes+bytes>textBudget || texts.size>=256) { texts.clear(); textBytes=0; }
-          if (bytes<=textBudget) { texts.set(id,parts); textBytes+=bytes; }
+        let volumes:Iterable<{volume:number;parts:Part[]}>|undefined=texts.get(id);
+        if (!volumes) {
+          volumes=this.readyVolumes(row.cid,a,head.file,terms);
+          // 分卷的长文档不整份留在内存里。
+          if (Array.isArray(volumes)) {
+            const list=volumes as {volume:number;parts:Part[]}[], bytes=list.reduce((n,v)=>n+v.parts.reduce((sum,x)=>sum+192+2*x.text.length,0),0);
+            if (textBytes+bytes>textBudget || texts.size>=256) { texts.clear(); textBytes=0; }
+            if (bytes<=textBudget) { texts.set(id,list); textBytes+=bytes; }
+          }
         }
-        let at=0;
-        for (const x of locations(parts,terms)) {
-          take(4,normalize(x.text),()=>({...x,text:around(x.text,words)}),a,at++);
+        for (const {volume,parts} of volumes) {
+          let at=volume*PLACE;
+          for (const x of locations(parts,terms)) {
+            take(4,normalize(x.text),()=>({...x,text:around(x.text,words)}),a,at++);
+            if (excluded || !omit.length && score>=words.length*10+4) break;
+          }
           if (excluded || !omit.length && score>=words.length*10+4) break;
+          if (volume%8===7) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
         }
         if (excluded || !omit.length && score>=words.length*10+4) break;
       }
@@ -1675,10 +1932,18 @@ export class Catalog {
     results.sort(order ?? ((a, b) => b.score - a.score || newest(a, b)));
     return { results: results.slice(0, RESULT_LIMIT), total, covered };
   }
-  private readyParts(cid: number, a: Analyzer, file: Source) {
+  /** 一项结果里的文字。words 用来跳过一个词也不可能有的卷；only 只取一卷。短的整份返回一个数组，长的逐卷解密。 */
+  private readyVolumes(cid: number, a: Analyzer, file: Source, words?: string[], only?: number): Iterable<{ volume: number; parts: Part[] }> {
     const r = this.result(cid, a);
-    return r && (this.same(r, a, file) || this.older(r, a)) && (r.state === "ready" || r.state === "partial")
-      ? this.open<{ parts?: Part[] }>(this.contentK(cid), a, r.data)?.parts ?? [] : [];
+    if (!r || !(this.same(r, a, file) || this.older(r, a)) || r.state !== "ready" && r.state !== "partial") return [];
+    const k = this.contentK(cid), { parts, long } = this.open<Stored>(k, a, r.data) ?? {};
+    return long ? this.eachVolume(cid, k, a, long.dir.length, words, only) : only ? [] : [{ volume: 0, parts: parts ?? [] }];
+  }
+  private *eachVolume(cid: number, k: string, a: Analyzer, count: number, words?: string[], only?: number) {
+    if (only !== undefined) { if (only < count) yield { volume: only, parts: this.volume(cid, k, a, only) }; return; }
+    // 单字没有二元组，只能逐卷核对。
+    const wanted = words?.map(w => this.sieveKeys(w)), sieves = wanted?.length && wanted.every(g => g.length) ? this.sieves(cid, k, a) : undefined;
+    for (let volume = 0; volume < count; volume++) if (!sieves || wanted!.some(g => sieves[volume]?.has(g))) yield { volume, parts: this.volume(cid, k, a, volume) };
   }
   private *allCandidates(visible:Set<Analyzer>) {
     const analyzers = new Set([...TEXTUAL].filter(a=>visible.has(a)));
@@ -1738,7 +2003,7 @@ export class Catalog {
   places(p: Policy, entry: Lookup, query: string, limit = 50, source?:MatchSource) {
     const {words} = searchTerms(query), visible = visibleAnalyzers(p), items: (Part & { via: Analyzer })[] = [];
     let total = 0;
-    for (const a of TEXTUAL) if (words.length && visible.has(a) && sourceMatches(source,a)) for (const x of locations(this.readyParts(entry.cid, a, entry.file),words)) {
+    for (const a of TEXTUAL) if (words.length && visible.has(a) && sourceMatches(source,a)) for (const {parts} of this.readyVolumes(entry.cid, a, entry.file, words)) for (const x of locations(parts,words)) {
       const text = normalize(x.text);
       if (!words.some(w => text.includes(w))) continue;
       if (++total <= limit) items.push({ ...x, text: around(x.text, words), via: a });

@@ -11,14 +11,15 @@ export const IndexStateText = ({state}:{state:string})=><span className="ix-inde
 
 export const stateHints:Record<string,string> = {
   partial:"已分析的部分可以搜索", waiting:indexesSynced ? "文件保存到本机或同步到这台电脑后继续分析" : "文件保存到本机后继续分析", model:"在设置里安装需要的本机模型后继续分析",
-  failed:"请查看分析诊断，确认原因后重试", large:`存在本机的 PDF、Office、电子书和压缩包最大 200 MB，图片 ${indexesSynced ? 64 : 32} MB，文本 8 MB。仍可按文件名搜索`,
+  failed:"请查看分析诊断，确认原因后重试", large:"这一版桌面端对文件大小有限制，更新桌面版后会重新分析。仍可按文件名搜索",
   unsupported:"格式不支持、已加密、已损坏，或没有可读取的文字。仍可按文件名搜索",
 };
 
 export type IndexInvoke = (op:string,value?:unknown)=>Promise<unknown>;
 export type Info = {scope:"in"|"out"|"partly"|"excluded"; busy?:boolean; paused?:boolean; /** 全部目录至少核对过一次。 */ checked?:boolean;
   canCheck?:boolean; kind?:string; readable?:boolean; libraries?:string[]; ocr?:boolean; speech?:boolean; assets?:boolean; message?:string;
-  etag?:string; state?:string; steps?:{analyzer:string;state:string;reason?:string;attempts?:number;retryAt?:number|null;completed?:number;total?:number}[]; counts?:Record<string,number>};
+  etag?:string; state?:string; steps?:{analyzer:string;state:string;reason?:string;attempts?:number;retryAt?:number|null;completed?:number;total?:number;
+  /** 长文档已读和全部的页数，读不出来的页（最多列 20 个）与总数。 */ read?:number;pages?:number;bad?:number[];badCount?:number}[]; counts?:Record<string,number>};
 const analyzers:Record<string,string> = {text:"正文",ocr:"图片文字",clip:"画面",frames:"视频画面",speech:"语音",assets:"歌词与字幕",tracks:"内置字幕"};
 
 const reasons:Record<string,string> = {
@@ -27,14 +28,16 @@ const reasons:Record<string,string> = {
 };
 type Step = NonNullable<Info["steps"]>[number];
 function stepAdvice(step:Step, paused?:boolean) {
-  const {state,reason,attempts,retryAt,completed,total} = step;
+  const {state,reason,attempts,retryAt,completed,total,read,pages,bad,badCount=0} = step;
   const help = reason==="network" ? "联网后可重新分析" : reason==="access" ? "请先确认原件读取权限"
     : reason==="changed" ? "核对最新版本后再查找" : reason==="limit" ? "可拆分原件后再分析"
     : state==="model" ? "在索引设置中安装对应模型"
     : state==="waiting" ? "保留到本机后等待分析" : state==="unsupported" ? "检查格式、加密状态和原件内容"
-    : state==="large" ? "可拆分或缩小原件" : state==="failed" ? "检查原件后可重新分析" : "";
+    : state==="large" ? "更新桌面版后会重新分析" : state==="failed" ? "检查原件后可重新分析" : "";
   const retry = retryAt===null ? "已停止自动重试" : retryAt ? (retryAt<=Date.now() ? "已到重试时间" : new Date(retryAt).toLocaleString()+" 后重试") : "";
   return [reason && reasons[reason], total ? `已识别 ${completed} / ${total} 个扫描页` : "",
+    pages ? `已读 ${(read ?? 0).toLocaleString()} / ${pages.toLocaleString()} 页，其余继续读取` : "",
+    bad?.length ? `第 ${bad.join("、")}${badCount>bad.length ? ` 等 ${badCount.toLocaleString()}` : ""} 页${step.analyzer==="ocr" ? "识别" : "读"}不出来` : "",
     attempts ? `已失败 ${attempts} 次` : "",retry,paused && retryAt ? "需先继续分析" : "",help].filter(Boolean).join("，");
 }
 

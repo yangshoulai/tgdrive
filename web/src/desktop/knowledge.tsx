@@ -13,9 +13,9 @@ import { explain, type ModelState } from "./smart-index";
 
 export type Access = "always" | "ask" | "off";
 type Origin = "local" | "fetch" | "keep";
-export type Draft = { id?: string; name: string; folders: string[]; exclude: string[]; access: Access; origin: Origin };
-export type Base = Draft & { id: string; created: number; revision?:string; coverage?:{readable:number;partial:number;nameOnly:number;semantic:number}; counts: Record<string, number>; /** 最近更新的几个文件，旧外壳没有。 */ recent?: { key: string; etag: string; kind: string; modified?: number }[]; uncovered: string[] };
-export type List = { versionedRedo?:boolean; /** 自动下载的单个文件上限；旧外壳没有这一项，是 32 MB。 */ downloadLimit?:number; bases: Base[]; kinds?: string[]; busy: boolean; paused?: boolean; message: string; meaning?: ModelState; /** 精排模型，beta.79 起。 */ rerank?: ModelState; /** 还有多少份内容没有计算含义。 */ meaningLeft?: number };
+export type Draft = { id?: string; name: string; folders: string[]; exclude: string[]; access: Access; origin: Origin; /** 自动下载的单个文件上限（MB），beta.81 起。 */ limit?: number };
+export type Base = Draft & { id: string; created: number; revision?:string; coverage?:{readable:number;partial:number;nameOnly:number;semantic:number}; counts: Record<string, number>; /** 等待本机内容、又超过自动下载上限的文件数，beta.81 起。 */ over?: number; /** 最近更新的几个文件，旧外壳没有。 */ recent?: { key: string; etag: string; kind: string; modified?: number }[]; uncovered: string[] };
+export type List = { versionedRedo?:boolean; /** 每个知识库可以选择的自动下载上限（MB），beta.81 起。 */ fetchLimits?:number[]; /** 旧外壳固定的自动下载上限（字节）；更早的没有这一项，是 32 MB。 */ downloadLimit?:number; bases: Base[]; kinds?: string[]; busy: boolean; paused?: boolean; message: string; meaning?: ModelState; /** 精排模型，beta.79 起。 */ rerank?: ModelState; /** 还有多少份内容没有计算含义。 */ meaningLeft?: number };
 export type Passage = Place & { revision:string; key: string; etag: string; kind: string; size: number; state: string; text: string; named?: boolean; /** 没有出现查询的词，只按意思匹配。 */ near?: boolean };
 
 export const access: Record<Access, { label: string; short: string; hint: string }> = {

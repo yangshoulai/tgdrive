@@ -1208,7 +1208,7 @@ def _contents(value: object) -> list[str]:
     """概览的目录。每项压成一行，几百章的目录也不占太多篇幅。"""
     out = []
     for item in value[:1000] if isinstance(value, list) else ():
-        if isinstance(item, dict) and type(item.get("offset")) is int and 0 <= item["offset"] < 10**8:
+        if isinstance(item, dict) and type(item.get("offset")) is int and 0 <= item["offset"] < 2**53:
             chars = item.get("chars")
             out.append(f"offset={item['offset']} {str(item.get('title') or '')[:40]}" + (f"（{chars} 字）" if type(chars) is int and chars >= 0 else ""))
     return out
@@ -1402,7 +1402,7 @@ async def knowledge_read(ctx: ToolContext, args: dict) -> ToolOutput:
     etag, modified = _knowledge_file(ctx, key)
     # 有 next 时按它继续，否则只按给出的第一种位置定位。
     whole = args.get("overview") is True
-    place = {} if whole else {"offset": _int(args, "offset", 0, 0, 10**8)} if args.get("offset") else dict(list(_place(args).items())[:1])
+    place = {} if whole else {"offset": _int(args, "offset", 0, 0, 2**53 - 1)} if args.get("offset") else dict(list(_place(args).items())[:1])
     # 按这次调用能返回的长度取正文：窗口小的模型一次读不下一整章，超过上限会整段丢失。
     size = max(800, min(10_000, (int(ctx.limits.get("tool_result_bytes") or 10**6) * 9 // 10 - 1000) // 3))
     value = await _knowledge_call(ctx, "knowledge_read", key=key, overview=whole or None, size=size, **place)
@@ -1449,7 +1449,7 @@ async def knowledge_read(ctx: ToolContext, args: dict) -> ToolOutput:
     "offset": {"type": "integer", "description": "上次返回的 next"}}, **_KNOWLEDGE)
 async def knowledge_files(ctx: ToolContext, args: dict) -> ToolOutput:
     value = await _knowledge_call(ctx, "knowledge_files", query=_str(args, "query", limit=256) if args.get("query") else None,
-                                  offset=_int(args, "offset", 0, 0, 10**8) or None)
+                                  offset=_int(args, "offset", 0, 0, 2**53 - 1) or None)
     items, total, following = value.get("items"), value.get("total"), value.get("next")
     if not isinstance(items, list) or len(items) > 100 or type(total) is not int or total < 0:
         raise ToolError("知识库返回的结果不正确")

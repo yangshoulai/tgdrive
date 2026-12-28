@@ -73,15 +73,30 @@
 - 门槛与两份固定向量在 `picture-match.ts`（设计 §22），只适用于当前的 CLIP 模型，换模型必须重新测量，不要凭感觉改数值。
 - 结果的 `maybe` 表示把握不大。界面用 `split` 分开翻页，展开时带 `maybe:true`，不带 `split` 的旧界面仍要能翻到全部结果。
 
-## Office 解析上限
+## 长文档与大文件（设计 §42）
 
-- `documents.js` 里单个条目解开后最多 64 MiB、整份 96 MiB。以前是 4／16 MiB，几百 KB 的表格文档就会超过。实测 42 MiB 的 Word 正文约 3 秒，解析窗口内存峰值约 0.7 GB。
-- 文件大小上限在 `worker.ts` 的 `oversized()`：文本 8 MiB、本机图片 `IMAGE_LIMIT` 64 MiB（即 `originals.ts` 的 `READ_LIMIT`）、本机文档 `LOCAL_LIMIT` 200 MiB，下载分析 `DOWNLOAD_LIMIT` 64 MiB（在 `originals.ts`，索引线程与控制器共用；设计 §26、§35、§38）。超过上限的状态是 `large`，读不了的是 `unsupported`，不要混用；改上限时同步界面说明与文档站，并提升 `PARSER`。
-- 超过 `WHOLE_LIMIT`（32 MiB）的文档按块交给解析窗口：本机有副本时控制器的 `streamed` 把副本交给 `VideoSource`，解析窗口经 `tessera-index://` 读取；只在云端且允许下载时先取到主进程内存，再由 `parse` 同样按块提供。选哪一种由 `analyze` 的 `original()` 决定，正文与页面识别共用一份，不能各下载一次。
-- 界面从 `knowledge` 返回的 `downloadLimit` 取自动下载上限，旧外壳没有这一项（32 MB），不要在界面里写死。「等待本机内容」的说明随知识库的 `origin` 变化（`stateHint`）。
-- 上面两种按块读取：`reader.html` 的 `connect-src` 必须包含这个协议。读取中断回报 `unread`，按失败重试，不能记成 `unsupported`。
+- 本机文件不限大小、页数和字数，不要再加回截断；只有自动下载有上限：每个知识库的 `Base.limit`（MiB，用 `knowledge.ts` 的 `fetchLimit()` 读取，默认 `FETCH_DEFAULT` 64，最多 `FETCH_MAX` 1024，`originals.ts`），设计 §43。状态 `large` 只有旧外壳会产生。
+- 超过 `catalog.ts` 的 `WHOLE`（500 页、200 万字、5 万段）时分卷：`Splitter` 切成卷，存进 `volumes` 表（每卷压缩、加密，带过滤表 `Sieve`），`results.data` 只存 `long`（各卷的页码范围、续读位置）。不超过的照旧整份存一行，两种都要能读：读取文字用 `volumes()`、`readyVolumes()`、`chunkAt()`，不要直接用 `stored().parts`；`document()` 会解密全部，只用于测试。
+- 跨卷的序号是「卷号 × `SPAN` + 卷内序号」，用 `position(source, index)` 拆开，只有一卷时不拆。含义向量的 `seq`、知识库片段的 `index`、`read()` 的 `offset` 都是它。`SPAN` 不能调大：旧服务器只接受小于 1 亿的 `offset`。
+- 每一卷存下开头所在的章节、表头（`Carry`），`arrange()` 用它单独还原一卷。改动 `withSections`、`withHeaders`、`withColumns` 时要保证分卷与整份的结果相同（测试里有逐字对比）。
+- 查找先用过滤表排除，再由 `likely()` 核对原文里是否真有这个词。只靠过滤表不行：两字组合和两位数字几乎每一卷都有，会漏掉真正写着它的那一卷。
+- 续读：PDF 从 `resume().read + 1` 页接着读；其他格式重新解析、跳过已存的卷，所以切分只能取决于内容，不能取决于批次大小和时间。改变提取方式后 `EDITION` 不同，会从头读。
+- 识别扫描页时每 16 页追加一卷 `ocr`，不重写前面的；按页码范围并进正文的卷，只清掉那几卷的含义向量。
+- `slow()` 的文件和待识别超过 `SLOW_PAGES` 页的扫描件先放进 `postponed`，其余文件和含义都做完后由 `catchUp()` 处理。试跑不推迟。
+
+## 解析窗口
+
+- `documents.js` 的 `documentBatches()` 与 `reader.js` 的 `pdf()` 都是逐批交回的生成器。第一次用 `process`／`document`，结果带 `next` 时用 `more` 接着取，不再需要时必须 `leave`。一次只有一份文档在读，打开下一份会放弃上一份。
+- Word 正文、工作表和共享文字用 `sections()` 分段解析，不能整份 `read()`：几百 MB 的 XML 交给 DOMParser 会耗尽内存。`read()` 只用于小条目，上限 `ENTRY` 256 MiB。
+- PDF 按范围读取（`PDFDataRangeTransport`），取过的内容留在解析线程里，超过 `REOPEN` 才重新打开；每次打开都要走一遍全部页面的目录，不能太勤。单页超过 `PAGE_TIME` 换新的解析线程，记进 `bad`，不影响其他页。
+- 能不能自动下载只由 `worker.ts` 的 `fetches()` 判断：它读取当前的 `bases`，文件属于几个知识库时按最大的上限算，调整后正在进行的一轮也马上生效。`knowledgeSave` 只在自动下载的知识库调高上限时补做，走增量更新，不停下正在进行的分析，也不核对全部目录。估算对每一档上限各给一个结果（`steps`），页面切换上限时不重新统计。
+- 下载只走 `downloadOriginal()`：断开时从断开处接着下，每次用 If-Range 核对版本；两次断开之间不到 8 MiB 才按失败退避。
+- 超过 `WHOLE_LIMIT`（32 MiB）的文档和超过 `READ_LIMIT`（64 MiB）的图片由 `streamed()` 按块交给解析窗口；只在云端且允许下载时先取到主进程内存，再由 `parse`／`process` 同样按块提供。选哪一种由 `analyze` 的 `original()` 决定，正文与页面识别共用一份，不能各下载一次。超过 8 MiB 的纯文本由索引线程用 `slice` 分段取。
+- `VideoSource` 带 `released` 时表示每一块都归它独占，换下后立即释放内存；`inMemory()` 的来源不能传，否则会把整份原件释放掉。
+- 界面用 `limitText(base, list)` 显示自动下载上限，可选值来自 `knowledge` 的 `fetchLimits`；没有它的旧外壳全部知识库共用固定的 `downloadLimit`（再早的没有这一项，是 32 MB），不显示选择框。「等待本机内容」的说明随知识库的 `origin` 变化（`stateHint`）。
+- 按块读取时 `reader.html` 的 `connect-src` 必须包含这个协议。读取中断回报 `unread`，按失败重试，不能记成 `unsupported`。
 - 读不了的固定原因在 `REASONS` 里，会写进诊断日志的汇总。解析器支持的范围扩大时把 `catalog.ts` 的 `PARSER` 加一：只重试以前读不了（`unsupported`）和没读完（`partial`，用 `more` 标记，重读成功前保留已有文字）的文档，其余结果不动。
-- EPUB 没有文字的章节（封面、插图页）不算没读完，整本都没有文字才是 `unsupported`。章节先按 XML 解析，失败再按网页解析。每本最多 5000 章、200 万字。
+- EPUB 没有文字的章节（封面、插图页）不算没读完，整本都没有文字才是 `unsupported`。章节先按 XML 解析，失败再按网页解析，还读不出来的记进 `bad`；幻灯片同样。
 
 ## 诊断日志
 
@@ -96,6 +111,7 @@
 
 - `desktop/test/smart-index.test.mjs`：加密隔离、改名复用、OOXML 命名空间、NFKC 检索、视频 Range 与 CORS 头、移除模型清理临时文件、分析器逐项记录（OCR 检索、改选项补做、字幕与画面并存）、退避重试、播放采样、2 万项分页与增量不重扫、增量处理、中断续做与检索通道，应用内改名／移动／删除／编辑的即时更新，`indexChange` 映射，模型断线续传。
 - `desktop/test/knowledge.test.mjs`：知识库定义、正文还原与分页、片段检索、自动加入范围、按需下载、版本核对、按意思查找与合并排序，章节与表头。
+- `desktop/test/long-documents.test.mjs`：分卷与整份保存的结果逐字一致、续读、扫描页追加、含义只补需要的卷、大文本编码、分段解析 XML、ZIP64、升级。
 - `desktop/test/rerank.test.mjs`：Unigram 分词、精排的合并规则、判断不了时保持原顺序。
 - `desktop/test/recognize.test.mjs`：图片文字与语音的处理过程、FFmpeg 解码、换引擎规则。真实模型的两项默认跳过：先 `node scripts/fetch-models.mjs <目录>`，再用 `TESSERA_MODELS=<目录>/tools TESSERA_SPEECH_SAMPLE=<目录>/sample.wav` 运行。改动识别逻辑后必须跑一次；`desktop.yml` 在 macOS 和 Windows 上都会用真实模型运行，失败时不出安装包。
 - `desktop/test/ocr-real.test.mjs`：macOS 小程序。

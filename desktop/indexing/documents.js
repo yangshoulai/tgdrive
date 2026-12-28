@@ -1,75 +1,160 @@
 // 在没有 Node 和外网权限的阅读器中运行。普通归档只看目录，绝不递归解析条目。
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-const limit = 10_000;
-/** 解开后的大小上限。满是表格的 Word、Excel 正文压缩率很高，几百 KB 的文件解开常有十几 MB。 */
-const ENTRY = 64*1024**2, TOTAL = 96*1024**2;
-/** 一本书最多读的章节数。网络小说常有上千章。 */
-const CHAPTERS = 5000;
+/** 整个条目一次读进内存的上限（电子书的一章、一张幻灯片）。Word 正文、工作表和共享文字分段解析，不受它限制。 */
+const ENTRY = 256*1024**2;
+/** 分段解析时，不能再拆开的一个元素最大多少字符。只用来挡住故意构造的文件。 */
+const PIECE = 128*1024**2;
+/** 攒到这么多字就先交出一批，调用方存好后再接着要。 */
+const BATCH = 1_000_000;
 /** 固定的原因说明，写进诊断日志；其他错误不带内容。 */
 export const REASONS = ["内容解开后过大","文件结构不支持","没有可读取的文字"];
 function safe(name) {
   return !!name && name.length <= 1024 && !/^[\\/]|[\\\x00-\x1f]|^[a-z]:/i.test(name)
     && !name.split("/").includes("..");
 }
-function zip(bytes) {
-  const v = new DataView(bytes.buffer,bytes.byteOffset,bytes.length);
-  const u16 = i=>v.getUint16(i,true), u32 = i=>v.getUint32(i,true);
-  let end = bytes.length-22;
-  for (;end>=Math.max(0,bytes.length-65557);end--)
-    if (u32(end)===0x06054b50 && end+22+u16(end+20)===bytes.length) break;
-  if (end<Math.max(0,bytes.length-65557) || u16(end+4) || u16(end+6) || u16(end+8)!==u16(end+10)) throw Error();
-  const count=u16(end+10), entries=new Map();
-  let offset=u32(end+16), remaining=TOTAL, partial=count>limit;
-  if (offset+u32(end+12)!==end) throw Error();
-  for (let i=0;i<Math.min(count,limit);i++) {
-    if (u32(offset)!==0x02014b50) throw Error();
-    const length=u16(offset+28), next=offset+46+length+u16(offset+30)+u16(offset+32);
-    if (next>end) throw Error();
+/** 解析器读取文件的方式：整份字节，或按范围读取（reader.js）。 */
+export const inBytes = bytes => ({ size:bytes.length, read:async(from,to)=>bytes.subarray(from,to) });
+const view = b=>new DataView(b.buffer,b.byteOffset,b.length);
+/** 只读目录，条目用到时再读。支持 ZIP64（超过 4 GB 或 65535 个条目）。 */
+export async function zip(file) {
+  const base=Math.max(0,file.size-65557), tail=await file.read(base,file.size), v=view(tail);
+  let end=tail.length-22;
+  for (;end>=0;end--) if (v.getUint32(end,true)===0x06054b50 && end+22+v.getUint16(end+20,true)===tail.length) break;
+  if (end<0 || v.getUint16(end+4,true) || v.getUint16(end+6,true) || v.getUint16(end+8,true)!==v.getUint16(end+10,true)) throw Error();
+  let count=v.getUint16(end+10,true), length=v.getUint32(end+12,true), start=v.getUint32(end+16,true), close=base+end;
+  if (count===0xffff || length===0xffffffff || start===0xffffffff) {
+    if (end<20 || v.getUint32(end-20,true)!==0x07064b50) throw Error();
+    close=Number(v.getBigUint64(end-12,true));
+    const wide=view(await file.read(close,close+56));
+    if (wide.getUint32(0,true)!==0x06064b50) throw Error();
+    [count,length,start]=[32,40,48].map(at=>Number(wide.getBigUint64(at,true)));
+  }
+  if (start+length!==close) throw Error();
+  const list=await file.read(start,close), d=view(list), entries=new Map();
+  let offset=0, partial=false;
+  for (let i=0;i<count;i++) {
+    if (d.getUint32(offset,true)!==0x02014b50) throw Error();
+    const named=d.getUint16(offset+28,true), extra=d.getUint16(offset+30,true), next=offset+46+named+extra+d.getUint16(offset+32,true);
+    if (next>list.length) throw Error();
     let name;
-    try { name=utf8.decode(bytes.subarray(offset+46,offset+46+length)); } catch { partial=true; break; }
-    if (!safe(name) || entries.has(name) || u16(offset+8)&1) { partial=true; break; }
-    entries.set(name,offset);
+    try { name=utf8.decode(list.subarray(offset+46,offset+46+named)); } catch { partial=true; break; }
+    if (!safe(name) || entries.has(name) || d.getUint16(offset+8,true)&1) { partial=true; break; }
+    const entry={method:d.getUint16(offset+10,true),packed:d.getUint32(offset+20,true),size:d.getUint32(offset+24,true),at:d.getUint32(offset+42,true)};
+    if ([entry.size,entry.packed,entry.at].includes(0xffffffff)) {
+      for (let p=offset+46+named, stop=p+extra; p+4<=stop; p+=4+d.getUint16(p+2,true)) {
+        if (d.getUint16(p,true)!==1) continue;
+        let q=p+4;
+        for (const key of ["size","packed","at"]) if (entry[key]===0xffffffff) { entry[key]=Number(d.getBigUint64(q,true)); q+=8; }
+      }
+    }
+    entries.set(name,entry);
     offset=next;
   }
-  if (!partial && offset!==end) throw Error();
+  if (!partial && offset!==list.length) throw Error();
+  /** 一个条目解开后的内容，逐块给出。 */
+  async function* open(name) {
+    const entry=entries.get(name);
+    if (!entry) throw Error();
+    const {method,packed,size,at}=entry, header=await file.read(at,at+30), h=view(header);
+    if (header.length!==30 || h.getUint32(0,true)!==0x04034b50 || h.getUint16(6,true)&1 || h.getUint16(8,true)!==method) throw Error();
+    const named=h.getUint16(26,true), from=at+30+named+h.getUint16(28,true), to=from+packed;
+    if (to>start || utf8.decode(await file.read(at+30,at+30+named))!==name || method!==8 && (method || size!==packed)) throw Error();
+    let pos=from, total=0;
+    const raw=new ReadableStream({async pull(c) {
+      if (pos>=to) { c.close(); return; }
+      const part=await file.read(pos,Math.min(to,pos+1024**2));
+      if (!part.length) throw Error();
+      pos+=part.length; c.enqueue(part);
+    }},{highWaterMark:0});
+    for await (const chunk of method ? raw.pipeThrough(new DecompressionStream("deflate-raw")) : raw) {
+      if ((total+=chunk.length)>size) throw Error();
+      yield chunk;
+    }
+    if (total!==size) throw Error();
+  }
   async function read(name) {
-    const p=entries.get(name);
-    if (p===undefined) throw Error();
-    const size=u32(p+24), packed=u32(p+20), method=u16(p+10), local=u32(p+42);
-    if (size>ENTRY || (remaining-=size)<0 || size>200*Math.max(packed,1)) throw Error(REASONS[0]);
-    if (u32(local)!==0x04034b50 || u16(local+6)&1 || u16(local+8)!==method) throw Error();
-    const start=local+30+u16(local+26)+u16(local+28);
-    if (start+packed>u32(end+16) || utf8.decode(bytes.subarray(local+30,local+30+u16(local+26)))!==name) throw Error();
-    const data=bytes.subarray(start,start+packed);
-    if (method===0 && size===packed) return utf8.decode(data);
-    if (method!==8) throw Error();
-    const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-    const out=new Uint8Array(size);
+    const {size,packed}=entries.get(name)??{};
+    if (size>ENTRY || size>64*1024**2 && size>200*packed) throw Error(REASONS[0]);
+    const out=new Uint8Array(size??0);
     let pos=0;
-    for await (const chunk of stream) { out.set(chunk,pos); pos+=chunk.length; }
-    if (pos!==size) throw Error();
+    for await (const chunk of open(name)) { out.set(chunk,pos); pos+=chunk.length; }
     return utf8.decode(out);
   }
-  return {entries,read,partial};
+  async function* text(name) {
+    const decoder=new TextDecoder("utf-8",{fatal:true});
+    let out="";
+    for await (const chunk of open(name)) { out+=decoder.decode(chunk,{stream:true}); if (out.length>=1024**2) { yield out; out=""; } }
+    yield out+decoder.decode();
+  }
+  return {entries,read,text,partial};
 }
 
-function tar(bytes) {
-  const pages=[];
-  const field=(p,n)=>utf8.decode(bytes.subarray(p,p+n)).split("\0")[0].trim();
-  for (let pos=0,count=0;pos+512<=bytes.length;count++) {
-    const header=bytes.subarray(pos,pos+512);
-    if (!header.some(Boolean)) return {pages,partial:false};
-    if (count>=limit) break;
+const TAG=/<(?:!--[\s\S]*?-->|!\[CDATA\[[\s\S]*?\]\]>|\?[\s\S]*?\?>|(\/?)([^\s\/>!?][^\s\/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*?)(\/?)>)/g;
+const local=name=>name.slice(name.indexOf(":")+1);
+/**
+ * 把一份很大的 XML 按 holder 的下级元素分段解析，每段约 size 字符，包上原来的根元素（命名空间在上面）后交给 DOMParser。
+ * 内存只放得下当前这一段，正文多大都能读完。Word 里一张表格可能占满整份文件，允许在它的行之间断开。没有 holder 时什么也不给出。
+ */
+export async function* sections(source,holder,size=2*1024**2) {
+  let text="", at=0, from=0, depth=0, root, name="", inside=false, table="", ended=false;
+  for (;;) {
+    const {value,done}=await source.next();
+    text+=value??"";
+    for (;;) {
+      TAG.lastIndex=at;
+      const found=TAG.exec(text), gap=text.indexOf("<",at);
+      // 前面还有没读完整的标记，等下一块。
+      if (!found || gap<found.index) { if (done && gap>=0) throw Error(); break; }
+      at=TAG.lastIndex;
+      const [,closing,tag,,empty]=found;
+      if (!tag) continue;
+      if (!root) { if (closing) throw Error(); root=found[0].replace(/\/>$/,">"); name=tag; }
+      if (!inside) {
+        if (local(tag)===holder && !closing) { if (empty) return; inside=true; from=at; }
+        continue;
+      }
+      if (closing) depth--; else if (!empty) { if (!depth) table=local(tag)==="tbl" ? tag : ""; depth++; }
+      if (depth<0) { ended=true; at=found.index; }
+      if (ended || !depth && at-from>=size || depth===1 && table && closing && at-from>=size) {
+        const split=!ended && depth===1, part=text.slice(from,at);
+        if (part.trim()) yield xml(root+part+(split ? `</${table}>` : "")+`</${name}>`);
+        if (ended) return;
+        text=(split ? `<${table}>` : "")+text.slice(at); from=0; at=split ? table.length+2 : 0;
+      }
+    }
+    if (done) { if (inside) throw Error(); return; }
+    // 已经看过的部分不用留着；还没找到正文时同样。
+    if (!inside) { text=text.slice(at); at=0; }
+    if (text.length>PIECE) throw Error(REASONS[0]);
+  }
+}
+
+/** 分段解析一个条目。没有 holder 的简化文件整份解析。 */
+async function* pieces({read,text},name,holder) {
+  let some=false;
+  for await (const part of sections(text(name),holder)) { some=true; yield part; }
+  if (!some) yield xml(await read(name));
+}
+
+/** 归档的目录可能很长，一次读一段，逐个跳到下一个文件头。 */
+async function* tar(file) {
+  let names=[], chars=0, pos=0, window=new Uint8Array(0), base=0;
+  const field=(b,p,n)=>utf8.decode(b.subarray(p,p+n)).split("\0")[0].trim();
+  while (pos+512<=file.size) {
+    if (pos<base || pos+512>base+window.length) { base=pos; window=await file.read(pos,Math.min(file.size,pos+64*1024)); }
+    const header=window.subarray(pos-base,pos-base+512);
+    if (!header.some(Boolean)) return {pages:names,partial:false};
     const checksum=header.reduce((sum,b,i)=>sum+(i>=148&&i<156?32:b),0);
-    if (checksum!==parseInt(field(pos+148,8),8)) throw Error();
-    const size=parseInt(field(pos+124,12),8), prefix=field(pos+345,155);
-    const name=(prefix?prefix+"/":"")+field(pos,100);
-    if (!safe(name)||!Number.isSafeInteger(size)||size<0||pos+512+size>bytes.length) break;
-    if ([0,48].includes(header[156])) pages.push(name);
+    if (checksum!==parseInt(field(header,148,8),8)) throw Error();
+    const size=parseInt(field(header,124,12),8), prefix=field(header,345,155);
+    const name=(prefix?prefix+"/":"")+field(header,0,100);
+    if (!safe(name)||!Number.isSafeInteger(size)||size<0||pos+512+size>file.size) break;
+    if ([0,48].includes(header[156])) names.push(name);
     else if (header[156]!==53) break;
     pos+=512+Math.ceil(size/512)*512;
+    if ((chars+=name.length)>=BATCH) { yield {pages:names}; names=[]; chars=0; }
   }
-  return {pages,partial:true};
+  return {pages:names,partial:true};
 }
 
 function xml(text) {
@@ -260,8 +345,9 @@ function cellNumber(text,display,epoch) {
   return short.includes("e") ? text : short;
 }
 /** 工作表：每行以行号开头，各列从 A 列起用制表符隔开，空单元格保留位置（文件里省略的也补上），后面的列才不会错位。 */
-async function workbook(entries,read) {
-  const shared=entries.has("xl/sharedStrings.xml") ? named(xml(await read("xl/sharedStrings.xml")),"si").map(flow) : [];
+async function* workbook(archive) {
+  const {entries,read}=archive, shared=[];
+  if (entries.has("xl/sharedStrings.xml")) for await (const part of pieces(archive,"xl/sharedStrings.xml","sst")) for (const item of named(part,"si")) shared.push(flow(item));
   let formats=[], epoch=Date.UTC(1899,11,30);
   // 样式或工作簿设置读不出来时只影响日期的显示，正文照常读取。
   try { if (entries.has("xl/styles.xml")) formats=cellFormats(xml(await read("xl/styles.xml"))); } catch {}
@@ -276,12 +362,9 @@ async function workbook(entries,read) {
     if (type==="b") return text==="1" ? "TRUE" : "FALSE";
     return type==="n" ? cellNumber(text,formats[Number(cell.getAttribute("s")??0)]??"",epoch) : text;
   };
-  const pages=[];
-  let chars=0;
-  for (const {path,name} of await ordered(entries,read,"xl/workbook.xml","sheet",/^xl\/worksheets\/sheet\d+\.xml$/)) {
-    const lines=[];
-    let number=0;
-    for (const row of path ? named(xml(await read(path)),"row") : []) {
+  for (const [at,{path,name}] of (await ordered(entries,read,"xl/workbook.xml","sheet",/^xl\/worksheets\/sheet\d+\.xml$/)).entries()) {
+    let number=0, lines=[], chars=0, titled=false;
+    for await (const part of path ? pieces(archive,path,"sheetData") : []) for (const row of named(part,"row")) {
       number=Number(row.getAttribute("r"))||number+1;
       const cells=[];
       for (const cell of children(row,"c")) {
@@ -293,30 +376,44 @@ async function workbook(entries,read) {
         while (cells.length<column) cells.push("");
         cells[column]=text;
       }
-      if (cells.length) lines.push(number+"\t"+cells.join("\t"));
+      if (!cells.length) continue;
+      if (name && !titled) { lines.push("工作表："+name); titled=true; }
+      lines.push(number+"\t"+cells.join("\t"));
+      if ((chars+=lines.at(-1).length)>=BATCH) { yield {at,text:lines.join("\n")+"\n"}; lines=[]; chars=0; }
     }
-    if (lines.length && name) lines.unshift("工作表："+name);
-    const text=lines.join("\n");
-    if ((chars+=text.length)>2_000_000) throw Error();
-    pages.push(text);
+    // 没有文字的工作表也占一个位置，后面的序号才不会错位。
+    yield {at,text:lines.join("\n")};
   }
-  return pages;
 }
-async function office(kind,entries,read) {
+/** Office 正文，按页（工作表、幻灯片）给出，一页很长时分几次。 */
+async function* office(kind,archive) {
+  const {entries,read}=archive;
   if (kind==="document") {
-    const text=await word(entries,read), pages=[text(xml(await read("word/document.xml"))).trim()];
+    const plain=await word(entries,read);
+    let some=false, body="";
+    for await (const part of pieces(archive,"word/document.xml","body")) {
+      body+=plain(part);
+      if (!some) body=body.trimStart();
+      // 末尾的换行留给下一批，全文结尾才能去干净。
+      if (body.length>=BATCH) { const cut=body.trimEnd().length; yield {at:0,text:body.slice(0,cut)}; body=body.slice(cut); some=true; }
+    }
+    yield {at:0,text:body.trimEnd()};
     // 脚注、页眉和页脚读不出来不影响正文。
+    let at=1;
     for (const name of ["word/footnotes.xml","word/header1.xml","word/footer1.xml"])
-      if (entries.has(name)) try { pages.push(text(xml(await read(name))).trim()); } catch { pages.partial=true; }
-    return pages;
+      if (entries.has(name)) try { yield {at,text:plain(xml(await read(name))).trim()}; at++; } catch { yield {failed:true}; }
+    return;
   }
   if (kind==="presentation") {
-    const pages=[];
-    for (const {path} of await ordered(entries,read,"ppt/presentation.xml","sldId",/^ppt\/slides\/slide\d+\.xml$/))
-      pages.push(path ? flow(xml(await read(path))).trim() : "");
-    return pages;
+    for (const [at,{path}] of (await ordered(entries,read,"ppt/presentation.xml","sldId",/^ppt\/slides\/slide\d+\.xml$/)).entries()) {
+      // 个别幻灯片损坏时记下页码，其余照常读取。
+      let page="", bad;
+      if (path) try { page=flow(xml(await read(path))).trim(); } catch { bad=at+1; }
+      yield {at,text:page,bad};
+    }
+    return;
   }
-  return workbook(entries,read);
+  yield* workbook(archive);
 }
 const VOID=/<(title|script|style|iframe|textarea|noscript)\b([^>]*)\/>/gi;
 /** 一章的正文。不少书的章节不是规范的 XML（用了 &nbsp;、标签没闭合），改按网页解析，不整章丢掉。 */
@@ -339,63 +436,95 @@ function chapterText(source) {
  * 按版面还原 PDF 的文字：同一行里隔得很开的几块是表格的列，用制表符隔开；字号明显大于正文的短行是标题，写成 Markdown 的 #。
  * pages 是每页的文字块 {str,x,y,width,size,eol}，顺序沿用文件里的顺序，不重新排列（多栏排版重排容易串行）。
  */
-export function pdfText(pages) {
-  const sizes=new Map(), out=pages.map(items=>{
-    const lines=[]; let line;
-    for (const {str,x,y,width,size,eol} of items) {
-      if (str.trim()) {
-        const gap=line ? x-line.end : 0, near=line && Math.abs(y-line.y)<=Math.max(size,line.size)*0.5;
-        // 一行里的各列常分开写，文件里标了换行，但基线相同又接着往右。
-        if (line && near && (!line.done || gap>size*1.2)) {
-          line.text=gap>size*1.6 ? line.text.trimEnd()+"\t"+str.trimStart() : line.text+(line.blank && !/\s$/.test(line.text) && !/^\s/.test(str) ? " " : "")+str;
-          line.end=Math.max(line.end,x+width); line.size=Math.max(line.size,size);
-        } else lines.push(line={text:str,y,end:x+width,size});
-        line.done=line.blank=false;
-      } else if (line && str) line.blank=true;
-      if (eol && line) line.done=true;
-    }
-    // 「合　　同」这样拉开字距的标题不是表格。
-    for (const l of lines) if (/^\S(?:\t\S)+$/u.test(l.text)) l.text=l.text.replaceAll("\t","");
-    for (const {text,size} of lines) { const key=Math.round(size*2)/2; sizes.set(key,(sizes.get(key)??0)+text.length); }
-    return lines;
-  });
-  const body=[...sizes].sort((a,b)=>b[1]-a[1])[0]?.[0] ?? 0;
-  const heading=l=>body>0 && l.size>=body*1.15 && l.text.trim().length<=60 && !l.text.includes("\t") && /[\p{L}]/u.test(l.text) && !/[。；;，,]$/.test(l.text.trim());
-  const large=[...new Set(out.flat().filter(heading).map(l=>Math.round(l.size)))].sort((a,b)=>b-a);
-  return out.map(lines=>lines.map(l=>(heading(l) ? "#".repeat(Math.min(4,large.indexOf(Math.round(l.size))+1))+" " : "")+l.text.trim()).join("\n"));
+export function pdfText(pages,style) {
+  const out=pages.map(pdfLines), {body,large}=style??styleOf(out);
+  return out.map(lines=>lines.map(l=>(heading(l,body) ? "#".repeat(Math.min(4,large.filter(size=>size>Math.round(l.size)).length+1))+" " : "")+l.text.trim()).join("\n"));
 }
-export async function documentText(kind,bytes) {
-  if (kind==="archive" && !(bytes[0]===80&&bytes[1]===75)) return tar(bytes);
-  const {entries,read,partial}=zip(bytes);
+/** 从抽取的几十页判断正文与标题的字号。很长的文档分批读取，各批要用同一套标准。 */
+export const pdfStyle=pages=>styleOf(pages.map(pdfLines));
+const heading=(l,body)=>body>0 && l.size>=body*1.15 && l.text.trim().length<=60 && !l.text.includes("\t") && /[\p{L}]/u.test(l.text) && !/[。；;，,]$/.test(l.text.trim());
+function styleOf(pages) {
+  const sizes=new Map();
+  for (const {text,size} of pages.flat()) { const key=Math.round(size*2)/2; sizes.set(key,(sizes.get(key)??0)+text.length); }
+  const body=[...sizes].sort((a,b)=>b[1]-a[1])[0]?.[0] ?? 0;
+  return {body,large:[...new Set(pages.flat().filter(l=>heading(l,body)).map(l=>Math.round(l.size)))].sort((a,b)=>b-a)};
+}
+function pdfLines(items) {
+  const lines=[]; let line;
+  for (const {str,x,y,width,size,eol} of items) {
+    if (str.trim()) {
+      const gap=line ? x-line.end : 0, near=line && Math.abs(y-line.y)<=Math.max(size,line.size)*0.5;
+      // 一行里的各列常分开写，文件里标了换行，但基线相同又接着往右。
+      if (line && near && (!line.done || gap>size*1.2)) {
+        line.text=gap>size*1.6 ? line.text.trimEnd()+"\t"+str.trimStart() : line.text+(line.blank && !/\s$/.test(line.text) && !/^\s/.test(str) ? " " : "")+str;
+        line.end=Math.max(line.end,x+width); line.size=Math.max(line.size,size);
+      } else lines.push(line={text:str,y,end:x+width,size});
+      line.done=line.blank=false;
+    } else if (line && str) line.blank=true;
+    if (eol && line) line.done=true;
+  }
+  // 「合　　同」这样拉开字距的标题不是表格。
+  for (const l of lines) if (/^\S(?:\t\S)+$/u.test(l.text)) l.text=l.text.replaceAll("\t","");
+  return lines;
+}
+/**
+ * 逐批给出一份文档的文字：pages 是文字，at 是它们各自的页（章、工作表）序号，从 0 开始；同一页太长时会分在几批里。
+ * bad 是读不出来的页码，从 1 开始。最后一批用 return 给出。
+ */
+export async function* documentBatches(kind,file) {
+  const start=await file.read(0,4);
+  if (kind==="archive" && !(start[0]===80&&start[1]===75)) return yield* tar(file);
+  const archive=await zip(file), {entries,read,text,partial}=archive;
   if (kind==="archive") return {pages:[...entries.keys()].filter(n=>!n.endsWith("/")),partial};
   if (partial) throw Error(REASONS[1]);
+  let batch={pages:[],at:[],bad:[]}, chars=0, failed=false, some=false;
+  const add=(at,text)=>{ batch.pages.push(text); batch.at.push(at); chars+=text.length; some||=!!text; };
+  const full=()=>chars>=BATCH || batch.pages.length>=2000;
+  const take=()=>{ const out=batch; batch={pages:[],at:[],bad:[]}; chars=0; return out; };
+  const last=()=>{ if (!some) throw Error(REASONS[2]); return {...batch,partial:failed}; };
   if (["document","spreadsheet","presentation"].includes(kind)) {
-    const pages=await office(kind,entries,read);
-    if(!pages.some(Boolean)) throw Error(REASONS[2]);
-    return {pages:[...pages],partial:!!pages.partial};
+    for await (const {at,text,bad,failed:missed} of office(kind,archive)) {
+      if (missed) { failed=true; continue; }
+      add(at,text);
+      if (bad) { batch.bad.push(bad); failed=true; }
+      if (full()) yield take();
+    }
+    return last();
   }
   if (kind==="snapshot") {
     const manifest=JSON.parse(await read("manifest.json"));
     if (manifest.format!=="tessera-web-snapshot" || manifest.version!==1) throw Error();
-    const article=await read("article.md");
-    return {pages:[String(manifest.title??"").slice(0,512),article.slice(0,2_000_000)],partial:article.length>2_000_000};
+    add(0,String(manifest.title??"").slice(0,512));
+    let rest="";
+    for await (const part of text("article.md")) {
+      rest+=part;
+      const cut=rest.lastIndexOf("\n")+1;
+      if (rest.length>=BATCH && cut) { add(1,rest.slice(0,cut)); rest=rest.slice(cut); yield take(); }
+    }
+    add(1,rest);
+    return {...batch,partial:false};
   }
   const container=xml(await read("META-INF/container.xml"));
   const opfPath=container.querySelector("rootfile")?.getAttribute("full-path");
-  const book=xml(await read(opfPath)), items=new Map(), pages=[];
+  const book=xml(await read(opfPath)), items=new Map();
   for (const node of book.querySelectorAll("item[id][href]"))
     items.set(node.getAttribute("id"),resolvePath(opfPath,node.getAttribute("href")));
   const spine=[...book.querySelectorAll("itemref")].map(n=>items.get(n.getAttribute("idref"))).filter(n=>entries.has(n));
   if (!spine.length) throw Error();
-  let clipped=false, chars=0;
-  for (const name of spine.slice(0,CHAPTERS)) {
-    try {
-      // 封面、插图页本来就没有文字，不算没读完。
-      const text=chapterText(await read(name));
-      if ((chars+=text.length)>2_000_000) break;
-      pages.push(text);
-    } catch { clipped=true; pages.push(""); }
+  for (const [at,name] of spine.entries()) {
+    // 封面、插图页本来就没有文字，不算没读完。
+    try { add(at,chapterText(await read(name))); } catch { add(at,""); batch.bad.push(at+1); failed=true; }
+    if (full()) yield take();
   }
-  if (!pages.some(Boolean)) throw Error(REASONS[2]);
-  return {pages,partial:clipped||pages.length!==spine.length,title:book.querySelector("title")?.textContent?.slice(0,512)};
+  return last();
+}
+/** 一次读完。只供测试和很小的文件使用。 */
+export async function documentText(kind,bytes) {
+  const pages=[], bad=[], steps=documentBatches(kind,inBytes(bytes));
+  for (;;) {
+    const {value,done}=await steps.next();
+    value.pages.forEach((text,i)=>{ const at=value.at?.[i] ?? pages.length; pages[at]=(pages[at]??"")+text; });
+    bad.push(...value.bad??[]);
+    if (done) return {pages,partial:value.partial,bad};
+  }
 }

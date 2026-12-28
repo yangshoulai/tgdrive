@@ -1,5 +1,6 @@
 // 个人知识库（docs/smart-index-design.md §18）：一组普通文件夹加上助手授权。
 // 不另外保存正文：全部知识库共用同一份智能索引，这里只有知识库的定义、正文还原和片段打分，不依赖数据库与 Electron。
+import { FETCH_DEFAULT, FETCH_MAX } from "./originals.js";
 import { randomUUID } from "node:crypto";
 import { normalPath } from "../assistant-access.js";
 import type { Part } from "./catalog.js";
@@ -9,6 +10,8 @@ export type Access = "always" | "ask" | "off";
 /** local 只分析本机已有的内容；fetch 逐个下载到内存里分析，不保留原件；keep 由页面设为「始终保留」。 */
 export type Origin = "local" | "fetch" | "keep";
 export type Base = { id: string; name: string; folders: string[]; exclude: string[]; access: Access; origin: Origin; created: number;
+  /** 自动下载的单个文件上限（MiB），只在 origin 为 fetch 时使用。以前保存的没有这一项，用 fetchLimit() 读取。 */
+  limit?: number;
   /** 选择目录前已发生的移动不能套用到同名新目录。旧定义沿用当前同步游标。 */
   boundAfter?: number };
 export type Block = { rect?: Part["rect"]; text: string; page?: number; chapter?: number; line?: number; second?: number;
@@ -38,6 +41,8 @@ export function folders(value: unknown, exclude: unknown) {
 }
 
 /** 校验并合并一份知识库，返回新列表和保存后的条目。 */
+/** 这个知识库自动下载的单个文件上限，单位字节。 */
+export const fetchLimit = (base: Pick<Base, "limit">) => (base.limit ?? FETCH_DEFAULT) * 1024 ** 2;
 export function saveBase(list: Base[], value: unknown): { list: Base[]; base: Base } {
   const input = (value && typeof value === "object" ? value : {}) as Partial<Base>;
   const name = typeof input.name === "string" ? input.name.trim().normalize("NFC") : "";
@@ -48,8 +53,11 @@ export function saveBase(list: Base[], value: unknown): { list: Base[]; base: Ba
   if (!old && list.length >= BASE_LIMIT) throw new Error(`最多创建 ${BASE_LIMIT} 个知识库`);
   if (!["always", "ask", "off"].includes(input.access as string) || !["local", "fetch", "keep"].includes(input.origin as string))
     throw new Error("知识库设置不正确");
+  // 旧界面不带这一项，编辑时保留原来的。
+  const limit = input.limit ?? old?.limit ?? FETCH_DEFAULT;
+  if (!Number.isInteger(limit) || limit < 1 || limit > FETCH_MAX) throw new Error("自动下载的文件上限无效");
   const base: Base = { id: old?.id ?? randomUUID(), name, ...folders(input.folders, input.exclude ?? []),
-    access: input.access!, origin: input.origin!, created: old?.created ?? Date.now() };
+    access: input.access!, origin: input.origin!, limit, created: old?.created ?? Date.now() };
   return { list: old ? list.map(b => b === old ? base : b) : [...list, base], base };
 }
 
@@ -87,11 +95,14 @@ const figure = (text: string) => /^[-+]?[\d.,:/\s%-]+$/.test(text);
  * 前几行可能是标题或说明，取第一个列数接近整张表、并且主要是文字的行；认不出来就不补。
  * 升级前读出的文字没有行号，空单元格后面的列是错位的，补上列名反而会误导，等重新读取后再补。
  */
-export function withHeaders(list: Block[]): Block[] {
+export function withHeaders(list: Block[], carry: Carry = {}): Block[] {
   const out: Block[] = [];
   for (let from = 0, to = 0; from < list.length; from = to) {
     while (to < list.length && list[to].page === list[from].page) to++;
-    const sheet = list.slice(from, to), title = sheet[0].text.startsWith("工作表：") ? sheet[0].text.slice(0, 80) : "";
+    const sheet = list.slice(from, to), known = carry.sheet;
+    // 一张很长的表分在几卷里：表头在前一卷。
+    if (known && known.page === list[from].page) { for (const block of sheet) out.push(known.head ? { ...block, head: known.head } : block); continue; }
+    const title = sheet[0].text.startsWith("工作表：") ? sheet[0].text.slice(0, 80) : "";
     const rows = sheet.slice(0, 20).map(b => cells(b.text)), widest = Math.max(...rows.map(r => r.length));
     const at = rows.slice(0, 10).findIndex(r => r.length > 1 && r.length >= widest * 0.6);
     let head = "";
@@ -100,10 +111,13 @@ export function withHeaders(list: Block[]): Block[] {
       head = [title, line.slice(0, cut > 0 ? cut : HEAD)].filter(Boolean).join("\n");
     }
     sheet.forEach((block, i) => out.push(head && i > at ? { ...block, head } : block));
+    carry.sheet = { page: list[from].page, head };
   }
   return out;
 }
 
+/** 分卷保存的长资料：上一卷末尾所在的章节、表头等，读下一卷时接着用。 */
+export type Carry = { path?: { level: number; title: string }[]; fence?: boolean; table?: string; sheet?: { page?: number; head: string }; columns?: string };
 const MARK = /^(#{1,6})\s+(?=\S)/;
 /** 没有样式的文字里，按写法认出的分部与章节。 */
 const levelOf = (text: string) => !HEADING.test(text) ? 0 : /^(?:第\s*\S+?\s*[卷部集篇幕]|part\b)/i.test(text) ? 1 : /^第\s*\S+?\s*节/.test(text) ? 3 : 2;
@@ -114,9 +128,9 @@ const PATH = 80;
  * marked 表示 # 开头的行是标题（解析 Word、PDF、演示文稿、电子书时写入的，或 Markdown 原文）；strip 去掉解析时写入的 #。
  * 正文里的表格同样给后面的行带上第一行。
  */
-export function withSections(list: Block[], marked: boolean, strip: boolean): Block[] {
-  const path: { level: number; title: string }[] = [], out: Block[] = [];
-  let fence = false, table: string | undefined;
+export function withSections(list: Block[], marked: boolean, strip: boolean, carry: Carry = {}): Block[] {
+  const path = [...carry.path ?? []], out: Block[] = [];
+  let fence = carry.fence === true, table = carry.table;
   // 连着三行以上都是标题的是目录。
   const plain = list.map(b => b.text.length <= 60 ? levelOf(b.text.trim()) : 0);
   for (let i = 0, to = 0; i < plain.length; i = to + 1) { for (to = i; plain[to]; to++); if (to - i > 2) plain.fill(0, i, to); }
@@ -133,12 +147,17 @@ export function withSections(list: Block[], marked: boolean, strip: boolean): Bl
     if (row && table === undefined) { const columns = text.split("\t").filter(Boolean); table = columns.length > 1 && columns.filter(figure).length * 2 < columns.length ? text.slice(0, HEAD) : ""; }
     out.push({ ...block, text, ...(head ? { head } : {}), ...(level ? { level } : {}) });
   });
+  Object.assign(carry, { path, fence, table });
   return out;
 }
 /** CSV 的第一行是列名，后面的行单独看时要带上。 */
-export function withColumns(list: Block[]): Block[] {
+export function withColumns(list: Block[], carry: Carry = {}): Block[] {
+  if (carry.columns !== undefined) return carry.columns ? list.map(block => ({ ...block, head: carry.columns })) : list;
   const first = list[0]?.text ?? "", columns = first.split(/[,;\t]/);
+  if (!list.length) return list;
+  carry.columns = "";
   if (columns.length < 2 || columns.filter(figure).length * 2 >= columns.length) return list;
+  carry.columns = first.slice(0, HEAD);
   return list.map((block, i) => i ? { ...block, head: first.slice(0, HEAD) } : block);
 }
 
@@ -284,6 +303,17 @@ function capped<T>(items: T[], file: (item: T) => string, limit: number) {
 }
 
 export type Place = { page?: number; chapter?: number; line?: number; second?: number };
+/** 一卷里各种位置的范围与字数。 */
+export type Range = { page?: [number, number]; chapter?: [number, number]; line?: [number, number]; chars: number };
+/** 一份资料的正文。普通资料只有一卷；很长的分成多卷，用到哪一卷才解密哪一卷。 */
+export type Volumes = { count: number; load(volume: number): Block[]; ranges?: Range[] };
+/**
+ * 跨卷的序号：卷号乘以 SPAN 再加卷内序号。只有一卷时就是原来的序号。
+ * 服务器的助手工具（client_tools.py）旧版只接受小于 1 亿的读取位置，跨度取大了，靠后的卷会读不到。
+ */
+export const SPAN = 2 ** 16;
+export const position = ({ count }: Pick<Volumes, "count">, index: number): [number, number] => count === 1 ? [0, index] : [Math.floor(index / SPAN), index % SPAN];
+const single = (source: Block[] | Volumes): Volumes => Array.isArray(source) ? { count: 1, load: () => source } : source;
 export type Reading = { segments: Block[]; start: number; next: number | null; total: number; pages?: number; chapters?: number; lines?: number };
 /** 很长的一行（压缩过的 JSON、没有换行的小说）拆开，读取时才能从中间继续。more 表示与上一段是同一行。 */
 function pieces(list: Block[], size = 2000) {
@@ -291,30 +321,41 @@ function pieces(list: Block[], size = 2000) {
     : Array.from({ length: Math.ceil(block.text.length / size) }, (_, i) => ({ ...block, text: block.text.slice(i * size, (i + 1) * size), more: i > 0 })));
 }
 /** 从指定位置（或上次返回的 next）起读取一段正文，按页、章或若干行分段，每段都带位置。 */
-export function read(source: Block[], from: Place & { offset?: number }, limit = 10_000): Reading {
-  const list = pieces(source);
+export function read(input: Block[] | Volumes, from: Place & { offset?: number }, limit = 10_000): Reading {
+  const source = single(input), { count, ranges } = source, long = count > 1;
   const seek = (["page", "chapter", "line", "second"] as const).find(k => from[k] !== undefined);
-  let start = from.offset ?? 0;
+  let [volume, at] = position(source, from.offset ?? 0);
+  // 从包含这个位置的一卷开始找。没有位置信息的（如 Word 的脚注）排在后面，不影响。
+  if (seek && long) volume = Math.max(0, ranges?.findIndex(r => seek !== "second" && (r[seek]?.[1] ?? -1) >= from[seek]!) ?? 0);
+  if (!Number.isSafeInteger(from.offset ?? 0) || volume < 0 || volume > count) throw new Error("读取位置不正确");
+  let list = volume < count ? pieces(source.load(volume)) : [];
   if (seek) {
     // 指定的页可能没有文字，从其后第一段开始。时间取包含它的那一句。
-    start = list.findIndex(b => (b[seek] ?? -1) >= from[seek]!);
-    if (seek === "second") { const at = list.findIndex(b => (b.second ?? 0) > from.second!); start = at < 0 ? list.length - 1 : Math.max(0, at - 1); }
-    if (start < 0) throw new Error("没有这个位置，请核对页码或章节");
+    at = list.findIndex(b => (b[seek] ?? -1) >= from[seek]!);
+    while (at < 0 && volume + 1 < count && ranges?.[volume]?.[seek as "page"] && ranges[volume]![seek as "page"]![1] >= from[seek]!) {
+      list = pieces(source.load(++volume)); at = list.length ? 0 : -1;
+    }
+    if (seek === "second") { const next = list.findIndex(b => (b.second ?? 0) > from.second!); at = next < 0 ? list.length - 1 : Math.max(0, next - 1); }
+    if (at < 0) throw new Error("没有这个位置，请核对页码或章节");
   }
-  if (!Number.isSafeInteger(start) || start < 0 || start > list.length) throw new Error("读取位置不正确");
-  const segments: Block[] = [];
-  let used = 0, i = start;
-  for (; i < list.length; i++) {
-    // 从表格中间接着读时补上表头。
-    const { more, head, level, ...block } = list[i], text = (i === start && !more && head ? head + "\n" : "") + block.text;
-    if (used && used + text.length > limit) break;
-    const open = segments.at(-1);
-    if (open && samePlace(open, block) && (block.page || block.chapter || open.text.length + text.length < 1200)) open.text += (more ? "" : "\n") + text;
-    else segments.push({ ...block, text });
-    used += text.length + 1;
+  if (at < 0 || at > list.length) throw new Error("读取位置不正确");
+  const start = volume * SPAN + at, segments: Block[] = [];
+  let used = 0, i = at, full = false;
+  for (;;) {
+    for (; i < list.length; i++) {
+      // 从表格中间接着读时补上表头。
+      const { more, head, level, ...block } = list[i], text = (!segments.length && !more && head ? head + "\n" : "") + block.text;
+      if (used && used + text.length > limit) { full = true; break; }
+      const open = segments.at(-1);
+      if (open && samePlace(open, block) && (block.page || block.chapter || open.text.length + text.length < 1200)) open.text += (more ? "" : "\n") + text;
+      else segments.push({ ...block, text });
+      used += text.length + 1;
+    }
+    if (full || volume + 1 >= count) break;
+    list = pieces(source.load(++volume)); i = 0;
   }
-  const last = (k: "page" | "chapter" | "line") => list.reduce((v, b) => Math.max(v, b[k] ?? 0), 0) || undefined;
-  return { segments, start, next: i < list.length ? i : null, total: list.length, pages: last("page"), chapters: last("chapter"), lines: last("line") };
+  const last = (k: "page" | "chapter" | "line") => (long ? ranges!.reduce((v, r) => Math.max(v, r[k]?.[1] ?? 0), 0) : list.reduce((v, b) => Math.max(v, b[k] ?? 0), 0)) || undefined;
+  return { segments, start, next: full ? volume * SPAN + i : null, total: long ? count * SPAN : list.length, pages: last("page"), chapters: last("chapter"), lines: last("line") };
 }
 
 export type Section = Place & { offset: number; title: string; chars: number };
@@ -329,32 +370,48 @@ const spread = (total: number, n: number) => total <= n ? Array.from({ length: t
 /**
  * 一份长资料的概览：目录，加上从头到尾均匀抽取的各部分开头与结尾，最后三部分必定在内（结局多在那里）。
  * 分段依次按章节标题、电子书章节、页，都没有时按篇幅平分。抽样只用于了解全貌，不能代替正文。
+ * 分卷的资料逐卷读两遍（先判断按什么分段，再记下各段位置），任何时候只放得下一卷。
  */
-export function overview(source: Block[], limit = 10_000): Overview {
-  const list = pieces(source), sizes = list.map(b => b.text.length), total = sizes.reduce((n, v) => n + v, 0);
-  if (total <= limit) return { ...read(list, {}, limit * 2), overview: true, whole: true, sections: 0, contents: [] };
-  const heading = list.map(b => !b.more && (!!b.level || b.text.length <= 60 && HEADING.test(b.text.trim())));
-  // 连着三行以上都是标题的是书前的目录，不是章节开始。
-  for (let i = 0, to = 0; i < heading.length; i = to + 1) {
-    for (to = i; heading[to]; to++);
-    if (to - i > 2) heading.fill(false, i, to);
+export function overview(input: Block[] | Volumes, limit = 10_000): Overview {
+  const source = single(input), { count, ranges } = source;
+  let total = ranges?.reduce((n, r) => n + r.chars, 0) ?? 0, kept: { volume: number; list: ReturnType<typeof pieces> } | undefined;
+  const open = (volume: number) => { if (kept?.volume !== volume) kept = { volume, list: pieces(source.load(volume)) }; return kept.list; };
+  if (count === 1) {
+    total = open(0).reduce((n, b) => n + b.text.length, 0);
+    if (total <= limit) return { ...read(source, {}, limit * 2), overview: true, whole: true, sections: 0, contents: [] };
   }
-  const by = heading.filter(Boolean).length > 2 ? "heading" : list.some(b => b.chapter) ? "chapter" : list.some(b => b.page) ? "page" : "size";
-  const starts: number[] = [];
-  let since = 0;
-  list.forEach((b, i) => {
-    const before = list[i - 1];
-    if (!i || by !== "size" && b.chapter !== before.chapter || by === "heading" && heading[i] || by === "page" && b.page !== before.page ||
-        by === "size" && since >= total / SAMPLES) { starts.push(i); since = 0; }
-    since += sizes[i];
-  });
+  const headings = (list: ReturnType<typeof pieces>) => {
+    const heading = list.map(b => !b.more && (!!b.level || b.text.length <= 60 && HEADING.test(b.text.trim())));
+    // 连着三行以上都是标题的是书前的目录，不是章节开始。
+    for (let i = 0, to = 0; i < heading.length; i = to + 1) {
+      for (to = i; heading[to]; to++);
+      if (to - i > 2) heading.fill(false, i, to);
+    }
+    return heading;
+  };
+  let titled = 0, chapters = false, paged = false;
+  for (let v = 0; v < count && titled <= 2; v++) {
+    const list = open(v);
+    titled += headings(list).filter(Boolean).length;
+    chapters ||= list.some(b => b.chapter); paged ||= list.some(b => b.page);
+  }
+  const by = titled > 2 ? "heading" : chapters ? "chapter" : paged ? "page" : "size";
   const place = ({ page, chapter, line, second }: Block): Place => ({ page, chapter, line, second });
-  const parts = starts.map((from, i) => {
-    const to = starts[i + 1] ?? list.length;
-    return { from, to, chars: sizes.slice(from, to).reduce((n, v) => n + v, 0) };
-  });
-  const titles = by === "size" ? [] : parts.map(({ from, chars }) =>
-    ({ ...place(list[from]), offset: from, title: mask(list[from].text).trim().slice(0, TITLE), chars }));
+  // 一部分从 from 开始，到 end 卷的 to 为止（不含），可能跨卷。
+  const parts: { volume: number; from: number; end: number; to: number; chars: number; title: string; place: Place }[] = [];
+  let before: Block | undefined, since = 0;
+  for (let v = 0; v < count; v++) {
+    const list = open(v), heading = by === "heading" ? headings(list) : [];
+    list.forEach((b, i) => {
+      if (!before || by !== "size" && b.chapter !== before.chapter || by === "heading" && heading[i] || by === "page" && b.page !== before.page ||
+          by === "size" && since >= total / SAMPLES) {
+        parts.push({ volume: v, from: i, end: v, to: i, chars: 0, title: by === "size" ? "" : mask(b.text).trim().slice(0, TITLE), place: place(b) }); since = 0;
+      }
+      const part = parts.at(-1)!;
+      part.end = v; part.to = i + 1; part.chars += b.text.length; since += b.text.length; before = b;
+    });
+  }
+  const titles = by === "size" ? [] : parts.map(({ volume, from, chars, title, place }) => ({ ...place, offset: volume * SPAN + from, title, chars }));
   // 目录最多占四成篇幅，放不下时均匀省略一部分。
   const room = limit * 0.4 / (titles.reduce((n, t) => n + t.title.length + LINE, 0) || 1);
   const contents = spread(titles.length, room >= 1 ? titles.length : Math.max(2, Math.floor(titles.length * room))).map(i => titles[i]);
@@ -365,22 +422,22 @@ export function overview(source: Block[], limit = 10_000): Overview {
   const each = Math.min(600, Math.floor(left / picked.length / 2) - FIELDS);
   const segments: Block[] = [];
   for (const i of picked) {
-    const { from, to, chars } = pool[i];
+    const { volume, from, end, to, chars } = pool[i];
     // 先遮蔽再裁剪，避免从密钥中间切开后认不出来。
-    const take = (first: number, step: 1 | -1) => {
-      const texts: string[] = [];
+    const take = (v: number, first: number, step: 1 | -1) => {
+      const list = open(v), low = v === volume ? from : 0, high = v === end ? to : list.length, texts: string[] = [];
       let at = first, used = 0;
-      for (; at >= from && at < to && used < each; at += step) { texts.push(list[at].text); used += sizes[at]; }
-      return { at: at - step, text: mask((step > 0 ? texts : texts.reverse()).join("\n")) };
+      for (; at >= low && at < high && used < each; at += step) { texts.push(list[at].text); used += list[at].text.length; }
+      return { block: list[at - step], text: mask((step > 0 ? texts : texts.reverse()).join("\n")) };
     };
-    const head = take(from, 1);
-    segments.push({ ...place(list[from]), text: head.text.slice(0, each) });
+    const head = take(volume, from, 1);
+    segments.push({ ...pool[i].place, text: head.text.slice(0, each) });
     if (chars <= each) continue;
-    const tail = take(to - 1, -1);
-    segments.push({ ...place(list[tail.at]), text: tail.text.slice(-Math.min(each, chars - each)) });
+    const tail = take(end, to - 1, -1);
+    segments.push({ ...place(tail.block), text: tail.text.slice(-Math.min(each, chars - each)) });
   }
-  const { pages, chapters, lines } = read(list, { offset: list.length });
-  return { segments, start: 0, next: null, total: list.length, pages, chapters, lines, overview: true, sections: by === "size" ? 0 : parts.length, contents };
+  const { total: length, pages, chapters: last, lines } = read(source, { offset: (count - 1) * SPAN + open(count - 1).length });
+  return { segments, start: 0, next: null, total: length, pages, chapters: last, lines, overview: true, sections: by === "size" ? 0 : parts.length, contents };
 }
 
 /** 交给模型的文字先遮蔽疑似密码与密钥。前几项与服务端 assistant/guard.py 一致；片段可能从私钥中间切开，只有一半也要遮住。 */

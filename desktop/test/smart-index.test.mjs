@@ -853,10 +853,11 @@ test("命中超过上限时，文件名命中的不会被较新的正文命中�
   assert.equal((await db.search(p,{q:"合同",sort:"time"},undefined,()=>false)).results[0].key,"docs/合同.md");
 });
 
-test("较大的文档：存在本机时按块读取，只在云端时等待，超过上限标为文件过大", async t=>{
+test("较大的文档：存在本机时按块读取，只在云端时等待，本机的文件不限大小", async t=>{
   const M=1024**2, pdf=(name,size)=>({...item("docs/"+name,"pdf"),etag:name,source:name,size});
   const files=[pdf("云端.pdf",60*M),pdf("本机.pdf",60*M),pdf("超大.pdf",201*M),{...item("docs/长.txt"),etag:"长",source:"长",size:9*M}].sort((a,b)=>Buffer.compare(Buffer.from(a.key),Buffer.from(b.key)));
-  const calls=[], local=new Set(["docs/本机.pdf"]);
+  const calls=[], local=new Set(["docs/本机.pdf","docs/超大.pdf","docs/长.txt"]), text=Buffer.concat([Buffer.alloc(8*M,"abcdefg\n"),Buffer.from("尾行：长文本的结尾\n")]);
+  files.find(f=>f.kind==="text").size=text.length;
   const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"large.db")}});
   const rpc=new Channel(w,(op,args)=>{
     const [arg]=args;
@@ -864,6 +865,7 @@ test("较大的文档：存在本机时按块读取，只在云端时等待，�
     if (op==="pressure") return ""; if (op==="online") return true; if (op==="engines") return {ocr:"m"}; if (op==="ready") return false;
     if (op==="probe") return arg.map(f=>local.has(f.key)); if (op==="release" || op==="log") return;
     calls.push(op+" "+(arg.key ?? args[0]));
+    if (op==="slice") return Uint8Array.from(text.subarray(args[1]*M,(args[1]+4)*M));
     if (op==="document") return local.has(arg.key) ? {pages:["违约条款",""],blank:[2],partial:false} : null;
     if (op==="ocrPages") return [{page:2,items:[{text:"扫描文字",x:0,y:0,w:1,h:1}],engine:"m"}];
     throw Error(op);
@@ -871,9 +873,9 @@ test("较大的文档：存在本机时按块读取，只在云端时等待，�
   t.after(async()=>{rpc.close();await w.terminate()});
   const idle=async()=>{ for(let i=0;i<3000 && (await rpc.call("status")).busy;i++) await wait(10); }, state=async()=>Object.fromEntries((await rpc.call("search",[{q:""}])).hits.map(h=>[h.key.slice(5),h.state]));
   await rpc.call("start",[{...p,kinds:["pdf","text"],ocr:true},false]); await idle();
-  assert.deepEqual(await state(),{"云端.pdf":"waiting","本机.pdf":"ready","超大.pdf":"large","长.txt":"large"});
-  assert.ok(!calls.some(c=>c.startsWith("input")),"原件不经过主进程和索引线程"); assert.ok(!calls.some(c=>/超大|长/.test(c)));
-  assert.equal((await rpc.call("search",[{q:"扫描"}])).hits[0].page,2); assert.equal((await rpc.call("search",[{q:"",filter:"large"}])).hits.length,2);
+  assert.deepEqual(await state(),{"云端.pdf":"waiting","本机.pdf":"ready","超大.pdf":"ready","长.txt":"ready"});
+  assert.ok(!calls.some(c=>c.startsWith("input")),"原件不经过主进程和索引线程");
+  assert.equal((await rpc.call("search",[{q:"扫描"}])).hits[0].page,2); assert.deepEqual((({text,line})=>({text,line}))((await rpc.call("search",[{q:"长文本的结尾"}])).hits[0]),{text:"尾行：长文本的结尾",line:M+1});
   local.add("docs/云端.pdf"); await rpc.call("local"); await idle(); assert.equal((await state())["云端.pdf"],"ready","存到本机后自动补上");
 });
 

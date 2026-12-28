@@ -14,6 +14,7 @@ test("按阶段说明正在做什么，知识库阶段打开知识库", () => {
   assert.equal(show({ mode: "full", built: true, work: { done: 45, total: 100 } }), "核对索引 45%");
   assert.equal(show({ mode: "full", progress: { scanned: 20, trial: true } }), "试跑索引 20 项");
   assert.equal(show({ mode: "delta", progress: { scanned: 500 } }), "更新索引");
+  assert.equal(show({ mode: "delta", reading: { done: 1200, total: 3800 } }), "读取长文档 1,200 / 3,800 页");
   assert.deepEqual(indexActivity({ policy: {}, busy: true, mode: "meaning", work: { done: 3, total: 12 } }), { label: "更新知识库 25%", section: "knowledge" });
 });
 

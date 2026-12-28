@@ -6,11 +6,11 @@ import { statfsSync } from "node:fs";
 import { setImmediate as yieldTurn, setTimeout as sleep } from "node:timers/promises";
 import { normalPath } from "../assistant-access.js";
 import { Channel } from "../engine/channel.js";
-import { DOWNLOAD_LIMIT, READ_LIMIT, WHOLE_LIMIT } from "./originals.js";
-import { Catalog, allowed, decode, policy, revision, splitText, plainCues, FRAME_SLOTS, VERSIONS, type PageRef,
+import { FETCH_DEFAULT, FETCH_LIMITS, READ_LIMIT, WHOLE_LIMIT } from "./originals.js";
+import { Catalog, allowed, decode, policy, revision, splitText, plainCues, FRAME_SLOTS, Splitter, VERSIONS, WHOLE, type PageRef, type Volume,
   scanAnalyzers, visibleAnalyzers, kinds, type Analyzer, type Hit, type Outcome, type Part, type Policy, type Query, type Source } from "./catalog.js";
 import { Round, Timings, cause, type Detail } from "./log.js";
-import { chunks, folders, inside, overview, read, saveBase, type Base, type Place } from "./knowledge.js";
+import { SPAN, chunks, fetchLimit, folders, inside, overview, position, read, saveBase, type Base, type Block, type Place, type Volumes } from "./knowledge.js";
 
 type Progress = { seen:string; folder:number; cursor:string; scanned:number; processed:number; reused:number; trial:boolean; last:number; started?:number };
 type Delta = { since:number; last:number };
@@ -147,7 +147,7 @@ const rpc = new Channel(parentPort!, async (op,args) => {
         processed:metrics.processed,reused:metrics.reused},
       meaning:{total:metrics.meaningTotal,done:metrics.meaningDone,failed:metrics.meaningFailed}};
   }
-  if (op === "status") return { policy:settings, remainingSeconds:remaining(), work:work(), built:lastFull>0,
+  if (op === "status") return { policy:settings, remainingSeconds:remaining(), work:work(), reading, built:lastFull>0,
     dependencies:args[0]===true ? bases.map(({name,folders,exclude,origin})=>({name,folders,exclude,origin})) : undefined, ...db.stats(), revision:db.revision, progress, busy, mode, delta:db.get<Delta>("delta"), fullPending:dirtyAll, paused:db.get("paused") === true,
     message:message || (db.get("paused") ? "已暂停" : ""), reason };
   if (op === "search") {
@@ -315,6 +315,8 @@ function run(kind: "full" | "delta") {
   const epoch = ++generation;
   let p = settings;
   busy = true; halted = false; message = ""; reason = ""; mode = kind; again = false; job = new AbortController();
+  // 试跑只看前 100 项，不推迟，否则大文件看不到结果。
+  postponed = progress.trial ? undefined : new Set(); reading = undefined;
   // 开始时也通知一次：界面空闲时每 10 秒才读一次状态，短的更新会看不到。
   rpc.notify("updated");
   const { signal } = job;
@@ -338,7 +340,12 @@ function run(kind: "full" | "delta") {
     await verifyParked(epoch, signal);
     return done;
   });
-  void task.then(done => done ? meaning(p, epoch) : undefined).catch(error => {
+  void task.then(async done => {
+    if (!done) return;
+    await meaning(p, epoch);
+    if (!current(epoch) || halted || !postponed?.size) return;
+    if (await catchUp(p, epoch, signal) && !halted) await meaning(p, epoch);
+  }).catch(error => {
     if (generation !== epoch) return;
     halted = true; failure = error; metrics.interrupted++;
     if (error?.message === "额度不足") {
@@ -349,7 +356,7 @@ function run(kind: "full" | "delta") {
     else message = kind === "full" ? "扫描中断，可继续上次进度" : "更新中断，稍后重试";
   }).finally(() => {
     if (generation !== epoch) return;
-    busy = false; reason = ""; mode = ""; dropAhead(); db.set("progress",progress);
+    busy = false; reason = ""; mode = ""; reading = undefined; dropAhead(); db.set("progress",progress);
     tally.end(failure ? "中断" : halted ? "暂停" : "完成", failure ? cause(failure) : halted ? message : "", kind === "full" ? db.stats().counts : undefined);
     round = undefined;
     if (db.revision !== before) rpc.notify("updated");
@@ -368,7 +375,7 @@ function stop() {
   }
   for (const [k,v] of searches) searches.set(k,v+1);
   snapshots.clear(); rememberOrder();
-  job?.abort(); busy = false; reason = ""; mode = ""; dropAhead();
+  job?.abort(); busy = false; reason = ""; mode = ""; reading = undefined; dropAhead();
 }
 async function page(root:string, cursor:string, paths?:string[], signal?:AbortSignal) {
   const value = await rpc.call<{files:Source[];cursor:string|null}>("manifest",[{root,cursor,paths}],signal);
@@ -486,8 +493,7 @@ async function preview(p:Policy) {
             }
           }
           available++;
-        } else if (oversized(file)) unsupported++;
-        else local.push(file);
+        } else local.push(file);
       }
       const found = local.length ? await rpc.call<boolean[]>("probe",[local]) : [];
       local.forEach((file,i) => { if (!found[i]) return; if (file.kind==="image" && !ready && !(p.ocr && able("ocr"))) model++; else available++; });
@@ -498,12 +504,19 @@ async function preview(p:Policy) {
   return {available, scanned, eligible, extraBytes, model, unsupported};
 }
 
-/** 超过 32 MiB 的文档由解析窗口按块读取：先用本机副本，没有时才按知识库的设置下载到主进程内存。纯文本在索引线程里切分，上限不变。 */
+/** 超过 32 MiB 的文档由解析窗口按范围读取：先用本机副本，没有时才按知识库的设置下载到主进程内存。本机的文件不限大小。 */
 const STREAMED = new Set<Source["kind"]>(["pdf","document","spreadsheet","presentation","epub","snapshot","archive"]);
 const streamed = (f:Source) => STREAMED.has(f.kind) && f.size > WHOLE_LIMIT;
-function oversized(f:Source) {
-  return f.size > (f.kind === "text" ? 8*1024**2 : STREAMED.has(f.kind) ? LOCAL_LIMIT : IMAGE_LIMIT) && !(f.kind === "image" && f.grid);
-}
+/** 超过这个大小的纯文本按块读取。 */
+const TEXT_WHOLE = 8 * 1024**2, SLICE = 4;
+/** 读得慢的文件排在其他文件后面，不让它们挡住整个目录。 */
+const slow = (f:Source) => streamed(f) || f.kind === "text" && f.size > TEXT_WHOLE;
+/** 等待识别的扫描页超过这么多时，同样排到后面。 */
+const SLOW_PAGES = 100;
+/** 这一轮推迟的文件；undefined 表示现在就处理，不再推迟。 */
+let postponed: Set<string> | undefined;
+/** 正在读的长文档读到了哪里，供状态显示。 */
+let reading: { done:number; total:number } | undefined;
 const magic = (b:Uint8Array, text:string, at=0) => Buffer.from(b.buffer,b.byteOffset,b.byteLength).subarray(at,at+text.length).toString("latin1") === text;
 /** 解析器支持的格式；其他格式（旧版 Office、RAR 等）标记为不支持，不再重试。 */
 function parsable(kind:Source["kind"], b:Uint8Array) {
@@ -563,8 +576,8 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       : rpc.call<Input | null>("input",[f,false,false,false],signal).then(small => small ?? (download ? input(true) : null)));
     return inputs.get(key)!;
   };
-  /** 文档的原件。返回 undefined 时改为按块读取本机副本；较大的文档只有本机没有、又允许下载时才取到内存，正文与页面识别共用一份。 */
-  const original = async () => streamed(f) && (!download || (await rpc.call<boolean[]>("probe",[[{...f,original:true}]],signal))[0]) ? undefined : input(true);
+  /** 文档和文本的原件。返回 undefined 时改为按块读取本机副本；较大的只有本机没有、又允许下载时才取到内存，正文与页面识别共用一份。 */
+  const original = async () => slow(f) && (!download || (await rpc.call<boolean[]>("probe",[[{...f,original:true}]],signal))[0]) ? undefined : input(true);
   try {
     for (const a of needed) {
       signal.throwIfAborted();
@@ -651,16 +664,21 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
     }
     if (a === "clip") {
       if (!model) return { state:"model" };
-      const bytes = await input(false);
-      if (!bytes) return { state:"waiting" };
-      const vec = await rpc.call<Float32Array | {unsupported:true}>("process",["image",ref(bytes),p.threads],signal);
+      const small = f.size > READ_LIMIT ? f.grid ? await input(false).catch(() => null) : null : await input(false);
+      type Vec = Float32Array | {unsupported:true};
+      let vec = small ? await rpc.call<Vec>("process",["image",ref(small),p.threads],signal)
+        : f.size > READ_LIMIT ? await rpc.call<Vec | null>("picture",["image",f,p.threads],signal) : null;
+      const fetched = !vec && !small && download ? await input(true) : null;
+      if (fetched) vec = await rpc.call<Vec>("process",["image",ref(fetched),p.threads],signal);
+      if (!vec) return { state:"waiting" };
       return vec instanceof Float32Array ? { state:"ready", vec } : { state:"unsupported" };
     }
     if (a === "ocr" && f.kind === "image") {
-      if (f.size > IMAGE_LIMIT) return { state:"large" };
-      const bytes = await input(true);
-      if (!bytes) return { state:"waiting" };
-      const result = await rpc.call<Ocr>("process",["ocr",ref(bytes),p.threads],signal);
+      // 很大的图片先按块读取本机的一份，没有又允许下载时才取到内存。
+      let result = f.size > READ_LIMIT ? await rpc.call<Ocr | null>("picture",["ocr",f,p.threads],signal) : null;
+      const bytes = result || f.size > READ_LIMIT && !download ? null : await input(true);
+      if (bytes) result = await rpc.call<Ocr>("process",["ocr",ref(bytes),p.threads],signal);
+      if (!result) return { state:"waiting" };
       const { engine } = result;
       measured = { megapixels:result.megapixels };
       if (result.unsupported) return unreadable(engine);
@@ -668,20 +686,29 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
     }
     if (a === "ocr") {
       // 每批渲染少量页面，按实际完成的页码续做。非连续的失败页不会被游标跳过。
-      const blank = out.text?.blank ?? db.stored(f,"text")?.blank;
+      const text = db.stored(f,"text"), blank = out.text?.blank ?? text?.blank;
+      // 正文还没读完，扫描页也还不全。
+      if (out.text?.more || !out.text && text?.long?.open) return { state:"waiting" };
       if (!blank) return { state: out.text?.state === "unsupported" || out.text?.state === "large" ? out.text.state : "waiting" };
       if (!blank.length) return { state:"ready", parts:[] };
-      const bytes = await original();
-      if (bytes === null || bytes instanceof Uint8Array) return { state:"waiting" };
-      const saved = db.stored(f,"ocr"), wanted = new Set(blank);
-      const parts = (saved?.parts ?? []).filter(x=>x.page && wanted.has(x.page));
+      const saved = db.stored(f,"ocr"), wanted = new Set(blank), long = !!(out.text ? out.text.long : text?.long);
+      let parts = (saved?.parts ?? []).filter(x=>x.page && wanted.has(x.page));
       const done = new Set((saved?.done ?? parts.map(x=>x.page!)).filter(n=>wanted.has(n)));
       const remaining = blank.filter(n=>!done.has(n));
-      let engine:string|undefined, chars = parts.reduce((n,x)=>n+x.text.length,0);
-      const result = (more:boolean, reason?:Outcome["reason"]):Outcome => ({
-        state:more || reason ? "partial":"ready", more, reason, engine, done:[...done],
-        parts:parts.sort((x,y)=>x.page!-y.page!),
-      });
+      if (postponed && remaining.length > SLOW_PAGES) { postponed.add(f.key); return { state:"waiting" }; }
+      const bytes = await original();
+      if (bytes === null || bytes instanceof Uint8Array) return { state:"waiting" };
+      let engine:string|undefined, from = long ? saved?.long?.dir.length ?? 0 : 0;
+      const result = (more:boolean, reason?:Outcome["reason"]):Outcome => {
+        const base = { state:(more || reason ? "partial" : "ready") as Outcome["state"], more, reason, engine, done:[...done] };
+        parts.sort((x,y)=>x.page!-y.page!);
+        if (!long) return { ...base, parts };
+        // 很长的文档每次只追加新识别的几页，不重写前面的。
+        const items = parts.length ? [{ parts, range:{ page:[parts[0].page!,parts.at(-1)!.page!] as [number,number], chars:parts.reduce((n,x)=>n+x.text.length,0) } }] : [];
+        const value:Outcome = { ...base, long:{ from, items, open:more } };
+        from += items.length; parts = [];
+        return value;
+      };
       const batchSize = 16;
       for (let i=0;i<remaining.length;i+=batchSize) {
         signal.throwIfAborted();
@@ -692,19 +719,12 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
         for (const page of pages) {
           if (!batch.includes(page.page) || done.has(page.page) || !Array.isArray(page.items)) continue;
           engine ??= page.engine;
-          const read = ocrParts(page,page.page);
-          chars += read.reduce((n,x)=>n+x.text.length,0);
-          if (parts.length + read.length > 50_000 || chars > 2_000_000) return result(false,"limit");
-          parts.push(...read); done.add(page.page);
+          for (const part of ocrParts(page,page.page)) parts.push(part);
+          done.add(page.page);
         }
+        reading = { done:done.size, total:wanted.size };
         if (i+batch.length >= remaining.length) break;
-        const fresh = (await page("","",[f.key],signal)).files[0];
-        signal.throwIfAborted();
-        if (!fresh || revision(fresh)!==revision(f)) throw new Error("原件版本已变化");
-        db.batch(()=>{
-          db.record(p,f,progress.seen,{...out,ocr:result(true)});
-          if (db.over(p.cap*1024**2)) throw new Error("额度不足");
-        });
+        await checkpoint({...out,ocr:result(true)});
         // 正文与空白页清单已在首次检查点提交，后续批次只替换 OCR 结果。
         delete out.text;
         const pressure = await rpc.call<string>("pressure",[p.battery]);
@@ -714,29 +734,170 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       return done.size===wanted.size ? result(false) : result(true,"recognition");
     }
     // 正文
-    if (oversized(f)) return { state:"large" };
     const bytes = await original();
     if (bytes === null) return { state:"waiting" };
-    if (f.kind === "text") {
-      if (!(bytes instanceof Uint8Array)) return { state:"failed" };
-      try { return { state:"ready", parts:splitText(decode(bytes)) }; }
-      catch { return { state:"unsupported" }; }
+    if (bytes && f.kind !== "text" && !parsable(f.kind, head(bytes))) { round?.done(a,"unsupported "+f.kind+" 格式不支持或已加密"); return { state:"unsupported" }; }
+    return f.kind === "text" ? plainText(bytes) : extracted(bytes);
+  }
+
+  /** 核对文件没有变化后保存到目前为止的结果。中途退出时从这里继续。 */
+  async function checkpoint(outcomes:Partial<Record<Analyzer,Outcome>>) {
+    const fresh = (await page("","",[f.key],signal)).files[0];
+    signal.throwIfAborted();
+    if (!fresh || revision(fresh)!==revision(f)) throw new Error("原件版本已变化");
+    db.batch(()=>{
+      db.record(p,f,progress.seen,outcomes);
+      if (db.over(p.cap*1024**2)) throw new Error("额度不足");
+    });
+  }
+
+  /**
+   * 把依次读出的文字变成结果。不长的整份返回；超过 WHOLE 的分卷，每隔几秒把完整的几卷存下来，暂停、退出后不用重读。
+   * skip 是上次已经存好的卷数：不能从中间开始的格式重新读一遍，跳过这几卷。seek 表示已经从断开处开始，不需要跳过。
+   */
+  function collector(unit:"page"|"chapter"|undefined, resumed:{volumes:number;seek:boolean;read?:number}|undefined, details:()=>Pick<Outcome,"blank"|"bad"> & {read?:number;total?:number;style?:unknown}) {
+    const splitter = new Splitter(unit,f.kind==="pdf");
+    let whole:{parts:Part[];place?:number}[] | undefined = resumed ? undefined : [], pieces = 0, chars = 0;
+    // 存下的几卷覆盖到哪一页，续读从它的下一页开始。
+    let covered = resumed?.read ?? 0;
+    let from = resumed?.volumes ?? 0, skip = resumed && !resumed.seek ? resumed.volumes : 0, at = performance.now();
+    const fresh = () => { const n = Math.min(skip,splitter.ready.length); splitter.ready.splice(0,n); skip -= n; return splitter.ready; };
+    const outcome = (items:Volume[], open:boolean, more = open):Outcome => {
+      const { blank, bad, total, style } = details();
+      covered = items.at(-1)?.range.page?.[1] ?? covered;
+      const value:Outcome = { state:open || bad?.length ? "partial" : "ready", more, blank, bad, long:{ from, items, open, ...(total ? { read:covered, total, style } : {}) } };
+      from += items.length;
+      return value;
+    };
+    return {
+      add(parts:Part[], place?:number) {
+        if (!whole) { splitter.add(parts,place); return; }
+        whole.push({parts,place}); pieces += parts.length;
+        for (const part of parts) chars += part.text.length;
+        if (pieces > WHOLE.parts || chars > WHOLE.chars) this.split();
+      },
+      /** 开始分卷。 */
+      split() { const list = whole; whole = undefined; for (const item of list ?? []) splitter.add(item.parts,item.place); },
+      /** 每批之后调用：保存完整的几卷，并在暂停条件出现时停下。返回结果表示停在这里。 */
+      async pause():Promise<Outcome | undefined> {
+        if (foreground || performance.now()<idleAt) await yieldToSearch(signal);
+        if (whole) return;
+        const items = fresh(), { read, total } = details();
+        if (total) reading = { done:read ?? 0, total };
+        if (items.length && (items.length >= 8 || performance.now()-at >= 3000)) {
+          await checkpoint({ text:outcome(items.splice(0),true) });
+          at = performance.now();
+        }
+        const pressure = await rpc.call<string>("pressure",[p.battery]);
+        if (!pressure) return;
+        message = pressure; halted = true;
+        // 不完整的一卷丢掉，下次从它的开头读。一卷都没有存下时按没有读过处理。
+        return from || items.length ? outcome(items.splice(0),true) : { state:"waiting" };
+      },
+      end():Outcome {
+        const { blank, bad } = details();
+        if (whole) return { state:bad?.length ? "partial" : "ready", parts:whole.flatMap(item=>item.parts), blank, bad };
+        splitter.end();
+        const items = fresh();
+        // 上次存下的比这次读到的还多，说明前后不一致，从头再来。
+        if (skip) { from = 0; throw new Error("解析中断"); }
+        return outcome(items.splice(0),false);
+      },
+    };
+  }
+
+  /** 纯文本。较大的按块解码，先通读一遍确定编码，再切分。 */
+  async function plainText(bytes?:Input):Promise<Outcome> {
+    if (bytes && !(bytes instanceof Uint8Array)) return { state:"failed" };
+    if (bytes && bytes.length <= TEXT_WHOLE) {
+      try {
+        const parts = splitText(decode(bytes));
+        if (parts.length <= WHOLE.parts && parts.reduce((n,x)=>n+x.text.length,0) <= WHOLE.chars) return { state:"ready", parts };
+      } catch { return { state:"unsupported" }; }
     }
-    if (bytes && !parsable(f.kind, head(bytes))) { round?.done(a,"unsupported "+f.kind+" 格式不支持或已加密"); return { state:"unsupported" }; }
-    const doc = await rpc.call<{pages:string[];blank?:number[];partial:boolean} | {unsupported:true;reason?:string} | null>(...(bytes ? ["process",[f.kind,ref(bytes),p.threads]] : ["document",[f]]) as [string,unknown[]],signal);
-    if (!doc) return { state:"waiting" };
-    if ("unsupported" in doc) { round?.done(a,"unsupported "+f.kind+" "+(doc.reason ?? "无法解析")); return { state:"unsupported" }; }
-    const parts: Part[] = [];
-    let partial = doc.partial;
-    for (const [i,text] of doc.pages.entries()) {
-      // 幻灯片、工作表按页记位置；Word 没有固定页码，按段落序号；网页快照和归档目录没有可用的位置。
-      const page = f.kind==="document" ? splitText(text).map(x=>i ? {...x,line:undefined} : x)
-        : f.kind==="snapshot" || f.kind==="archive" ? splitText(text).map(x=>({...x,line:undefined}))
-        : splitText(text,undefined,i+1).map(x=>f.kind==="epub"?{...x,page:undefined,chapter:i+1}:x);
-      if (parts.length + page.length > 50_000) { partial = true; break; }
-      parts.push(...page);
+    let missing = false;
+    const slices = async function* () {
+      for (let at = 0; at*1024**2 < f.size; at += SLICE) {
+        signal.throwIfAborted();
+        const part = bytes ? bytes.subarray(at*1024**2,(at+SLICE)*1024**2) : await rpc.call<Uint8Array | null>("slice",[f,at],signal);
+        if (!part) { missing = true; return; }
+        yield part;
+        await yieldTurn();
+      }
+    };
+    const encoding = async () => {
+      let names:string[] | undefined;
+      const decoders = new Map<string,TextDecoder>();
+      for await (const part of slices()) {
+        names ??= part[0] === 0xff && part[1] === 0xfe ? ["utf-16le"] : part[0] === 0xfe && part[1] === 0xff ? ["utf-16be"] : ["utf-8","gb18030"];
+        for (const name of [...names]) {
+          if (!decoders.has(name)) decoders.set(name,new TextDecoder(name,{fatal:true}));
+          try { if (decoders.get(name)!.decode(part,{stream:true}).includes("\0")) return undefined; }
+          catch { names = names.filter(x=>x!==name); }
+        }
+        if (!names.length) return undefined;
+        if (foreground || performance.now()<idleAt) await yieldToSearch(signal);
+      }
+      return names?.find(name=>{ try { decoders.get(name)!.decode(); return true; } catch { return false; } });
+    };
+    const name = await encoding();
+    if (missing) return { state:"waiting" };
+    if (!name) return { state:"unsupported" };
+    const resumed = db.resume(f), parts = collector(undefined,resumed && { volumes:resumed.volumes, seek:false },() => ({}));
+    const decoder = new TextDecoder(name);
+    let rest = "", line = 0;
+    const take = (text:string) => {
+      parts.add(splitText(text,undefined,undefined,line));
+      for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n",i+1)) line++;
+    };
+    for await (const part of slices()) {
+      rest += decoder.decode(part,{stream:true});
+      // 只处理完整的行；一直没有换行时（压缩过的 JSON）按长度断开。
+      const cut = rest.lastIndexOf("\n")+1 || (rest.length > 8*1024**2 ? rest.length : 0);
+      if (cut) { take(rest.slice(0,cut)); rest = rest.slice(cut); }
+      const stopped = await parts.pause();
+      if (stopped) return stopped;
     }
-    return { state: partial ? "partial" : "ready", parts, blank: doc.blank ?? [], reason:partial ? "limit" : undefined };
+    if (missing) return { state:"waiting" };
+    take(rest+decoder.decode());
+    return parts.end();
+  }
+
+  /** 文档的文字由解析窗口分批交回，读一批存一批。 */
+  async function extracted(bytes?:Input):Promise<Outcome> {
+    type Batches = { pages:string[]; at?:number[]; blank?:number[]; bad?:number[]; partial?:boolean; total?:number; style?:unknown; next?:number };
+    const resumed = db.resume(f), seek = f.kind === "pdf" && !!resumed, resume = seek ? { from:resumed!.read+1, style:resumed!.style } : undefined;
+    const unit = f.kind === "document" || f.kind === "snapshot" || f.kind === "archive" ? undefined : f.kind === "epub" ? "chapter" as const : "page" as const;
+    const blank = seek ? resumed!.blank.filter(n=>n<=resumed!.read) : [], bad = seek ? resumed!.bad.filter(n=>n<=resumed!.read) : [];
+    let total:number|undefined, style:unknown, read = seek ? resumed!.read : 0, partial = false, next:number|undefined;
+    const parts = collector(unit,resumed && { volumes:resumed.volumes, seek, read },() => ({ blank:[...blank], bad:[...bad], ...(f.kind==="pdf" ? { read, total, style } : {}) }));
+    const lines = new Map<number,number>();
+    try {
+      let doc = await rpc.call<Batches | {unsupported:true;reason?:string} | null>(...(bytes ? ["process",[f.kind,ref(bytes),p.threads,resume]] : ["document",[f,resume]]) as [string,unknown[]],signal);
+      for (;;) {
+        if (!doc) return { state:"waiting" };
+        if ("unsupported" in doc) { round?.done("text","unsupported "+f.kind+" "+(doc.reason ?? "无法解析")); return { state:"unsupported" }; }
+        next = doc.next; total ??= doc.total; style ??= doc.style; partial ||= !!doc.partial;
+        blank.push(...doc.blank ?? []); bad.push(...doc.bad ?? []);
+        if ((total ?? 0) > WHOLE.pages) parts.split();
+        for (const [i,text] of doc.pages.entries()) {
+          const at = doc.at?.[i] ?? i, from = lines.get(at) ?? 0;
+          lines.set(at,from+(text.match(/\n/g)?.length ?? 0));
+          // 幻灯片、工作表按页记位置；Word 没有固定页码，按段落序号；网页快照和归档目录没有可用的位置。
+          const found = splitText(text,undefined,unit ? at+1 : undefined,from);
+          if (unit === "chapter") for (const x of found) { x.chapter = x.page; x.page = undefined; }
+          else if (!unit && (f.kind !== "document" || at)) for (const x of found) x.line = undefined;
+          parts.add(found,unit ? at+1 : undefined);
+          read = at+1;
+        }
+        if (!next) break;
+        const stopped = await parts.pause();
+        if (stopped) return stopped;
+        doc = await rpc.call<Batches>("more",[next],signal);
+      }
+      const value = parts.end();
+      return partial && value.state === "ready" ? { ...value, state:"partial" } : value;
+    } finally { if (next) rpc.notify("leave",next); reading = undefined; }
   }
 }
 
@@ -757,6 +918,7 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
     if (!allowed(p,file)) { counts.skipped++; if (round) round.skipped++; continue; }
     const needed = db.plan(p,file,model);
     if (!needed.length) { kept.push(file); continue; }
+    if (postponed && slow(file)) { postponed.add(file.key); kept.push(file); continue; }
     // 一段录音可能要转写几分钟，先保存前面已经完成的。
     if (pending.length && needed.includes("speech")) break;
     if (performance.now()-lastPressure >= 500) {
@@ -804,6 +966,23 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
   return halted ? false : handled;
 }
 
+/** 其他文件都处理完以后，再读很大的文件和页数很多的扫描件。中途停下时它们仍标为待处理，下次更新接着读。 */
+async function catchUp(p:Policy, epoch:number, signal:AbortSignal) {
+  const keys = [...postponed ?? []], finished = message;
+  postponed = undefined;
+  if (!keys.length) return true;
+  mode = "delta";
+  const counts = {skipped:0,reused:0,processed:0};
+  for (const key of keys) {
+    const { files } = await page("","",[key],signal);
+    if (!current(epoch) || files.length && await processBatch(p,files,progress.seen,epoch,signal,counts) === false) return false;
+    reading = undefined;
+    await yieldTurn();
+  }
+  message = finished;
+  return current(epoch);
+}
+
 /** 为知识库的内容计算含义向量。模型没有安装时跳过，按关键词查找不受影响。 */
 async function meaning(p:Policy, epoch:number) {
   const finished = message, selection = bases;
@@ -817,31 +996,36 @@ async function meaning(p:Policy, epoch:number) {
   meaningSample = { start:started, total:meaningLeft };
   let checked = -Infinity, failures = 0;
   next: for (const {cid,file} of queue) {
-    const vecs:Float32Array[] = [];
-    // 上限约合 190 万字，超过部分仍可按关键词找到。
-    for (const text of db.meaningTexts(p,file).slice(0,4000)) {
-      if (foreground || performance.now()<idleAt) await yieldToSearch(job!.signal);
-      if (!current(epoch) || selection!==bases) return;
-      if (performance.now()-checked >= 500) {
-        checked = performance.now();
-        const pressure = await rpc.call<string>("pressure",[p.battery]);
-        if (!current(epoch)) return;
-        if (pressure) { message = pressure; halted = true; return; }
-        if (db.over(p.cap*1024**2)) throw new Error("额度不足");
+    const volumes = db.meaningVolumes(p,file,cid);
+    // 全部卷都算过，只差登记。
+    if (!volumes.length) db.finishMeaning(cid);
+    for (const [n,volume] of volumes.entries()) {
+      const vecs:Float32Array[] = [];
+      for (const text of db.meaningTexts(p,file,volume)) {
+        if (foreground || performance.now()<idleAt) await yieldToSearch(job!.signal);
+        if (!current(epoch) || selection!==bases) return;
+        if (performance.now()-checked >= 500) {
+          checked = performance.now();
+          const pressure = await rpc.call<string>("pressure",[p.battery]);
+          if (!current(epoch)) return;
+          if (pressure) { message = pressure; halted = true; return; }
+          if (db.over(p.cap*1024**2)) throw new Error("额度不足");
+        }
+        try { vecs.push(await rpc.call<Float32Array>("process",["meaning",text,p.threads])); failures = 0; }
+        catch (error) {
+          if (!current(epoch)) return;
+          // 个别文件算不出来时跳过它，下次再试；接连失败说明模型不可用，整个停下。
+          metrics.meaningFailed++;
+          if (++failures >= 3) throw error;
+          meaningLeft--; failed++;
+          continue next;
+        }
+        if (!current(epoch) || selection !== bases) return;
       }
-      try { vecs.push(await rpc.call<Float32Array>("process",["meaning",text,p.threads])); failures = 0; }
-      catch (error) {
-        if (!current(epoch)) return;
-        // 个别文件算不出来时跳过它，下次再试；接连失败说明模型不可用，整个停下。
-        metrics.meaningFailed++;
-        if (++failures >= 3) throw error;
-        meaningLeft--; failed++;
-        continue next;
-      }
-      if (!current(epoch) || selection !== bases) return;
+      if (selection !== bases || !current(epoch)) return;
+      // 很长的文档算完一卷保存一卷，中断后不用重算。
+      db.saveMeaning(cid,vecs,volume,n===volumes.length-1);
     }
-    if (selection !== bases || !current(epoch)) return;
-    db.saveMeaning(cid,vecs);
     meaningLeft--; metrics.meaningDone++;
   }
   message = finished;
@@ -1074,24 +1258,23 @@ async function delta(p:Policy, epoch:number, signal:AbortSignal) {
 
 // ---------- 知识库（knowledge.ts，docs/smart-index-design.md §18） ----------
 
-/** 完整存在本机的图片、文档的上限。 */
-const IMAGE_LIMIT = READ_LIMIT, LOCAL_LIMIT = 200 * 1024**2;
-/** 下载后能得到文字或画面特征的文件。视频和超过上限的文件不下载。 */
-function downloadable(p:Policy, f:Source, model:boolean) {
-  if (!f.size || f.size > DOWNLOAD_LIMIT || f.kind === "video") return false;
+/** 下载后能得到文字或画面特征的文件，不看大小。视频不下载，存在本机时才分析。 */
+function useful(p:Policy, f:Source, model:boolean) {
+  if (!f.size || f.kind === "video") return false;
   if (f.kind === "image") return p.ocr === true && able("ocr") || model;
   if (f.kind === "audio") return p.speech === true && able("speech");
-  return !oversized(f);
+  return true;
 }
 /** 刚在这台电脑上保存的小文本：内容本来就出自本机，取回内存分析，编辑后不会从搜索结果里消失。 */
 const written = new Set<string>();
-const fetches = (p:Policy, f:Source, model:boolean) => f.kind === "text" && f.size > 0 && f.size <= 1024**2 && written.has(f.key) || downloadable(p,f,model) && bases.some(b => b.origin === "fetch" && inside(b,f.key));
+/** 能不能自动下载。上限由各个知识库决定，文件属于几个知识库时按最大的算；读取当前的 bases，调整后正在进行的一轮也马上按新的判断。 */
+const fetches = (p:Policy, f:Source, model:boolean) => f.kind === "text" && f.size > 0 && f.size <= 1024**2 && written.has(f.key) || useful(p,f,model) && bases.some(b => b.origin === "fetch" && f.size <= fetchLimit(b) && inside(b,f.key));
 const covered = (p:Policy|undefined, folder:string) => !!p && p.roots.some(r => folder.startsWith(r)) && !p.exclude.some(x => folder.startsWith(x));
 
 function knowledge() {
   const counts = settings ? db.baseCounts(settings,bases) : {}, samples = settings ? db.baseSamples(settings,bases) : {};
-  const coverage = settings ? db.baseCoverage(settings,bases) : {};
-  return { versionedRedo:true, downloadLimit:DOWNLOAD_LIMIT, bases:bases.map(b => ({ ...b, revision:db.revision, coverage:coverage[b.id], counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
+  const coverage = settings ? db.baseCoverage(settings,bases) : {}, over = settings ? db.baseOver(settings,bases) : {};
+  return { versionedRedo:true, bases:bases.map(b => ({ ...b, limit:fetchLimit(b)/1024**2, over:b.origin === "fetch" ? over[b.id] : 0, revision:db.revision, coverage:coverage[b.id], counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
     kinds:settings?.kinds, ocr:settings?.ocr, busy, paused:db.get("paused") === true, meaningLeft:mode === "meaning" ? meaningLeft : 0, message:message || (db.get("paused") ? "已暂停" : "") };
 }
 /** 把文件夹加入分析范围后的设置；已经都在范围内时原样返回。放在最前面，先分析。 */
@@ -1172,8 +1355,9 @@ async function knowledgeSave(value:unknown) {
   invalidateKnowledge();
   if (next !== settings) {
     widen(next!);
-  } else if (!previous || JSON.stringify([previous.origin,previous.folders,previous.exclude]) !== JSON.stringify([base.origin,base.folders,base.exclude])) {
-    // 改为自动下载时，等待本机内容的文件现在可以分析了；新加入的文件还要计算含义向量。
+  } else if (!previous || JSON.stringify([previous.origin,previous.folders,previous.exclude]) !== JSON.stringify([base.origin,base.folders,base.exclude])
+      || base.origin === "fetch" && fetchLimit(base) > fetchLimit(previous)) {
+    // 改为自动下载或调高上限时，等待本机内容的文件现在可以分析了；新加入的文件还要计算含义向量。
     const paused = db.get("paused") === true, before = previous?.folders ?? [];
     const fresh = base.folders.filter(f => !before.some(b => f.startsWith(b)));
     if (fresh.length && !progress.last && !progress.trial) {
@@ -1192,7 +1376,9 @@ async function estimate(value:unknown) {
   const p = policy({ roots:scope.folders, exclude:scope.exclude, kinds:settings?.kinds ?? [...kinds], threads:4, cap:2048, assets:settings?.assets === true,
     playback:false, localVideo:false, ocr:settings ? settings.ocr : able("ocr"), speech:settings?.speech, offline:false, battery:false });
   const model = await rpc.call<boolean>("ready");
-  const out = { total:0, ready:0, local:0, fetch:0, bytes:0, other:0 };
+  const out = { total:0, ready:0, local:0, other:0 };
+  // 只在云端的文件按每一档上限各算一次，页面切换上限时不用重新统计。
+  const steps = FETCH_LIMITS.map(limit => ({ limit, fetch:0, bytes:0, over:0 }));
   let keepBytes = 0;
   for (const root of p.roots) {
     let cursor = "";
@@ -1213,14 +1399,16 @@ async function estimate(value:unknown) {
       }
       const local = need.length ? await rpc.call<boolean[]>("probe",[need.map(f => ({...f,original:f.kind !== "image"}))]) : [];
       need.forEach((f,i) => {
-        if (local[i] && !oversized(f)) out.local++;
-        else if (downloadable(p,f,model)) { out.fetch++; out.bytes += f.size; }
+        if (local[i]) out.local++;
+        else if (useful(p,f,model)) for (const step of steps) if (f.size <= fetchLimit(step)) { step.fetch++; step.bytes += f.size; } else step.over++;
         else out.other++;
       });
       cursor = batch.cursor ?? "";
     } while (cursor);
   }
-  return input.includeKeep ? {...out,keepBytes} : out;
+  // 旧界面没有上限可选，按默认的一档显示。
+  const { fetch, bytes, over } = steps.find(step => step.limit === FETCH_DEFAULT)!;
+  return { ...out, fetch, bytes, over, steps, ...(input.includeKeep ? {keepBytes} : {}) };
 }
 /** 本次选中的知识库。编号不存在或已删除时不回退到其他范围。 */
 function selected(ids:unknown): { p:Policy; list:Base[] } {
@@ -1282,12 +1470,12 @@ async function focused(p:Policy, list:Base[], focus:unknown[]) {
   });
   const fresh = await page("","",[...new Set(entries.map(e=>e.entry.file.key))]);
   if (settings!==p || list.some(b=>!bases.includes(b))) throw new Error("知识库已变化，请重新选择片段");
-  let previous:string|undefined, parts:ReturnType<typeof chunks>=[];
+  const sources = new Map<string,Volumes>();
   const items=entries.map(({entry,index,text})=>{
     const f=entry.file, now=fresh.files.find(x=>x.key===f.key);
     if (!now || revision(now)!==revision(f)) { stale([f.key]); throw new Error("引用文件已变化，请重新选择片段"); }
-    if (previous!==f.key) { parts=chunks(db.document(p,f)); previous=f.key; }
-    const part=parts[index];
+    if (!sources.has(f.key)) sources.set(f.key,db.volumes(p,f));
+    const part=db.chunkAt(sources.get(f.key)!,index);
     if (!part || part.text!==text) throw new Error("引用内容已变化，请重新选择片段");
     return {...part,index,key:f.key,etag:f.etag,kind:f.kind,state:entry.state,selected:true,bases:list.filter(b=>inside(b,f.key)).map(b=>b.id)};
   });
@@ -1308,23 +1496,39 @@ async function contextFor(value:unknown) {
   check();
   if (!fresh || revision(fresh)!==revision(entry.file)) { stale([input.key]); throw new Error("文件已变化或被删除"); }
   // Word 的段落号和文本行号属于原文，不能用合并后的向量片段首行代替。
-  const doc=db.document(p,entry.file), lines=input.line!==undefined || input.second!==undefined;
-  const parts=lines ? doc.flatMap(block=>{
+  const doc=db.volumes(p,entry.file), lines=input.line!==undefined || input.second!==undefined;
+  const split=(list:Block[])=>lines ? list.flatMap(block=>{
     if (block.text.length<=1200) return [block];
     return Array.from({length:Math.ceil(block.text.length/1200)},(_,i)=>({...block,text:block.text.slice(i*1200,(i+1)*1200)}));
-  }) : chunks(doc);
-  const position=(["page","chapter","line","second"] as const).find(k=>input[k]!==undefined);
-  let index=lines ? undefined : input.index;
-  if (!Number.isSafeInteger(index) || index!<0) {
+  }) : chunks(list);
+  const seek=(["page","chapter","line","second"] as const).find(k=>input[k]!==undefined);
+  const index=lines ? undefined : input.index, known=Number.isSafeInteger(index) && index!>=0;
+  // 很长的文档只打开需要的一卷，序号带着卷号（knowledge.ts 的 SPAN），翻到头时换相邻的一卷。
+  let [volume,at]=known ? position(doc,index!) : [0,-1];
+  if (!known && seek && seek!=="second") volume=Math.max(0,doc.ranges?.findIndex(r=>(r[seek]?.[1] ?? -1)>=input[seek]!) ?? 0);
+  if (volume>=doc.count) throw new Error("找不到原来的位置，请重新查找");
+  const parts=split(doc.load(volume));
+  if (!known) {
     const match=typeof input.match==="string" ? input.match.trim().slice(0,120) : "";
-    index=parts.findIndex(x=>(!position || x[position]===input[position]) && (!match || x.text.includes(match)));
-    if (index<0 && position) index=parts.findLastIndex(x=>x[position]!==undefined && x[position]!<=input[position]!);
+    at=parts.findIndex(x=>(!seek || x[seek]===input[seek]) && (!match || x.text.includes(match)));
+    if (at<0 && seek) at=parts.findLastIndex(x=>x[seek]!==undefined && x[seek]!<=input[seek]!);
   }
-  if (!parts.length) throw new Error("此文件没有可查看的文字");
-  if (index!<0 && position || index!>=parts.length) throw new Error("找不到原来的位置，请重新查找");
-  const at=Math.max(0,index!);
-  const start=Number.isSafeInteger(input.offset) ? Math.max(0,Math.min(parts.length-1,input.offset!)) : Math.max(0,at-2);
-  return {at,start,total:parts.length,items:parts.slice(start,start+6),partial:entry.state!=="ready"};
+  if (!parts.length && doc.count===1) throw new Error("此文件没有可查看的文字");
+  if (at<0 && seek || at>=parts.length && known) throw new Error("找不到原来的位置，请重新查找");
+  at=Math.max(0,at);
+  const partial=entry.state!=="ready", here=volume*SPAN+at;
+  if (doc.count===1) {
+    const start=Number.isSafeInteger(input.offset) ? Math.max(0,Math.min(parts.length-1,input.offset!)) : Math.max(0,at-2);
+    return {at,start,total:parts.length,items:parts.slice(start,start+6),partial};
+  }
+  let [shown,start]=Number.isSafeInteger(input.offset) ? position(doc,Math.max(0,input.offset!)) : [volume,Math.max(0,at-2)];
+  shown=Math.min(shown,doc.count-1);
+  let list=shown===volume ? parts : split(doc.load(shown));
+  // 页面按「当前位置加减条数」翻页：超过末尾时到下一卷开头，落在上一卷时显示它的结尾。
+  while (start===list.length && shown<doc.count-1) { list=split(doc.load(++shown)); start=0; }
+  if (start>=list.length) start=Math.max(0,list.length-6);
+  const items=list.slice(start,start+6), from=shown*SPAN+start, ended=shown===doc.count-1 && start+items.length>=list.length;
+  return {at:here,start:from,total:ended ? from+items.length : doc.count*SPAN,items,partial,volume:shown+1,volumes:doc.count};
 }
 /** 知识库里与某个文件内容相近的文件。只比较已经算好的向量，不运行模型。 */
 async function related(value:unknown) {
@@ -1398,8 +1602,8 @@ async function readFile(value:unknown) {
     if (input[k] !== undefined && (typeof input[k] !== "number" || !Number.isFinite(input[k]) || input[k]! < 0)) throw new Error("读取位置不正确");
   // 模型窗口小时服务器要求少返回一些，否则整章会因为超过工具结果上限而读不到。
   const size = Math.min(10_000,Math.max(800,Math.floor(Number(input.size) || 10_000)));
-  const doc = db.document(p,entry.file);
-  if (!doc.length) throw new Error(entry.state === "waiting" ? "这个文件还没有保存到本机，暂时不能读取" : "这个文件里没有可读取的文字");
+  const doc = db.volumes(p,entry.file);
+  if (doc.count===1 && !doc.load(0).length) throw new Error(entry.state === "waiting" ? "这个文件还没有保存到本机，暂时不能读取" : "这个文件里没有可读取的文字");
   return { key:entry.file.key, etag:entry.file.etag, kind:entry.file.kind, state:entry.state,
     libraries:list.filter(b=>inside(b,entry.file.key)).map(b=>b.name), ...(input.overview === true ? overview(doc,size) : read(doc,input,size)) };
 }

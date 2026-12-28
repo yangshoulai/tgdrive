@@ -9,10 +9,46 @@ import type { LocalCopy } from "../transfer/downloads.js";
 
 /** 整份读进内存分析的本机文件上限。更大的文档按块读取，见 worker.ts 的 streamed。 */
 export const READ_LIMIT = 64 * 1024 ** 2;
-/** 知识库自动下载到内存里分析的单个文件上限。 */
-export const DOWNLOAD_LIMIT = READ_LIMIT;
-/** 下载时限按大小放宽：32 MiB 以内 3 分钟，64 MiB 6 分钟。AbortSignal.timeout 只接受整数。 */
-export const downloadTimeout = (size: number) => Math.max(180_000, Math.ceil(size / DOWNLOAD_LIMIT * 360_000));
+/** 知识库自动下载的单个文件上限（MiB），每个知识库单独设置。文件会整份取到主进程内存，所以最多 1 GiB。 */
+export const FETCH_DEFAULT = 64, FETCH_MAX = 1024, FETCH_LIMITS = [16, 32, 64, 128, 256, 512, FETCH_MAX];
+/** 下载时限按大小放宽：32 MiB 以内 3 分钟，之后每 64 MiB 6 分钟。AbortSignal.timeout 只接受整数。 */
+export const downloadTimeout = (size: number) => Math.max(180_000, Math.ceil(size / (64 * 1024 ** 2) * 360_000));
+/** 断开前至少又收到这么多，才从断开处接着下载；否则按失败处理，由调用方退避。 */
+const PROGRESS = 8 * 1024 ** 2;
+type Transfer = { requests: number; bytes: number; failures: number };
+/**
+ * 把云端的一个文件取到内存。连接中断时从断开处接着取，每次都用 If-Range 核对还是同一版本。
+ * 只抛出固定的说明，不把上游的错误正文传给索引。
+ */
+export async function downloadOriginal(file: { size: number; etag: string }, signal: AbortSignal, transfer: Transfer,
+  request: (headers: Record<string, string>, signal: AbortSignal) => Promise<Response>) {
+  const out = Buffer.alloc(file.size);
+  for (let offset = 0; ;) {
+    const from = offset;
+    transfer.requests++;
+    try {
+      const res = await request({ range: `bytes=${from}-${file.size - 1}`, "if-range": `"${file.etag}"` }, AbortSignal.any([signal, AbortSignal.timeout(downloadTimeout(file.size - from))]));
+      if (res.status !== 206 || !res.body || res.headers.get("etag")?.replace(/^W\/|"/g, "") !== file.etag) {
+        await res.body?.cancel();
+        if (res.status === 401 || res.status === 403) throw new Error("原件读取未授权");
+        if ([200, 206, 404, 412, 416].includes(res.status)) throw new Error("原件版本已变化");
+        throw new Error("下载失败");
+      }
+      for await (const part of res.body) {
+        transfer.bytes += part.length;
+        if (offset + part.length > out.length) throw new Error("原件版本已变化");
+        out.set(part, offset); offset += part.length;
+      }
+      if (offset === out.length) return out;
+      throw new Error("下载失败");
+    } catch (error) {
+      if (signal.aborted) throw error;
+      transfer.failures++;
+      if (error instanceof Error && ["原件读取未授权", "原件版本已变化"].includes(error.message)) throw error;
+      if (offset - from < PROGRESS) throw new Error("下载失败");
+    }
+  }
+}
 /** 不超过这个大小的文档整份交给解析窗口，更大的由解析窗口按块读取。 */
 export const WHOLE_LIMIT = 32 * 1024 ** 2;
 export type Original = Wanted & { kind?: string; grid?: string | null; original?: boolean };

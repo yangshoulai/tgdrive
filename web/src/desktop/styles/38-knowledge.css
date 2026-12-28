@@ -106,6 +106,10 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .kb-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .kb-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 .kb-choice { display: grid; gap: 8px; }
+.kb-limit { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: var(--t-sm); }
+.kb-limit > span { min-width: 0; }
+.kb-limit small { display: block; margin-top: 2px; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.6; }
+.kb-limit select { flex: none; width: 108px; }
 .kb-segments { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--bg-muted); }
 .kb-segments label { position: relative; min-width: 0; cursor: pointer; }
 .kb-segments input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }

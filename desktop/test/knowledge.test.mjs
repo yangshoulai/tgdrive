@@ -215,8 +215,9 @@ test("工作线程：保存知识库自动加入分析范围，按需下载，�
   });
   t.after(async()=>{rpc.close();await w.terminate()});
   const done=async()=>{ for(let i=0;i<3000;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
-  const estimate=await rpc.call("knowledgeEstimate",[{folders:["a/"],exclude:[]}]);
-  assert.deepEqual(estimate,{total:4,ready:0,local:1,fetch:1,bytes:8,other:2});
+  const {steps,...estimate}=await rpc.call("knowledgeEstimate",[{folders:["a/"],exclude:[]}]);
+  assert.equal(steps.length,7);
+  assert.deepEqual(estimate,{total:4,ready:0,local:1,fetch:1,bytes:8,over:1,other:1});
   const info=key=>rpc.call("indexInfo",[key]);
   assert.deepEqual(await info("a/本机.txt"),{scope:"out"},"还没有设置分析范围");
   const kb=await rpc.call("knowledgeSave",[{...base,folders:["a/"],origin:"fetch"}]);
