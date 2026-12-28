@@ -1,7 +1,7 @@
 /* 复用的业务页依然由桌面工作区承载。内容间距跟随工作区，组件主题来自 00-tokens 和 05-controls。 */
 .dk-content > .main-inner {
   container: desktop-page / inline-size;
-  padding: 4px var(--page-gutter) 32px;
+  padding: 20px var(--page-gutter) 32px;
 }
 .dk-content > .main-inner > .page-header,
 .dk-content > .main-inner :is(.library-view, .task-page) > .page-header {
@@ -27,11 +27,16 @@
 :is(.dk-content, .dk-workspace-header) .library-toolbar .search-input { height: var(--h-md); }
 .dk-content .library-view .empty-state p { max-width: 36em; overflow-wrap: anywhere; text-wrap: balance; }
 .dk-content .library-view :is(.photo-tile, .media-folder-cover, .album-cover, .video-card-poster) {
-  border-radius: var(--r-sm); box-shadow: none;
+  border-radius: var(--r-md); box-shadow: none; transition: box-shadow var(--duration-base) var(--ease-out);
 }
+.dk-content .library-view :is(.media-folder-card, .media-folder):hover :is(.media-folder-cover, .album-cover, .video-card-poster) { box-shadow: var(--shadow-md); }
 /* 集合卡片和详情共用按名称取色的占位封面，真实封面保持原色。 */
 .dk-content .library-view .tint-cover {
-  background: linear-gradient(145deg, color-mix(in srgb, var(--cover-tint) 10%, var(--bg-sub)), color-mix(in srgb, var(--cover-tint) 24%, var(--bg-muted)));
+  /* 两块相叠的大圆片：占位封面也有构图，不是一块空白的渐变。 */
+  background:
+    radial-gradient(circle at 88% 8%, color-mix(in srgb, var(--cover-tint) 12%, transparent) 38%, transparent 38.4%),
+    radial-gradient(circle at 6% 102%, color-mix(in srgb, var(--cover-tint) 8%, transparent) 46%, transparent 46.4%),
+    linear-gradient(145deg, color-mix(in srgb, var(--cover-tint) 10%, var(--bg-sub)), color-mix(in srgb, var(--cover-tint) 20%, var(--bg-muted)));
   color: color-mix(in srgb, var(--cover-tint) 62%, var(--ink));
 }
 .dk-content .library-view .media-folders { gap: 20px 16px; }
@@ -107,17 +112,22 @@
 .dk-content .library-row { min-height: calc(var(--file-row) + 4px); }
 
 /* 媒体详情页（相册、影视、书籍文件夹，音乐专辑与歌单）共用集合页头（desktop/DESIGN.md「媒体集合」）：
- * 一级路径「上级 ›」与文件页的路径同样式；头图是封面、类别、标题、信息与操作，不加卡片底，下方一条分隔线；
+ * 路径「上级 › 名称」放在工具栏，与文件页的路径同样式；头图是封面、类别、标题、信息与操作，不加卡片底，下方一条分隔线；
  * 列表工具行左侧是小节标题，不是默认显示范围时右侧有提示。 */
-.dk-content > .main-inner:has(> .is-workspace-folder) { padding-block-start: 12px; }
+.dk-content > .main-inner:has(> .is-workspace-folder) { padding-block-start: var(--page-gutter); }
 .dk-content .is-workspace-folder { gap: 12px; }
-.is-workspace-folder .library-path { display: flex; align-items: center; gap: 2px; min-height: 22px; margin-inline-start: -4px; color: var(--ink-3); font-size: var(--t-sm); }
-.is-workspace-folder .library-path > button {
-  max-width: 200px; padding: 2px 4px; overflow: hidden; border: 0; border-radius: var(--r-xs); background: none;
+.library-path { display: flex; min-width: 0; align-items: center; gap: 2px; margin-inline-start: -4px; color: var(--ink-3); font-size: var(--t-md); }
+.library-path > svg { flex: none; }
+.library-path > span { min-width: 0; margin-inline-start: 4px; overflow: hidden; color: var(--ink); font-size: var(--t-lg); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+/* 光晕从面板上缘铺满，向下淡出。 */
+.dk-content .collection-ambience { inset: -48px calc(var(--page-gutter) * -1) auto;
+  -webkit-mask-image: linear-gradient(180deg, var(--black) 30%, transparent); mask-image: linear-gradient(180deg, var(--black) 30%, transparent); }
+.library-path > button {
+  flex: none; max-width: 200px; padding: 2px 4px; overflow: hidden; border: 0; border-radius: var(--r-xs); background: none;
   color: inherit; font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: default;
 }
-.is-workspace-folder .library-path > button:hover { background: var(--bg-hover); color: var(--ink); }
-.is-workspace-folder .library-path > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.library-path > button:hover { background: var(--bg-hover); color: var(--ink); }
+.library-path > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 .dk-content .is-workspace-folder .album-header {
   --album-art-width: clamp(112px, 15cqi, 160px);
   grid-template: "artwork text actions" / var(--album-art-width) minmax(0, 1fr) auto;

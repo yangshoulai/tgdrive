@@ -33,7 +33,7 @@ function LibraryThumbnail(props: ThumbnailProps) {
   return <FileThumbnail {...props} cache={cache} placeholder={placeholder} />;
 }
 
-const LibraryContext = createContext<{ collection: api.LibraryCollection; setCollection: (value: api.LibraryCollection) => void;
+const LibraryContext = createContext<{ pathHost?: HTMLElement | null; collection: api.LibraryCollection; setCollection: (value: api.LibraryCollection) => void;
   openPolicy: (paths: string[]) => void; openRules: () => void; editMetadata: (file: api.FileItem) => void; report?: (text: string) => void;
   memory?: MediaMemory; workspace?: boolean; thumbnailCache?: LibraryCache; useBadges?: ItemBadges;
   /** 从卡片点开的那一组：详情还在读取时先用卡片上的封面，展开过程中封面不会闪成占位。 */ opening?: { current: { place: string; samples: api.LibraryItem[] } | null } }>({
@@ -288,12 +288,15 @@ function CollectionHeader({ title, parent, onBack, kind, latin, summary, cover, 
   /** 工作区布局（宿主自己不显示页面标题）：上方只留一级路径「上级 ›」，标题由头图给出。 */
   view?: FolderMediaView | "music"; workspace?: boolean; children: ReactNode;
 }) {
+  const { pathHost } = useContext(LibraryContext);
+  const path = <nav className="library-path" aria-label="位置">
+    <button type="button" onClick={onBack} title={`返回${parent}`}>{parent}</button><Icon name="chevronRight" size={11} />
+    {pathHost && <span aria-current="page" title={title}>{title}</span>}
+  </nav>;
   return <>
     <Ambience art={art} />
     {workspace
-      ? <nav className="library-path" aria-label="位置">
-        <button type="button" onClick={onBack} title={`返回${parent}`}>{parent}</button><Icon name="chevronRight" size={11} />
-      </nav>
+      ? pathHost === undefined ? path : pathHost && createPortal(path, pathHost)
       : <nav className="library-breadcrumbs" aria-label="当前位置">
         <button type="button" className="library-back" onClick={onBack}>{parent}</button>
         <Icon name="chevronRight" size={13} /><span aria-current="page" title={title}>{title}</span>
@@ -456,6 +459,8 @@ type MediaLibraryProps = {
   useBadges?: ItemBadges;
   /** 工作区布局下放浏览工具（收录范围、规则、搜索、播放）的位置：宿主的页头工具区，与文件页的工具栏同一行。不传时放在内容顶部。 */
   toolsHost?: HTMLElement | null;
+  /** 工作区布局下放详情页路径与标题的位置：宿主的页头。不传时放在头图上方。 */
+  pathHost?: HTMLElement | null;
 };
 
 export function MediaLibraryView(props: MediaLibraryProps) {
@@ -464,7 +469,7 @@ export function MediaLibraryView(props: MediaLibraryProps) {
   const [metadataEditing, setMetadataEditing] = useState<api.FileItem | null>(null);
   const editor = useLibraryPolicyEditor();
   const opening = useRef<{ place: string; samples: api.LibraryItem[] } | null>(null);
-  return <LibraryContext.Provider value={{ opening, memory: props.memory, thumbnailCache: props.thumbnailCache, collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats, workspace: props.folderLayout === "workspace", useBadges: props.useBadges }}>
+  return <LibraryContext.Provider value={{ pathHost: props.pathHost, opening, memory: props.memory, thumbnailCache: props.thumbnailCache, collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats, workspace: props.folderLayout === "workspace", useBadges: props.useBadges }}>
     <MediaLibraryContent {...props} />
     {rules && <LibraryRulesDialog onClose={() => setRules(false)} />}
     {editor.dialog}

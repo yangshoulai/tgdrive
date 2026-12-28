@@ -187,7 +187,7 @@
 
 - 普通文件根目录的叫法：网页端「我的文件」，桌面端「全部文件」。网页与桌面共用的组件（媒体库、收录规则等）显示根目录时调用 `web/src/user/root-label.ts` 的 `rootLabel()`，桌面入口 `desktop/main.tsx` 启动时 `setRootLabel("全部文件")`；组件里不要写死「我的文件」，也不要判断是否桌面端。
 - 按需加载用 `lazy.tsx` 的 `lazyView`：直接渲染还是经过加载包装在挂载时决定，之后不能切换，否则父组件重渲染会把组件卸载重建。加载失败的原因保留到重新挂载：渲染时清掉会让 React 的出错重试变成无限循环（表现为窗口空白、CPU 占满）。桌面各窗口的入口用 `windowChunk` 包一层：分块取不到时先向服务器取一次最新入口（外壳会复用内存里的旧入口页）再重新加载，30 秒内只换一次；服务器对不存在的带哈希文件返回 404，不退回首页。弹窗加载失败时提示并调用它的 `onClose`，下次点击会重试。工作区里能打开的页面和弹窗（`user/dialogs.ts` 的 `DIALOGS`）都在空闲时预先下载，新增的要列进去，否则服务器更新后仍开着的桌面版第一次打开它会失败。回归：`tests/test_lazy_view.cjs`。
-- 文件类型图标：共用组件用 `files.tsx` 的 `FileGlyph`／`FileTile`；桌面入口启动时 `setFileGlyph(typeGlyph)` 换成桌面线稿（`desktop/file-icon.tsx`），组件里不判断桌面端。
+- 文件类型图标：共用组件用 `files.tsx` 的 `FileGlyph`／`FileTile`；桌面入口启动时 `setFileGlyph(typeGlyph)` 换成桌面的彩色图标（`desktop/file-icon.tsx`），组件里不判断桌面端。
 - 界面里动态的文件名、文件夹名统一用「」，不用“”。
 - 桌面端页面级空状态（文件、分享、回收站、收件箱、任务页、媒体库、私密空间锁定页）统一用 `EmptyState`，位置由 `desktop/styles/05-controls.css` 的一条规则决定（所在区域顶部往下 12vh），不要在各页另写边距或居中；所有页面的标题都在同一行工具栏里，位置不随工具栏有无而变化。
 - `MediaLibraryView` 的 `toolsHost`：工作区布局下把媒体首页的浏览工具传送到宿主工具栏（桌面传 `.dk-file-tools`）；`undefined` 时放在内容顶部（网页端），`null` 表示宿主页头尚未挂好、暂不渲染，避免工具先出现在内容里再跳走。页头里的排版规则在 `desktop/styles/35-pages.css` 末尾。

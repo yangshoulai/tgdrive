@@ -1,34 +1,38 @@
-/** 文件类型使用单色线稿。封面和文件夹拼图只读取视口附近的内容。 */
+/** 文件类型图标：彩色纸张加白色标记，文件夹为双层实心。封面和文件夹拼图只读取视口附近的内容。 */
 import { memo, startTransition, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { fileThumbnail, type FileItem } from "../api";
 import type { FileKind } from "../files";
 import { compactCover, recentCover, rememberPreview, watchCover } from "./cover-cache";
 
-/** 按类型保留容易辨认的轮廓，小尺寸下避免依赖颜色或细小文字。 */
+/** 纸张上的白色标记：先靠底色分大类，再靠标记分具体类型，小尺寸下仍能认出。坐标落在纸张下半部分（x 7.5–16.5，y 10.5–18.5）。 */
 const MARKS: Partial<Record<FileKind, ReactNode>> = {
-  folder: <path d="M2.5 6a2 2 0 0 1 2-2h5l2.5 2.5h7.5a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2Zm0 3.5h19" />,
-  image: <><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m3 17 4-4 3 3 6-6 5 5" /></>,
-  video: <><rect x="2" y="5" width="14" height="14" rx="3" /><path d="m16 10 6-4v12l-6-4" /></>,
-  audio: <><path d="M9 18V6l11-3v12M9 10l11-3" /><ellipse cx="6" cy="18" rx="3" ry="2.5" /><ellipse cx="17" cy="15" rx="3" ry="2.5" /></>,
-  spreadsheet: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M3 14.5h18M9 9v11" /></>,
-  presentation: <path d="M2.5 4h19M4 4v12h16V4M12 16v3m-4 2 4-2 4 2M8 12l3-3 2 2 3-3" />,
-  code: <path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16" />,
-  archive: <><rect x="2.5" y="4" width="19" height="5" rx="1.5" /><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9m-10 4h4" /></>,
+  document: <path d="M8 12h8m-8 3h8m-8 3h5" />,
+  text: <path d="M8.5 12.7v-1.2h7v1.2M12 11.5v7m-1.4 0h2.8" />,
+  pdf: <text x="12" y="17.6" textAnchor="middle" stroke="none" fill="currentColor" fontSize="6.2" fontWeight="800" letterSpacing="-.1">PDF</text>,
+  spreadsheet: <path d="M8 11.5h8v7H8Zm0 3.5h8m-4-3.5v7" />,
+  presentation: <path d="M8 18.5v-3m4 3v-7m4 7v-5" strokeWidth="2" />,
+  code: <path d="m9.6 12-3 3 3 3m4.8-6 3 3-3 3" />,
+  archive: <path d="M12 4v1.4m0 1.8v1.4m0 1.8v1.4M10.6 14.4h2.8v2.2a1.4 1.4 0 0 1-2.8 0Z" />,
+  audio: <><path d="M10.4 17.2v-5.4l5-1.2v5.2" /><circle cx="9" cy="17.2" r="1.4" fill="currentColor" /><circle cx="14" cy="15.8" r="1.4" fill="currentColor" /></>,
+  video: <path d="M10 11.7v6.1c0 .5.5.8.9.5l4.8-3c.4-.3.4-.8 0-1.1l-4.8-3c-.4-.3-.9 0-.9.5Z" fill="currentColor" stroke="none" />,
+  image: <><path d="m6.8 18.6 3.6-4.5 2.5 2.8 1.6-1.7 2.8 3.4Z" fill="currentColor" stroke="none" /><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none" /></>,
 };
 
+/** 文件夹是一前一后两层，文件是带折角的彩色纸张。颜色取自 00-tokens.css 的 --type-*。 */
 function Glyph({ kind }: { kind: FileKind }) {
+  if (kind === "folder") return <svg viewBox="0 0 24 24" aria-hidden="true" className="dk-type-svg" fill="none">
+    <path className="dk-type-back" d="M2 6.4A2.4 2.4 0 0 1 4.4 4h4.3c.7 0 1.3.3 1.8.8l1.5 1.7h7.6A2.4 2.4 0 0 1 22 8.9V15H2Z" />
+    <path className="dk-type-front" d="M2 10.6A1.6 1.6 0 0 1 3.6 9h16.8a1.6 1.6 0 0 1 1.6 1.6v7a2.4 2.4 0 0 1-2.4 2.4H4.4A2.4 2.4 0 0 1 2 17.6Z" />
+  </svg>;
   return <svg viewBox="0 0 24 24" aria-hidden="true" className="dk-type-svg" fill="none" stroke="currentColor"
     strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    {MARKS[kind] ?? <>
-      <path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8Zm0 0V7a1 1 0 0 0 1 1h4.5" />
-      {kind === "document" && <path d="M8.5 11h7m-7 3h7m-7 3H13" />}
-      {kind === "text" && <path d="M9 12v-1h6v1m-3-1v6m-1.5 0h3" />}
-      {kind === "pdf" && <text x="12" y="17" textAnchor="middle" stroke="none" fill="currentColor" fontSize="6" fontWeight="700">PDF</text>}
-    </>}
+    <path className="dk-type-page" d="M6.4 2h7.8L20 7.8v11.8a2.4 2.4 0 0 1-2.4 2.4H6.4A2.4 2.4 0 0 1 4 19.6V4.4A2.4 2.4 0 0 1 6.4 2Z" />
+    <path className="dk-type-fold" d="M14.2 2 20 7.8h-4.2a1.6 1.6 0 0 1-1.6-1.6Z" />
+    {MARKS[kind]}
   </svg>;
 }
 
-/** 共用组件（文件夹选择、解压、压缩包预览、助手的文件标签）里的类型图标，与文件列表同一套线稿。 */
+/** 共用组件（文件夹选择、解压、压缩包预览、助手的文件标签）里的类型图标，与文件列表同一套图标。 */
 export const typeGlyph = (kind: FileKind, size: number) =>
   <span className={`file-glyph dk-type is-${kind}`} style={{ "--type-size": `${size}px`, "--type-glyph": `${size}px` } as CSSProperties} aria-hidden="true"><Glyph kind={kind} /></span>;
 
@@ -47,7 +51,7 @@ function remember(url: string, image: HTMLImageElement) {
 }
 
 /** [外框边长, 图形边长, 封面圆角] */
-const SIZES = { row: [24, 21, 6], medium: [40, 26, 7], grid: [64, 52, 14], large: [96, 76, 18] } as const;
+const SIZES = { row: [24, 24, 6], medium: [40, 34, 7], grid: [64, 52, 14], large: [96, 76, 18] } as const;
 
 /** 只能从同一条文件记录取得备选规格，不能按 ETag 猜测另一文件的自定义封面。 */
 export function rowCover(file: Parameters<typeof fileThumbnail>[0]) {

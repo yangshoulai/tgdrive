@@ -39,7 +39,7 @@ export function createWindowStyle(ctx: WindowStyleContext) {
   }
 
   /** 图片与播放窗口固定深色；文档窗口（themed）跟随明暗，底色对应 --bg-side。 */
-  function readerBackground() { return nativeTheme.shouldUseDarkColors ? "#171C24" : "#F1F5FB"; }
+  function readerBackground() { return nativeTheme.shouldUseDarkColors ? "#151A21" : "#ECF1F8"; }
   function previewWindowAppearance(themed = false) {
     const backgroundColor = themed ? readerBackground() : "#111216";
     if (process.platform === "darwin") return { backgroundColor, titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 17 } };
@@ -92,7 +92,9 @@ export function createWindowStyle(ctx: WindowStyleContext) {
     return { color: "#00000000", symbolColor: dark ? "#EDF0F6" : "#20252E", height: 48 };
   }
   /** 窗口首帧与内容区同色（desktop/DESIGN.md 的 --bg）。 */
-  function windowBackground() { return nativeTheme.shouldUseDarkColors ? "#1D232D" : "#FFFFFF"; }
+  /** 工作区、设置与连接窗口的底色（桌面令牌 --bg-side）；确认窗口用内容面的颜色（--bg）。 */
+  function windowBackground() { return nativeTheme.shouldUseDarkColors ? "#151A21" : "#ECF1F8"; }
+  function dialogBackground() { return nativeTheme.shouldUseDarkColors ? "#1D232D" : "#FFFFFF"; }
 
   /** 系统强调色：macOS／Windows 返回 RRGGBBAA，只取前 6 位。 */
   function accent(): string | null {
@@ -124,6 +126,7 @@ export function createWindowStyle(ctx: WindowStyleContext) {
     onPreviewPainted,
     overlay,
     windowBackground,
+    dialogBackground,
     accent,
     broadcastAccent,
   };

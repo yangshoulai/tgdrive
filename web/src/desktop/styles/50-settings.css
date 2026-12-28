@@ -3,11 +3,11 @@
   display: grid;
   grid-template-columns: clamp(152px, 23%, 204px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  height: 100%;
+  height: 100%; background: var(--bg-side);
 }
 /* 拖动层不定位，画在侧栏与正文下面，不会挡住顶部的按钮。 */
 .dk-settings-top { grid-area: 1 / 1 / 2 / -1; align-self: start; height: var(--window-bar-height); }
-.dk-settings-nav { grid-area: 1 / 1; display: flex; flex-direction: column; min-height: 0; padding-top: 12px; border-right: 1px solid var(--line); background: var(--bg-side); }
+.dk-settings-nav { grid-area: 1 / 1; display: flex; flex-direction: column; min-height: 0; padding-top: 12px; }
 :root[data-platform="mac"] .dk-settings-nav { padding-top: var(--window-bar-height); }
 /* 行距与分组间距固定，窗口放不下时滚动，上下边缘渐隐提示还有内容。 */
 .dk-settings-nav-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 8px 12px 16px; }
@@ -19,7 +19,7 @@
 .dk-settings-main {
   --settings-inset: clamp(18px, 5cqw, 56px);
   --setting-padding: clamp(16px, 2cqw, 24px);
-  grid-area: 1 / 2; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-sub); container-type: inline-size;
+  grid-area: 1 / 2; display: flex; min-width: 0; min-height: 0; flex-direction: column; container-type: inline-size;
 }
 /* 设置窗也会命中网页的手机断点，操作按钮仍使用桌面小号规格。 */
 :is(.dk-settings-content, .dk-settings-head) :is(.btn, .dk-button) {
@@ -42,7 +42,7 @@
 
 .dk-settings-group, .dk-settings-embed .dk-storage-settings {
   --setting-control-width: 158px;
-  display: grid; min-width: 0; overflow: visible; border: var(--surface-border); border-radius: var(--r-lg); background: var(--bg-raised);
+  display: grid; min-width: 0; overflow: visible; border: 0; border-radius: var(--r-lg); background: var(--bg-raised); box-shadow: var(--panel-shadow);
 }
 .dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-sm) var(--space-lg);
@@ -89,14 +89,14 @@
 .dk-theme-option > input:checked ~ .dk-theme-option-caption { font-weight: 650; }
 .dk-theme-option > input:checked ~ .dk-theme-option-caption > svg { visibility: visible; }
 .dk-theme-swatch { display: flex; min-width: 0; height: 64px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-sm); }
-.dk-theme-preview { flex: 1; min-width: 0; display: flex; flex-direction: column; color: var(--ink); background: var(--bg); }
+.dk-theme-preview { flex: 1; min-width: 0; display: flex; flex-direction: column; color: var(--ink); background: var(--bg-side); }
 .dk-theme-mini-title { display: flex; align-items: center; gap: 2px; height: 14px; padding-inline: 5px;
-  border-bottom: 1px solid var(--line); background: var(--bg-sub); }
+}
 .dk-theme-mini-title i { width: 3px; height: 3px; border-radius: 50%; background: var(--line-strong); }
 .dk-theme-mini-title b { width: 20%; height: 3px; margin-inline-start: auto; border-radius: var(--r-xs); background: var(--accent); }
 .dk-theme-mini-main { display: grid; grid-template-columns: minmax(10px, 29%) minmax(0, 1fr); flex: 1; overflow: hidden; }
 .dk-theme-mini-main > span { display: grid; align-content: start; min-width: 0; gap: 5px; padding: 7px 4px; }
-.dk-theme-mini-nav { border-inline-end: 1px solid var(--line); background: var(--bg-side); }
+.dk-theme-mini-list { margin: 0 4px 4px 0; border-radius: 4px; background: var(--bg); box-shadow: var(--panel-shadow); }
 .dk-theme-mini-main i { display: block; height: 4px; border-radius: var(--r-xs); background: var(--line-strong); }
 .dk-theme-mini-nav i:nth-child(1) { background: var(--accent); }
 .dk-theme-mini-list i:nth-child(2) { width: 75%; }

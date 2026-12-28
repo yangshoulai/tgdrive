@@ -8,7 +8,7 @@
 :root[data-shell], .dk-theme-preview {
   /* 内容、导航和次级面板逐层分开，浮层用更亮的表面。 */
   --bg: #FFFFFF;
-  --bg-side: #F1F5FB;
+  --bg-side: #ECF1F8;
   --bg-sub: #F7F9FD;
   --bg-muted: #E9ECF1;
   --bg-hover: #ECF2FA;
@@ -46,9 +46,24 @@
   --private: var(--ink-2);
   --private-soft: var(--bg-muted);
 
-  /* 文件类型由字形区分，文件夹只借用当前强调色。 */
-  --type-folder: var(--accent-text);
-  --type-other: var(--ink-3);
+  /* 文件类型：底色分大类，白色标记分具体类型（标记对底色都超过 3:1）。文件夹跟随当前强调色。 */
+  --type-mark: #FFFFFF;
+  --type-other: #758093;
+  --type-pdf: #D8453A;
+  --type-document: #2F6FDE;
+  --type-sheet: #1B8F5A;
+  --type-slides: #D5681F;
+  --type-code: #5A60D2;
+  --type-archive: #9A7329;
+  --type-audio: #D1437C;
+  --type-video: #7D4FD8;
+  --type-image: #15889B;
+
+  /* 侧栏当前项：浮在窗口底色上的一块亮面，与内容面板同一种表面。 */
+  --nav-active: #FFFFFF;
+  --nav-active-shadow: 0 0 0 1px rgba(28, 44, 72, .07), 0 1px 3px rgba(28, 44, 72, .09);
+  /* 内容面板：嵌在窗口底色上，只有很浅的边与投影。 */
+  --panel-shadow: 0 0 0 1px rgba(28, 44, 72, .08), 0 1px 2px rgba(28, 44, 72, .04), 0 6px 20px rgba(28, 44, 72, .05);
 
   /* 独立窗口、快速查看和全屏共用画布。 */
   --media: var(--dark-surface);
@@ -114,13 +129,17 @@
   --viewer-gutter-x: clamp(16px, 3vw, 40px);
   --viewer-gutter-y: clamp(12px, 3dvh, 24px);
   --toolbar-height: var(--window-bar-height);
-  --status-height: 30px;
+  --status-height: 28px;
+  /* 内容面板与窗口右边的距离。 */
+  --panel-inset: 8px;
+  /* 底色上的无边按钮（侧栏、工具栏、状态栏）指向时的底。 */
+  --chrome-hover: color-mix(in srgb, var(--ink) 7%, var(--bg-side));
   --page-gutter: var(--space-xl);
   --panel-gutter: 20px;
   --row: 36px;
   --row-compact: 30px;
   --file-row: 44px;
-  --side-item: 30px;
+  --side-item: 29px;
   --icon: 16px;
   --icon-sm: 14px;
   --icon-lg: 18px;
@@ -146,7 +165,7 @@
 :root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window), :root[data-shell] [data-surface="preview"] {
   --bg: #1D232D;
   --star: #E8B03C;
-  --bg-side: #171C24;
+  --bg-side: #151A21;
   --bg-sub: #222934;
   --bg-muted: #2C3441;
   --bg-hover: #283343;
@@ -165,6 +184,13 @@
   --sel: color-mix(in srgb, var(--accent) 11%, transparent);
   --accent-hover: color-mix(in srgb, var(--accent-fill) 98%, white);
   --switch-off: #727C8D;
+  --type-other: #7F8A9D;
+  --type-document: #3F7CE4;
+  --type-code: #6D73E0;
+  --type-video: #8E63E2;
+  --nav-active: #29313E;
+  --nav-active-shadow: 0 0 0 1px rgba(255, 255, 255, .05), 0 1px 2px rgba(0, 0, 0, .25);
+  --panel-shadow: 0 0 0 1px rgba(255, 255, 255, .055), 0 6px 20px rgba(0, 0, 0, .18);
 
   --success: #86CAA0;
   --warning: #E6B77B;
@@ -217,6 +243,8 @@
 
 /* 深色预览的派生颜色应在表面内部重新求值。 */
 :root[data-shell], .dk-theme-preview, :root[data-shell] [data-surface="preview"] {
+  --type-folder: color-mix(in oklab, var(--accent-fill) 62%, white);
+  --type-folder-back: color-mix(in oklab, var(--accent-fill) 92%, white);
   --rule-soft: color-mix(in srgb, var(--line) 55%, transparent);
   --table-head-bg: var(--bg);
   --accent-text: var(--accent);

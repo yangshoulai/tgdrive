@@ -348,7 +348,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
    与上方工具栏保持同样的距离，切换页面时位置一致。面板、抽屉和对话框里的空状态不受影响。 */
 .dk-content :is(.dk-files, .dk-page, .task-surface, .dk-transfer-section, .library-results, .sy-page) > .empty-state { margin-top: 12vh; padding-block: 0 var(--space-xl); }
 /* 空状态图标不加底框，只用较大的图标本身。 */
-.empty-art-card { background: var(--bg-raised); }
+.empty-art-card { background: var(--bg-raised); color: var(--accent); }
 .empty-icon { border: 0; border-radius: 0; background: none; color: var(--ink-3); }
 .empty-icon svg { width: 34px; height: 34px; stroke-width: 1.5; }
 .key-value dt { color: var(--ink-3); }
@@ -364,7 +364,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 }
 .dk-nav-item > svg { flex: none; color: var(--ink-3); }
 .dk-nav-item:hover { background: var(--bg-hover); color: var(--ink); }
-.dk-nav-item:is(.is-active, [aria-current="page"]) { background: var(--sel); color: var(--accent-text); font-weight: 600; }
+.dk-nav-item:is(.is-active, [aria-current="page"]) { background: var(--nav-active); box-shadow: var(--nav-active-shadow); color: var(--ink); font-weight: 600; }
 .dk-nav-item:is(.is-active, [aria-current="page"]) > svg { color: var(--accent); }
 .dk-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
@@ -378,14 +378,23 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .dk-section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 8px; color: var(--ink); font-size: var(--t-md); font-weight: 600; }
 .dk-section-title small { color: var(--ink-3); font-size: var(--t-sm); font-weight: 400; }
 
-/* 文件类型用单色线稿（file-icon.tsx），不加底框；封面保留文件自身颜色。 */
-.dk-type { display: inline-grid; flex: none; place-items: center; width: var(--type-size, 24px); height: var(--type-size, 24px); border-radius: var(--type-radius, 6px);
-  color: var(--type-other); }
-.dk-type-svg { display: block; width: var(--type-glyph, 100%); height: var(--type-glyph, 100%); overflow: visible; }
-.dk-type.is-folder { color: var(--type-folder); }
-/* 文件夹带一层很淡的同色填充，和线稿的文件一眼分开。 */
-.dk-type.is-folder .dk-type-svg path { fill: color-mix(in srgb, currentColor 13%, transparent); }
+/* 文件类型图标（file-icon.tsx）：彩色纸张加白色标记，文件夹双层实心、跟随强调色；封面保留文件自身颜色。 */
+.dk-type { display: inline-grid; flex: none; place-items: center; width: var(--type-size, 24px); height: var(--type-size, 24px); border-radius: var(--type-radius, 6px); }
+.dk-type-svg { display: block; width: var(--type-glyph, 100%); height: var(--type-glyph, 100%); overflow: visible; color: var(--type-mark); }
 .dk-type-svg text { font-family: var(--font); }
+.dk-type-page { fill: var(--type-color, var(--type-other)); stroke: none; }
+.dk-type-fold { fill: var(--type-mark); fill-opacity: .42; stroke: none; }
+.dk-type-back { fill: var(--type-folder-back); }
+.dk-type-front { fill: var(--type-folder); }
+.dk-type.is-pdf { --type-color: var(--type-pdf); }
+.dk-type.is-document { --type-color: var(--type-document); }
+.dk-type.is-spreadsheet { --type-color: var(--type-sheet); }
+.dk-type.is-presentation { --type-color: var(--type-slides); }
+.dk-type.is-code { --type-color: var(--type-code); }
+.dk-type.is-archive { --type-color: var(--type-archive); }
+.dk-type.is-audio { --type-color: var(--type-audio); }
+.dk-type.is-video { --type-color: var(--type-video); }
+.dk-type.is-image { --type-color: var(--type-image); }
 .dk-type.has-cover { overflow: hidden; background: var(--bg-muted); }
 .dk-type.has-cover img { width: 100%; height: 100%; object-fit: cover; }
 

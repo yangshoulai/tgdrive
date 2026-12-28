@@ -853,7 +853,7 @@ function start() {
   function notifyAllowed(kind: NotifyKind) { return config.general.notify[kind] !== false; }
 
   // 助手读取本机内容等确认：由主进程自己的窗口显示，不经过工作区页面。
-  const confirmWindow = new ConfirmWindow({ parent: () => win, accent: windowStyle.accent, background: windowStyle.windowBackground });
+  const confirmWindow = new ConfirmWindow({ parent: () => win, accent: windowStyle.accent, background: windowStyle.dialogBackground });
 
   function guardNavigation(window: BrowserWindow) {
     const contents = window.webContents;

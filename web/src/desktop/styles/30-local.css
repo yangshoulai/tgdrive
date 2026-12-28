@@ -91,7 +91,9 @@
 .dk-task-type select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 .dk-task-check { display: flex; justify-content: center; align-items: center; }
 .dk-task-check .checkbox { width: 14px; height: 14px; margin: 0; border-radius: 4px; }
-.dk-task-table:not(:has(.dk-task-row.is-selected)) .dk-task-row:not(:hover, :focus-within) .dk-task-check .checkbox { border-color: var(--line-strong); }
+/* 与文件列表相同：静止时不显示勾选框，指向该行或已有勾选时出现。 */
+.dk-task-table:not(:has(.dk-task-row.is-selected)) :is(.dk-task-row, .dk-task-head):not(:hover, :focus-within, .is-menu-target) .dk-task-check .checkbox { opacity: 0; }
+.dk-task-check .checkbox { transition: opacity var(--duration-fast); }
 .dk-task-check .checkbox:disabled { opacity: .35; cursor: default; }
 .dk-task-table .dk-task-row.is-selected { background: var(--sel); }
 .dk-task-head.is-selecting { background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }

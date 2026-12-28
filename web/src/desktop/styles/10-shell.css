@@ -1,6 +1,6 @@
 /* 桌面端窗口骨架（desktop/DESIGN.md「布局」）。侧栏通高，内容区顶部一行放导航、标题与当前页操作。 */
 
-html[data-shell], html[data-shell] body { height: 100%; overflow: hidden; background: var(--bg); }
+html[data-shell], html[data-shell] body { height: 100%; overflow: hidden; background: var(--bg-side); }
 html[data-shell] #root { height: 100%; }
 
 /* 可拖动窗口的区域：工具栏、侧栏顶部、登录页顶部。其中的按钮与输入框不可拖动。 */
@@ -9,16 +9,21 @@ html[data-shell] #root { height: 100%; }
 
 /* ---------- 窗口 ---------- */
 /* 裁掉助手进出时的窗口外部分，避免聚焦或滚动到助手控件时带动整个窗口。 */
-.dk-window { --sidebar-hover: color-mix(in srgb, var(--ink) 6%, var(--bg-side));
+.dk-window { --sidebar-hover: var(--chrome-hover);
   display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); grid-template-rows: minmax(var(--toolbar-height), auto) minmax(0, 1fr) var(--status-height);
   height: 100%; overflow: clip; transition: grid-template-columns var(--duration-fast) var(--ease-out); }
 .dk-window.is-sidebar-collapsed { grid-template-columns: 52px minmax(0, 1fr); }
 .dk-sidebar-top { grid-area: 1 / 1; align-self: start; height: var(--toolbar-height); }
 .dk-sidebar { grid-area: 1 / 1 / 4 / 2; display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden;
-  border-right: 1px solid var(--line); background: var(--bg-side); padding-top: var(--toolbar-height); }
-.dk-main { grid-area: 2 / 2; position: relative; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg); }
+  background: var(--bg-side); padding-top: var(--toolbar-height); }
+/* 侧栏、工具栏与状态栏同在窗口底色上，内容是嵌在里面的一块圆角面板。 */
+.dk-main { grid-area: 2 / 2; position: relative; display: flex; min-width: 0; min-height: 0; flex-direction: column; margin-inline-end: var(--panel-inset); overflow: clip;
+  border-radius: var(--r-lg); background: var(--bg); box-shadow: var(--panel-shadow); }
 .dk-workspace { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
-.dk-status { grid-area: 3 / 2; display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 var(--page-gutter); border-top: 1px solid var(--rule-soft); background: var(--bg); color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+/* 换页时内容淡入，面板本身不动。只动透明度，不影响其中的固定定位。 */
+.dk-content { animation: dk-page-in var(--duration-base) var(--ease-out); }
+@keyframes dk-page-in { from { opacity: 0; } }
+.dk-status { grid-area: 3 / 2; display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 calc(var(--panel-inset) + 14px) 0 14px; color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .dk-status > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-status-end { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 16px; margin-left: auto; }
 .dk-resource-status { display: inline-flex; align-items: baseline; gap: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -33,7 +38,7 @@ html[data-shell] #root { height: 100%; }
   .dk-resource-status > span, .dk-resource-status > span + span { min-width: 0; }
 }
 .dk-status button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 6px; margin: 0 -6px; border: 0; border-radius: var(--r-xs); background: none; color: inherit; font: inherit; cursor: default; }
-.dk-status button:hover { background: var(--bg-hover); color: var(--ink); }
+.dk-status button:hover { background: var(--chrome-hover); color: var(--ink); }
 .dk-status .dk-status-menu { display: none; width: auto; min-width: 0; min-height: 0; }
 /* 正在播放：曲名过长时截断，窄窗口下只留播放按钮与音符。 */
 .dk-now-playing { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
@@ -59,7 +64,10 @@ html[data-shell] #root { height: 100%; }
 .dk-offline button { flex: none; height: 22px; padding: 0 8px; border: 0; border-radius: var(--r-xs); background: var(--bg); color: var(--ink); font: inherit; font-weight: 500; box-shadow: var(--shadow-sm); cursor: default; }
 .dk-offline button:hover { color: var(--accent); }
 .dk-status button.is-offline { color: var(--warning); font-weight: 500; }
-.dk-nav { flex: 1; min-height: 0; overflow-y: auto; scroll-padding-block: 12px; padding: 0 12px 12px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.dk-nav { flex: 1; min-height: 0; overflow-y: auto; scroll-padding-block: 12px; padding: 0 1px 12px 12px; scrollbar-gutter: stable; }
+html[data-shell] .dk-nav { scrollbar-color: transparent transparent; }
+/* 滚动条占位不变，指向侧栏时才显出来；选中项与搜索框左右对齐。 */
+html[data-shell] .dk-nav:hover { scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; }
 /* 矮窗口里导航放不下时，在可继续滚动的一侧渐隐，提示上下还有项目（滚动驱动动画；不能滚动时时间轴无效、不渐隐）。 */
 @property --nav-fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --nav-fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
@@ -69,7 +77,7 @@ html[data-shell] #root { height: 100%; }
   @keyframes dk-nav-fade { 0% { --nav-fade-start: 0px; --nav-fade-end: 10px; } 8% { --nav-fade-start: 10px; } 92% { --nav-fade-end: 10px; } 100% { --nav-fade-start: 10px; --nav-fade-end: 0px; } }
 }
 .dk-nav-group + .dk-nav-group { margin-top: var(--space-md); }
-.dk-nav-group h2 { margin: 0 0 4px; padding: 0 10px; color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; letter-spacing: .025em; line-height: 20px; }
+.dk-nav-group h2 { margin: 0 0 4px; padding: 0 10px; color: var(--ink-3); font-size: var(--t-xs); font-weight: 500; line-height: 20px; }
 .dk-side-item { width: 100%; }
 .dk-side-item:hover:not([aria-current="page"], .is-drop-target) { background: var(--sidebar-hover); }
 .dk-side-item:hover:not([aria-current="page"], .is-drop-target) > svg { color: var(--ink); }
@@ -158,7 +166,8 @@ html[data-shell] #root { height: 100%; }
 .dk-space-message .link-button { font-size: inherit; }
 
 .is-sidebar-collapsed .dk-sidebar :is(.dk-offline, .dk-nav-group h2, .dk-side-item > span, .dk-account-text, .dk-account > svg) { display: none; }
-.is-sidebar-collapsed .dk-nav { padding-inline: 8px; }
+.is-sidebar-collapsed .dk-nav { padding-inline: 8px; scrollbar-gutter: auto; }
+html[data-shell] .is-sidebar-collapsed .dk-nav { scrollbar-width: none; }
 .is-sidebar-collapsed .dk-nav-group + .dk-nav-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .is-sidebar-collapsed .dk-side-item { position: relative; justify-content: center; padding: 0; }
 .is-sidebar-collapsed .dk-side-item :is(em, .dk-live) {
@@ -167,12 +176,13 @@ html[data-shell] #root { height: 100%; }
 }
 .is-sidebar-collapsed :is(.dk-account, .dk-capacity) { display: flex; justify-content: center; height: 34px; margin-inline: 8px; padding: 0; }
 
-/* 收起时窗口按钮比窄栏宽：窄栏从工具栏下方开始，与内容同色，只用一条细线分开。 */
-.is-sidebar-collapsed .dk-sidebar { grid-row-start: 2; padding-top: 4px; background: var(--bg); }
+/* 收起时窗口按钮比窄栏宽：窄栏从工具栏下方开始。 */
+.is-sidebar-collapsed .dk-sidebar { grid-row-start: 2; padding-top: 4px; }
 
 /* ---------- 工具栏 ---------- */
-/* 与内容同色，不画分隔线。平时一行；窗口很窄时当前页操作换到第二行。 */
-.dk-toolbar { grid-area: 1 / 2; display: flex; min-width: 0; align-items: flex-start; padding-inline: 12px;
+/* 与侧栏同在窗口底色上，不画分隔线。平时一行；窗口很窄时当前页操作换到第二行。 */
+.dk-toolbar { grid-area: 1 / 2; display: flex; min-width: 0; align-items: flex-start; padding-inline: 12px var(--panel-inset);
+  --bg-hover: var(--chrome-hover); --bg-muted: var(--chrome-hover);
   transition: padding-inline-start var(--duration-fast) var(--ease-out); }
 /* 侧栏开关以整个窗口定位：展开时在侧栏右上角，收起时在窗口按钮之后。 */
 .dk-sidebar-toggle { position: absolute; top: calc((var(--toolbar-height) - var(--h-md)) / 2); left: calc(var(--sidebar-width) - var(--h-md) - 10px);
@@ -208,6 +218,7 @@ html[data-shell] #root { height: 100%; }
 .is-sidebar-collapsed .dk-toolbar-search:hover { background: var(--sidebar-hover); }
 .is-sidebar-collapsed .dk-toolbar-search > :is(span, kbd) { display: none; }
 .dk-toolbar-assistant { position: relative; flex: none; margin-block: calc((var(--toolbar-height) - var(--h-md)) / 2); margin-inline: auto 0; }
+.dk-workspace-header:has(+ .dk-toolbar-assistant) { padding-inline-end: 6px; }
 .dk-toolbar-assistant > svg { color: var(--accent); }
 .dk-toolbar-assistant[aria-pressed="true"] { background: var(--sel); }
 .dk-toolbar-assistant > .dk-count { position: absolute; inset: -1px -4px auto auto; min-width: 14px; height: 14px; padding-inline: 3px; }
@@ -215,7 +226,7 @@ html[data-shell] #root { height: 100%; }
 
 /* ---------- 标题与当前页操作 ---------- */
 .dk-workspace-header { display: flex; flex: 1; flex-wrap: wrap; min-width: 0; min-height: var(--toolbar-height); align-items: center; justify-content: flex-end;
-  gap: 0 12px; padding-inline: 6px; }
+  gap: 0 12px; padding-inline: 6px 0; }
 .dk-workspace-location { display: flex; flex: 1 1 140px; min-width: 0; min-height: var(--toolbar-height); align-items: center; }
 .dk-title { margin: 0; min-width: 48px; overflow: hidden; color: var(--ink); font-size: var(--t-lg); line-height: 1.35; font-weight: 650;
   text-overflow: ellipsis; white-space: nowrap; }
@@ -360,7 +371,7 @@ html[data-shell] #root { height: 100%; }
 .dk-memory-note [role="status"]:not(:empty) { margin-top: 9px; color: var(--accent); }
 
 /* 仅在多个普通文件夹打开时占用一行。 */
-.dk-folder-tabs { display:flex; align-items:center; gap:4px; padding:5px var(--page-gutter); flex:none; min-width:0; background:var(--bg-sub); overflow-x:auto; scrollbar-width:thin; }
+.dk-folder-tabs { display:flex; align-items:center; gap:4px; padding:5px 8px; flex:none; min-width:0; border-bottom:1px solid var(--rule-soft); background:var(--bg-sub); overflow-x:auto; scrollbar-width:thin; }
 .dk-folder-tabs > div { display:flex; align-items:center; flex:0 1 168px; min-width:96px; border-radius:var(--r-sm); color:var(--ink-3); padding:2px 4px; }
 .dk-folder-tabs > div:hover { background:var(--bg-hover); color:var(--ink); }
 .dk-folder-tabs > div.is-active { color:var(--accent-text); background:var(--bg-raised); box-shadow:inset 0 -2px var(--sel-edge); }

@@ -157,7 +157,8 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .kb-issues button.kb-warning { color: var(--warning); }
 .kb-file-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) 32px; align-items: center; border-radius: var(--r-sm); }
 .kb-file-row .kb-file { grid-column: 2; min-width: 0; }
-.kb-file-row .checkbox { justify-self: center; }
+.kb-file-row .checkbox { justify-self: center; transition: opacity var(--duration-fast); }
+.kb-table:not(:has(.kb-file-row[data-selected])) .kb-file-row:not(:hover, :focus-within, [data-target]) .checkbox { opacity: 0; }
 .kb-file-row[data-selected] { background: var(--sel); }
 .kb-file-row:hover, .kb-file-row[data-target] { background: var(--bg-hover); }
 .kb-header { background: var(--bg-sub); border-bottom: 1px solid var(--rule-soft); margin-bottom: 4px; }

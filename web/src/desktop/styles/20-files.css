@@ -118,8 +118,9 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-col-check { display: flex; align-items: center; justify-content: center; }
 .dk-check { display: inline-flex; }
 .dk-check .checkbox, .dk-col-check .checkbox { width: 14px; height: 14px; margin: 0; border-radius: 4px; }
-/* 列表静止时勾选框的边线放淡，指向该行或已有勾选时恢复，长列表不再是一整列方框。 */
-.dk-table:not(:has(.dk-row.is-selected)) .dk-row:not(:hover, :focus-within, .is-keyboard-target) .dk-col-check .checkbox { border-color: var(--line-strong); }
+/* 列表静止时不显示勾选框；指向该行、键盘定位或已有勾选时出现，位置不变。表头的全选框在指向表头时出现。 */
+.dk-table:not(:has(.dk-row.is-selected)) :is(.dk-row, .dk-thead):not(:hover, :focus-within, .is-keyboard-target, .is-menu-target) .dk-col-check .checkbox { opacity: 0; }
+.dk-col-check .checkbox { transition: opacity var(--duration-fast); }
 .dk-tile { position: relative; }
 .dk-tile-cover > .dk-check { position: absolute; top: 6px; left: 6px; z-index: 1; opacity: 0; }
 .dk-tile:is(:hover, :focus-within, .is-keyboard-target, .is-selected) .dk-check, .dk-files.has-selection .dk-tile .dk-check { opacity: 1; }
@@ -308,7 +309,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-file-tools .dk-filter-toggle[aria-expanded="true"] { color: var(--accent-text); background: var(--accent-soft); }
 .dk-directory-filter-host { flex: none; min-width: 0; container-type: inline-size; }
 .dk-directory-filter-host:empty { display: none; }
-.dk-directory-filter { display: flex; align-items: center; gap: 10px; padding: 5px var(--page-gutter) 12px; font-size: var(--t-sm); }
+.dk-directory-filter { display: flex; align-items: center; gap: 10px; padding: 14px var(--page-gutter) 10px; font-size: var(--t-sm); }
 .dk-directory-filter .dk-task-search { flex: 1 1 180px; min-width: 130px; max-width: 280px; }
 .dk-filter-result { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dk-directory-types button { display: inline-flex; align-items: center; gap: 2px; }

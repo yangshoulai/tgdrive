@@ -252,6 +252,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const setGridStep = (value: number) => { setGridStepState(value); try { localStorage.setItem(GRID_SIZE_KEY, String(value)); } catch { /* 只在本次有效 */ } };
   const [pagerHost, setPagerHost] = useState<HTMLDivElement | null>(null);
   const [filterHost, setFilterHost] = useState<HTMLDivElement | null>(null);
+  const [mediaPath, setMediaPath] = useState<HTMLDivElement | null>(null);
   const [folderActions, setFolderActions] = useState<HTMLDivElement | null>(null);
 
   const [reportedSelection, setSelection] = useState<{ location: string; items: Entry[] } | null>(null);
@@ -560,7 +561,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const browserProps = { externalFolder, view, gridSize: GRID_SIZES[gridStep], revision, filterHost, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage, journal };
   const folderProps = (prefix: string) => ({ previousPrefix, onChooseUpload: () => chooseUpload(prefix),
     onUploadMenu: () => void uploadMenu(prefix), onDropFiles: (transfer: DataTransfer) => void dropUpload(transfer, prefix) });
-  // 媒体的详情页（文件夹、专辑、歌单）由集合页头给出路径与标题，工作区不再显示自己的页头。
+  // 媒体的详情页（文件夹、专辑、歌单）自己把路径与标题放进工作区页头（pathHost）。
   const mediaDetail = (section === "music" || section === "photos" || section === "videos" || section === "books")
     && (place.prefix.startsWith("/") || place.prefix.startsWith("playlist:") || place.prefix.startsWith("folder:"));
   let content: ReactNode;
@@ -580,7 +581,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       renderTrash={openTrashed => <DesktopTrash root={api.PRIVATE_PREFIX} onChanged={refreshUsage} onOpenFolder={openTrashed} onStats={reportPage} />} />; break;
     case "music": case "photos": case "videos": case "books":
       content = <DesktopMedia key={section + String(session.unlocked)} view={section} place={place.prefix} onPlace={openMedia} onOpenLocation={openFolder}
-        folderLayout="workspace" thumbnailCache={gridCovers} memory={mediaMemory} onStats={reportPage} useBadges={useMediaBadges} toolsHost={folderActions} />; break;
+        folderLayout="workspace" thumbnailCache={gridCovers} memory={mediaMemory} onStats={reportPage} useBadges={useMediaBadges} toolsHost={folderActions} pathHost={mediaPath} />; break;
     case "uploads": content = <TransfersPage state={transferState} pending={pendingOps} uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} onStats={reportPage} />; break;
     case "downloads": content = <DownloadsPage list={transferList} firstPage={downloadFirstPage} retryLocal={transferState.failed ? transferState.retry : undefined} onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
@@ -649,7 +650,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
             <Icon name="chevronRight" size={18} />
           </button>
         </div>
-        {!mediaDetail && <div className="dk-workspace-header">
+        {mediaDetail ? <div className="dk-workspace-header"><div className="dk-workspace-location" ref={setMediaPath} /></div> : <div className="dk-workspace-header">
           <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
             parent={openBase ? { label: TITLES.knowledge, onOpen: () => navigate("knowledge") } : openPair && { label: TITLES.sync, onOpen: () => navigate("sync") }}
             onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
