@@ -661,7 +661,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         <div className="dk-assistant-panel" ref={setAssistantHost} />
       </div>
 
-      <StatusBar status={status} online={online} activities={activities} usage={storeUsage} onNavigate={navigate} />
+      <StatusBar status={status} online={online} session={session} indexOn={indexOn} activities={activities} usage={storeUsage} onNavigate={navigate} />
     </div>
 
     {excerpt && indexOn && <IndexContext target={excerpt} invoke={knowledge.invoke} close={()=>setExcerpt(undefined)}/>}

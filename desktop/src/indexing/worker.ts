@@ -47,6 +47,12 @@ function remaining() {
   const ms = performance.now()-(semantic ? meaningSample : sample).start;
   if (left>0 && done>=(semantic ? 2 : 8) && ms>=2000) return Math.ceil(ms/1000*left/done);
 }
+/** 当前阶段做了多少，状态栏据此显示百分比。增量更新和试跑事先不知道总量。 */
+function work() {
+  if (!busy || !settings) return;
+  if (mode==="meaning") return { done:meaningSample.total-meaningLeft, total:meaningSample.total };
+  if (mode==="full" && !progress.trial && expected?.roots===JSON.stringify(settings.roots)) return { done:progress.scanned, total:expected.total };
+}
 if (!bases.length) db.batch(()=>db.pruneMeanings(bases));
 // 每个调用方（界面、设置窗口、助手）各有自己的检索序号，互不取消；快照按编号保存最近几份。
 const searches = new Map<string, number>();
@@ -141,7 +147,7 @@ const rpc = new Channel(parentPort!, async (op,args) => {
         processed:metrics.processed,reused:metrics.reused},
       meaning:{total:metrics.meaningTotal,done:metrics.meaningDone,failed:metrics.meaningFailed}};
   }
-  if (op === "status") return { policy:settings, remainingSeconds:remaining(),
+  if (op === "status") return { policy:settings, remainingSeconds:remaining(), work:work(), built:lastFull>0,
     dependencies:args[0]===true ? bases.map(({name,folders,exclude,origin})=>({name,folders,exclude,origin})) : undefined, ...db.stats(), revision:db.revision, progress, busy, mode, delta:db.get<Delta>("delta"), fullPending:dirtyAll, paused:db.get("paused") === true,
     message:message || (db.get("paused") ? "已暂停" : ""), reason };
   if (op === "search") {
@@ -309,6 +315,8 @@ function run(kind: "full" | "delta") {
   const epoch = ++generation;
   let p = settings;
   busy = true; halted = false; message = ""; reason = ""; mode = kind; again = false; job = new AbortController();
+  // 开始时也通知一次：界面空闲时每 10 秒才读一次状态，短的更新会看不到。
+  rpc.notify("updated");
   const { signal } = job;
   const before = db.revision;
   const tally = round = new Round(kind,log);

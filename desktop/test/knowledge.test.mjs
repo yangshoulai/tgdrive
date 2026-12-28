@@ -281,7 +281,7 @@ test("云端文件提前读取，画面与文字识别共用一次下载；全�
   const file=path.join(tmp(t),"ahead.db"), key=randomBytes(32), sizes=250;
   const files=[...Array.from({length:sizes},(_,i)=>item("z/"+String(i).padStart(3,"0")+".txt")),...["一","二","三","四"].map(n=>item("z/资料/"+n+".txt")),item("z/资料/图.png","image")]
     .sort((x,y)=>Buffer.compare(Buffer.from(x.key),Buffer.from(y.key)));
-  let hold, stopAt="z/100.txt", active=0, most=0; const order=[], loads=[], open=new Set(), outside=[]; let before;
+  let hold, stopAt="z/100.txt", active=0, most=0; let started=0, sensed; const order=[], loads=[], open=new Set(), outside=[]; let before;
   const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key,file}});
   const rpc=new Channel(w,async (op,args)=>{
     const [arg]=args;
@@ -298,18 +298,23 @@ test("云端文件提前读取，画面与文字识别共用一次下载；全�
       if (arg.kind==="image") { open.add(arg.key); return {handle:arg.key,size:8,head:new Uint8Array(8)}; }
       return Buffer.from("押金条款 "+arg.key);
     }
-    if (op==="process") { if (arg==="meaning") { before??=outside.length; order.push(args[1]); } if (arg==="ocr") return {items:[],engine:"x"}; const v=new Float32Array(512); v[0]=1; return v; }
-    if (op!=="log") throw Error(op);
+    if (op==="process") { if (arg==="meaning") { before??=outside.length; order.push(args[1]); sensed??=rpc.call("status"); } if (arg==="ocr") return {items:[],engine:"x"}; const v=new Float32Array(512); v[0]=1; return v; }
+    if (op==="updated") { started++; return; } if (op!=="log") throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
   const until=async f=>{ for(let i=0;i<1000;i++){ const s=await rpc.call("status"); if(await f(s))return s; await wait(5);} throw Error("超时"); };
   await rpc.call("start",[policy({roots:["z/"],exclude:[],kinds:["text","image"],ocr:true,cap:512,threads:2}),false]);
-  await until(()=>hold);
+  const early=await until(()=>hold);
+  assert.equal(started,1,"开始时就通知界面，不等这一轮结束"); assert.equal(early.built,false); assert.equal(early.work,undefined,"第一次核对还不知道总量");
   await rpc.call("knowledgeSave",[{...base,folders:["z/资料/"],origin:"fetch"}]); hold();
   const s=await until(s=>!s.busy);
   assert.equal(s.counts.ready,sizes+5); assert.equal(order.length,4); assert(before<sizes-100,"其他目录还没核对完就已经可以按意思查找："+before); assert.equal(s.message,"扫描完成");
   assert.deepEqual([...loads].sort(),[...new Set(loads)].sort(),"每个云端文件只下载一次"); assert.equal(loads.length,5);
   assert(most>1 && most<=3,"同时读取 "+most); assert.equal(open.size,0,"用完的原件都已释放");
+  const during=await sensed; assert.equal(during.mode,"meaning"); assert.equal(during.work.total,5); assert(during.work.done<5);
+  assert.equal(s.built,true); assert.equal(s.work,undefined);
+  // 再次完整核对时以上一次的数量为总量。
+  void rpc.call("resume"); const again=await until(x=>x.busy && x.mode==="full"); assert.equal(again.work.total,sizes+5); await until(x=>!x.busy);
 });
 
 test("内容相近的文件：只在所选知识库里按含义比较，差得多的不列；首页带最近更新的文件", async t=>{
