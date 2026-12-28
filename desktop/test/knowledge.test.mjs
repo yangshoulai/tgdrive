@@ -8,7 +8,7 @@ import { Worker } from "node:worker_threads";
 import { setTimeout as wait } from "node:timers/promises";
 import { Catalog, policy, splitText } from "../dist/indexing/catalog.js";
 import { Channel } from "../dist/engine/channel.js";
-import { blocks, chunks, expand, fuse, inside, mask, overview, rank, read, saveBase, withHeaders } from "../dist/indexing/knowledge.js";
+import { blend, blocks, chunks, expand, fuse, inside, mask, overview, rank, read, saveBase, withHeaders } from "../dist/indexing/knowledge.js";
 
 const item = (key,kind="text",size=8)=>({key,kind,etag:"v1-"+key,size,source:key,media:{},assets:[]});
 const base = {name:"合同",folders:["docs/合同/"],exclude:[],access:"always",origin:"local"};
@@ -263,6 +263,16 @@ test("合并排序：两边都靠前的排第一，每个文件有上限", ()=>{
   const out=fuse([[x("a",0),x("b",0),x("a",1)],[x("b",0),x("c",0),x("a",2),x("a",3)]],v=>v.file,2);
   assert.deepEqual([out[0].file,out[0].index],["b",0]);
   assert.equal(out.filter(v=>v.file==="a").length,2); assert(out.some(v=>v.file==="c"));
+});
+
+test("合并关键词与含义：词对得上时关键词在前、只补非常接近的；只沾到零星几个字时以含义为准", ()=>{
+  const hit=(file,score,cover=0,extra={})=>({file,index:0,score,cover,...extra}), names=(a,b)=>blend(a,b,x=>x.file).map(x=>x.file);
+  const near=[hit("甲",0.62),hit("乙",0.6),hit("丙",0.56)];
+  assert.deepEqual(names([hit("答案",10,0.9),hit("次要",3,0.3)],near),["答案","甲","乙","次要"],"相似度差得多的丙不列");
+  assert.deepEqual(names([hit("零星",1,0.06),hit("更少",0.9,0.02)],near),["甲","乙","零星","丙"],"几乎没对上的词不列");
+  assert.deepEqual(names([hit("答案",10,0.9),hit("乙",9.5,0.9)],near)[0],"乙","两边都有的更靠前");
+  assert.deepEqual(names([],near),["甲","乙","丙"]); assert.deepEqual(names([hit("答案",1,1)],[]),["答案"]); assert.deepEqual(names([],[]),[]);
+  assert.equal(blend([0,1,2,3].map(i=>({...hit("长文",9-i,1),index:i})),[],x=>x.file).length,3,"每份最多三段");
 });
 
 test("按意思查找：只算知识库里的文件，没有模型时照常按关键词，内容变化后重算", async t=>{

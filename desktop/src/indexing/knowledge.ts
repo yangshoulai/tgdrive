@@ -147,7 +147,9 @@ function count(text: string, word: string) {
   for (let at = text.indexOf(word); at >= 0 && n < 8; at = text.indexOf(word, at + word.length)) n++;
   return n;
 }
+/** 汉字之间的换行与空格不算，PDF 按版面换行时词可能断开。 */
 const join = (text: string) => text.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, "");
+export const plain = (text: string) => join(normalize(text));
 /** 一个文件里最相关的片段。idf 只按当前检索范围内的独立内容计数。 */
 export function rank(list: Block[], units: (Unit & { idf: number })[], limit = 3): Passage[] {
   const found: Passage[] = [];
@@ -195,8 +197,29 @@ export function fuse<T extends { index: number; named?:boolean }>(lists: T[][], 
     entry.score += (item.named ? 0.25 : 1) / (10 + rank);
     merged.set(key, entry);
   });
+  return capped([...merged.values()].sort((a, b) => b.score - a.score).map(x => x.item), file, limit);
+}
+
+/**
+ * 在整个知识库里合并关键词与含义两份结果。先看关键词第一段的覆盖率（命中的词占全部查询词的分量，含文件名）：
+ * 词几乎都对上时以关键词为准，含义只补充非常接近的；只沾到零星几个字时以含义为准。
+ * 关键词按得分比例、含义按名次折算，保留「第一段远好于第二段」的差别。参数取自 desktop/eval/knowledge 上一大片得分相同的区域中间，见设计文档 §37。
+ */
+export function blend<T extends { index: number; score: number; cover: number; named?: boolean }>(exact: T[], near: T[], file: (item: T) => string, limit = 3): T[] {
+  const best = exact[0], trust = Math.min(1, (best?.cover ?? 0) / 0.3), weight = 0.5 + 2 * trust, gap = NEAR_GAP - (NEAR_GAP - 0.03) * trust;
+  const id = (item: T) => file(item) + "\n" + item.index, merged = new Map<string, { item: T; score: number }>();
+  for (const item of exact) if (item.cover >= 0.05) merged.set(id(item), { item, score: (item.named ? 0.25 : 1) * weight * item.score / best.score });
+  near.forEach((item, rank) => {
+    const entry = merged.get(id(item)), score = 1 / (1 + rank / 10);
+    if (entry) entry.score += score / 2;
+    else if (item.score >= near[0].score - gap) merged.set(id(item), { item, score });
+  });
+  return capped([...merged.values()].sort((a, b) => b.score - a.score).map(x => x.item), file, limit);
+}
+/** 每个文件最多 limit 段。 */
+function capped<T>(items: T[], file: (item: T) => string, limit: number) {
   const used = new Map<string, number>();
-  return [...merged.values()].sort((a, b) => b.score - a.score).map(x => x.item).filter(item => {
+  return items.filter(item => {
     const n = (used.get(file(item)) ?? 0) + 1;
     used.set(file(item), n);
     return n <= limit;

@@ -3,6 +3,7 @@
  * 用于改动切分、排序、门槛或换模型前后的对比，不属于单元测试。用法（先在 desktop/ 运行 npm run build）：
  *   node eval/knowledge/run.mjs --models <目录> --label 改动后 [--dist <另一份 dist>] [--miss]
  *   node eval/knowledge/run.mjs --compare 改动前 改动后
+ * --holdout 改用留出的问题（holdout.txt），只在改动定下来以后跑，不要据此调参数。
  * 含义模型（约 23 MB）不存在时下载到 --models；省略 --models 时只测关键词。结果在 output/knowledge-eval/<label>.json。
  * 只衡量「资料有没有找到」，不衡量大模型最后答得对不对。
  */
@@ -22,7 +23,7 @@ const TOP = 8;
 
 if (args.includes("--compare")) {
   const [a, b] = args.slice(args.indexOf("--compare") + 1).map(name => JSON.parse(fs.readFileSync(path.join(out, name + ".json"), "utf8")));
-  if (a.version !== b.version) throw new Error("两次评测用的资料版本不同，不能比较");
+  if (a.version !== b.version) throw new Error("两次评测用的资料或问题不同，不能比较");
   for (const mode of Object.keys(b.modes)) {
     if (!a.modes[mode]) continue;
     const before = new Map(a.modes[mode].map(r => [r.question, r])), changed = b.modes[mode].filter(r => before.has(r.question) && before.get(r.question).found !== r.found);
@@ -89,7 +90,7 @@ function evidence(raw) {
   if (!texts[key].includes(text)) throw new Error("资料里没有这段原文：" + raw);
   return { key, test: value => value.includes(text) };
 }
-const cases = fs.readFileSync(path.join(here, "cases.txt"), "utf8").split("\n").filter(l => l.trim() && !l.startsWith("#")).map(line => {
+const cases = fs.readFileSync(path.join(here, args.includes("--holdout") ? "holdout.txt" : "cases.txt"), "utf8").split("\n").filter(l => l.trim() && !l.startsWith("#")).map(line => {
   const [group, question, terms, proof = ""] = line.split("|").map(s => s.trim());
   return { group, question, terms: terms.split(","), proof: proof ? proof.split(" ; ").map(evidence) : [] };
 });
@@ -136,14 +137,16 @@ db.close();
 /** 找到率：需要的证据全部出现在前 8 段。首位：第一段就是证据。 */
 function summary(rows) {
   const groups = Map.groupBy(rows.filter(r => r.group !== "没有"), r => r.group), answerable = rows.filter(r => r.group !== "没有"), none = rows.filter(r => r.group === "没有");
+  const mean = list => list.reduce((n, r) => n + r.returned, 0) / (list.length || 1);
   const rate = list => [list.filter(r => r.found).length / list.length, list.filter(r => r.first === 1).length / list.length];
-  return { groups: [...groups].map(([name, list]) => [name, list.length, ...rate(list)]), all: [answerable.length, ...rate(answerable)], none: none.reduce((n, r) => n + r.returned, 0) / (none.length || 1) };
+  return { groups: [...groups].map(([name, list]) => [name, list.length, ...rate(list)]), all: [answerable.length, ...rate(answerable)], some: mean(answerable), none: mean(none) };
 }
 function table(before, after) {
   const now = summary(after ?? before), old = after && summary(before), delta = (a, b) => old ? percent(a) + " →" + percent(b) : percent(b);
   now.groups.forEach(([name, n, found, first], i) => console.log(`  ${name.padEnd(4, "　")}${String(n).padStart(3)} 题  找到 ${delta(old?.groups[i][2], found)}  首位 ${delta(old?.groups[i][3], first)}`));
   console.log(`  ${"合计".padEnd(4, "　")}${String(now.all[0]).padStart(3)} 题  找到 ${delta(old?.all[1], now.all[1])}  首位 ${delta(old?.all[2], now.all[2])}`);
-  console.log(`  没有答案的问题平均返回 ${old ? old.none.toFixed(1) + " → " : ""}${now.none.toFixed(1)} 段`);
+  const noise = key => `${old ? old[key].toFixed(1) + " → " : ""}${now[key].toFixed(1)} 段`;
+  console.log(`  平均返回：有答案的 ${noise("some")}，没有答案的 ${noise("none")}`);
 }
 for (const [mode, rows] of Object.entries(results)) {
   console.log(`\n${mode}`); table(rows);
@@ -151,5 +154,5 @@ for (const [mode, rows] of Object.entries(results)) {
 }
 const label = option("label") ?? "latest";
 fs.mkdirSync(out, { recursive: true });
-fs.writeFileSync(path.join(out, label + ".json"), JSON.stringify({ version: VERSION, label, modes: results }, null, 1));
+fs.writeFileSync(path.join(out, label + ".json"), JSON.stringify({ version: VERSION + (args.includes("--holdout") ? "h" : ""), label, modes: results }, null, 1));
 console.log(`\n${keys.length} 份资料，${cases.length} 个问题，结果保存在 ${path.join(out, label + ".json")}`);

@@ -15,7 +15,7 @@ import { TierKeys } from "../engine/crypto.js";
 import { PictureGroups } from "./collections.js";
 import { normalPath } from "../assistant-access.js";
 import { READ_LIMIT } from "./originals.js";
-import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blocks, chunks, expand, fuse, inside, mergePages, normalize, rank, withHeaders, type Base, type Block, type Passage } from "./knowledge.js";
+import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blend, blocks, chunks, expand, fuse, inside, mergePages, normalize, plain, rank, withHeaders, type Base, type Block, type Passage } from "./knowledge.js";
 
 export type Kind = "image" | "text" | "pdf" | "epub" | "snapshot" | "archive" | "document" | "spreadsheet" | "presentation" | "audio" | "video";
 export type Source = { key: string; etag: string; size: number; kind: Kind; source: string; grid?: string | null;
@@ -1196,17 +1196,18 @@ export class Catalog {
   async passages(p: Policy, list: Base[], terms: string[], cancelled: () => boolean, vector?: Float32Array, exactOnly=false) {
     const visible = visibleAnalyzers(p);
     const units: { text: string; weight: number; idf: number }[] = [], scores = new Map<number, number>(), scope = this.baseScope(p, list);
+    // 全部查询词的分量，一处都没出现的词按最稀有计：用来判断关键词结果覆盖了多少。
+    let whole = 0;
+    const rarity = (n: number) => Math.log(1 + (Math.max(1,scope.cids.size) - n + 0.5) / (n + 0.5));
     for (const unit of exactOnly ? terms.map(t=>({text:normalize(t).trim(),weight:2})) : expand(terms)) {
-      const docs = this.candidates(unit.text);
-      if (!docs?.size) continue;
-      const matching = new Set<number>();
-      for (const doc of docs) {
+      const docs = this.candidates(unit.text), matching = new Set<number>();
+      for (const doc of docs ?? []) {
         if (doc<0 && scope.byFile.has(-doc)) matching.add(scope.byFile.get(-doc)!);
         if (doc>0 && scope.cids.has(Math.floor(doc/8)) && visible.has(ANALYZERS[doc%8])) matching.add(Math.floor(doc/8));
       }
-      const n=matching.size, total=Math.max(1,scope.cids.size);
-      if (!n) continue;
-      const idf = Math.log(1 + (total - n + 0.5) / (n + 0.5));
+      const n=matching.size, idf = rarity(n);
+      whole += unit.weight * idf;
+      if (!docs || !n) continue;
       units.push({ ...unit, idf });
       for (const doc of docs) {
         const key = doc<0 ? doc : Math.floor(doc/8);
@@ -1217,7 +1218,7 @@ export class Catalog {
       if (cancelled()) throw new Error("搜索已取消");
     }
     if (!units.length && !vector) return [];
-    const out:Found[] = [];
+    const out:(Found & {cover:number})[] = [];
     const byId = this.sql("SELECT * FROM files WHERE id=?");
     // 同内容的副本共享正文得分，文件名加分只算到命中的那条路径。先去重再取 120 份。
     const best = new Map<number,{id:number;score:number;order:number}>();
@@ -1237,21 +1238,23 @@ export class Catalog {
       if (!allowed(p,head.file) || !list.some(b=>inside(b,head.file.key))) continue;
       const name = normalize(head.file.key), bonus = units.reduce((v, u) => v + (name.includes(u.text) ? u.weight * u.idf * 0.5 : 0), 0);
       const found = rank(this.document(p, head.file), units);
-      for (const item of found) out.push({ ...item, score: item.score + bonus, file: head.file, revision: row.rev, state: row.state });
-      if (!found.length && bonus) out.push({ text: "", index: -1, score: bonus, named: true, file: head.file, revision: row.rev, state: row.state });
+      const cover = (text: string) => units.reduce((v, u) => v + (name.includes(u.text) || text.includes(u.text) ? u.weight * u.idf : 0), 0) / whole;
+      for (const item of found) out.push({ ...item, score: item.score + bonus, cover: cover(plain(item.text)), file: head.file, revision: row.rev, state: row.state });
+      if (!found.length && bonus) out.push({ text: "", index: -1, score: bonus, cover: cover(""), named: true, file: head.file, revision: row.rev, state: row.state });
     }
     out.sort((a, b) => Number(!!a.named)-Number(!!b.named) || b.score-a.score);
     // 只沾到一两个常见词的片段没有参考价值。
     const exact = out.filter(x => x.score >= out[0].score * 0.15).slice(0, 60);
-    if (!vector) return exact;
-    const semantic = await this.near(p,list,vector,cancelled);
+    const bare = ({cover:_cover,...item}: Found & {cover:number}): Found => item;
+    if (!vector) return exact.map(bare);
+    const semantic = (await this.near(p,list,vector,cancelled)).map(x => ({...x, cover:0}));
     // 同一份资料有真实原文时不再另给一个空的文件名引用。
     const identity=(file:Source)=>{
       const key=this.contentKey(file);
       return file.kind==="audio" || file.kind==="video" ? this.mediaKey(file,key) : key;
     };
     const content = new Set(semantic.map(x=>identity(x.file)));
-    return fuse([exact.filter(x=>!x.named || !content.has(identity(x.file))),semantic],x=>identity(x.file)).slice(0,60);
+    return blend(exact.filter(x=>!x.named || !content.has(identity(x.file))),semantic,x=>identity(x.file)).slice(0,60).map(bare);
   }
   /** 只在一个文件里查找：稀有度按这个文件的片段计数（书里到处出现的人名不占分），不限制每个文件的段数。 */
   async passagesIn(p: Policy, file: Source, terms: string[], cancelled: () => boolean, vector?: Float32Array, limit = 15): Promise<Found[]> {
