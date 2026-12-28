@@ -245,11 +245,19 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
         raise ToolError(PRIVATE_BLOCKED)
     if ctx.draw is None:
         raise ToolError("当前对话不能使用 AI 绘图")
-    operation = args.get("operation")
     prompt, path = _str(args, "prompt", limit=16000), _str(args, "path", limit=1024)
-    size, quality = args.get("size") or "auto", args.get("quality", "auto")
-    if operation not in ("generate", "edit") or not prompt or not isinstance(size, str) or size != "auto" and not image_caps.dimensions(size) or quality not in QUALITIES:
-        raise ToolError("请提供有效的绘图指令、尺寸和质量")
+    size, quality = args.get("size") or "auto", args.get("quality") or "auto"
+    # 有的聊天模型会漏填 operation：是否给了原图已经说明了意图，不必退回重来。
+    omitted = not args.get("operation")
+    operation = args.get("operation") or ("edit" if path else "generate")
+    # 逐项说明哪个参数不对。笼统的报错会让模型去改尺寸、删减用户的描述，却补不上真正缺的那一项。
+    problems = [text for bad, text in (
+        (operation not in ("generate", "edit"), "operation 只能是 generate（生成新图）或 edit（编辑原图）"),
+        (not prompt, "缺少 prompt（画面要求或编辑指令）"),
+        (not isinstance(size, str) or size != "auto" and not image_caps.dimensions(size), "size 应为「宽x高」，例如 1024x1536"),
+        (quality not in QUALITIES, f"quality 只能是 {'、'.join(QUALITIES)}")) if bad]
+    if problems:
+        raise ToolError("；".join(problems) + "。本次没有绘图，也没有发送给绘图服务，不是内容或长度的问题：只改正这些参数，其余保持不变再调用")
     if (operation == "edit") != bool(path):
         raise ToolError("编辑时必须指定一张原图，生成新图时请省略 path")
     caps = (ctx.drawing or {"generate": image_caps.UNKNOWN, "edit": image_caps.UNKNOWN})[operation]
@@ -279,7 +287,7 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
     # 渠道可能不按请求的尺寸返回，以图片文件里的宽高为准。
     actual = list(dict.fromkeys(filter(None, [item.pop("pixels", None) for item in attachments])))
     names = ["附件:" + item["name"] for item in attachments]
-    notes = []
+    notes = ["没有填写 operation，已按生成新图处理"] if omitted and not path else []
     if wanted not in ("auto", size):
         notes.append(f"模型不接受 {wanted}，已改用{'默认尺寸' if size == 'auto' else ' ' + size}")
     if quality != "auto" and quality != level:

@@ -88,7 +88,7 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 - 回归：`tests/test_assistant_steer.py`、`tests/test_assistant_loop.py`、`tests/test_assistant_providers.py`、`tests/test_assistant_thread_group.cjs`。
 
 - 知识库片段、阅读结果和文件列表带 `modified`（服务端的修改时间，旧桌面版同样有效）。资料冲突与表格的读法写在 `_KNOWLEDGE_VERSIONS`，普通与严格模式共用。
-- 严格知识库问答见设计 §49。knowledge_only 是主动选择的消息选项，不能放入 CAPABILITIES。工具注册与执行两处均限制为知识库只读工具。验证引用前不能流式输出正文。严格模式不可将以前轮次、摘要、图片和一般工具结果当成依据；以前的问答只经 `_earlier()` 作为理解追问的背景，用过其他工具或引用核对不上的回答不带入（设计 §54）。引用的 `quote` 是已遮蔽的片段文字，只供页面显示。回归见 test_assistant_desktop.py、test_assistant_planning.py 及 test_assistant_context.py。
+- 严格知识库问答见设计 §49。knowledge_only 是主动选择的消息选项，不能放入 CAPABILITIES。工具注册与执行两处均限制为知识库只读工具。验证引用前不能流式输出正文。严格模式不可将以前轮次、摘要、图片和一般工具结果当成依据；以前的问答只经 `_earlier()` 作为理解追问的背景，用过其他工具或引用核对不上的回答不带入（设计 §54）。引用的 `quote` 是已遮蔽的片段文字，只供页面显示。用户要求画图、整理文件等操作时，模型只回 `prompts.BEYOND_MARK`，由程序去掉标记并给出 `knowledge_only` 提示（设计 §55）；带标记的正文仍要核验引用。回归见 test_assistant_desktop.py、test_assistant_planning.py 及 test_assistant_context.py。
 
 - 助手设计 §50 的建议从宿主传入的知识库状态生成，仅编辑草稿。本轮来源只汇总成功工具的 citations 事件，按文件和版本去重。库名、部分可读、指定片段等字段均可缺省。不可用当前选库补写历史，文件名匹配不能计为正文。回归见 test_assistant_knowledge.cjs 与 test_assistant_desktop.py。
 

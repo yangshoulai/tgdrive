@@ -5,6 +5,7 @@ import json
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from tgdrive.assistant import prompts
 from tgdrive.assistant.config import LIMITS
 from tgdrive.assistant.planning import Plan, display_plan
 from tgdrive.assistant.providers import Reply, ToolCall
@@ -434,6 +435,40 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         messages = await run([Reply(tool_calls=[call("search_files", {})]), Reply(text="猜测 kb:deadbeef"), Reply(text="编造")])
         self.assertNotIn("猜测", "".join(messages))
         self.assertIn("没有足够", messages[-1])
+
+    async def test_knowledge_only_explains_requests_beyond_the_knowledge_base(self):
+        mark = prompts.BEYOND_MARK
+
+        async def run(replies):
+            service, state = self.fixture(replies)
+            state.environment = {"client": "desktop", "capabilities": ["knowledge"], "knowledge_only": True}
+            service.objects.head_object.return_value.etag = "current"
+            output = ToolOutput({"passages": [{"cite": "kb:1234abcd", "text": "租期三年"}]}, "命中",
+                                event={"type": "citations", "items": [{"id": "kb:1234abcd", "path": "资料/合同.pdf", "etag": "current"}]})
+            service._user_tools.return_value["knowledge_search"] = ToolSpec(
+                "knowledge_search", "查找知识库", "browse", "read", "查找", {"type": "object", "properties": {}}, AsyncMock(return_value=output))
+            service.trace.append(state.conversation_id, state.id, "user", {"text": "画四张图"})
+            with patch("tgdrive.assistant.service.knowledge.public_config", return_value={}):
+                await service._run(state)
+            self.assertEqual(state.status, "completed")
+            messages = service.trace.messages(state.conversation_id)
+            self.assertNotIn(mark, json.dumps(messages, ensure_ascii=False), "标记只给程序看")
+            return (service._model_call.await_count, [m["text"] for m in messages if m["role"] == "assistant"][-1],
+                    [m["text"] for m in messages if m["role"] == "event" and m["type"] == "knowledge_only"],
+                    [e["knowledge_verified"] for e in state.events if "knowledge_verified" in e])
+
+        # 只要求操作：不催它去查资料，不说成资料不足，也不计入核验统计。
+        self.assertEqual(await run([Reply(text=f"`{mark}`\n")]), (1, prompts.BEYOND_ONLY, [prompts.BEYOND_NOTICE], []))
+        # 同时问了资料：回答照常核验，再说明没做的部分。
+        search = Reply(tool_calls=[call("knowledge_search", {})])
+        self.assertEqual(await run([search, Reply(text=f"租期三年 `kb:1234abcd`。\n\n{mark}")]),
+                         (2, "租期三年 `kb:1234abcd`。", [prompts.BEYOND_NOTICE], [True]))
+        # 带标记也不能绕过核验。
+        count, text, notices, verified = await run([search, Reply(text=f"租期五年\n{mark}"), Reply(text="租期五年")])
+        self.assertEqual((count, notices, verified), (3, [prompts.BEYOND_NOTICE], [False]))
+        self.assertIn("没有足够", text)
+        # 没有标记时不出现提示。
+        self.assertEqual((await run([search, Reply(text="租期三年 `kb:1234abcd`")]))[2], [])
 
     async def test_truncated_reply_is_marked_and_not_rechecked(self):
         service, state = await self.run_fixture([Reply(text="我会继续处理剩下的", finish="length")])

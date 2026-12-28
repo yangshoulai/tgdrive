@@ -1158,7 +1158,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           ? knowledgeStarters(knowledge).map(({title,icon,text,description})=>({label:title,icon,description,onSelect:()=>appendSuggestion(text)}))
           : undefined}/>}
         {knowledge?.selected.length && config.knowledge_only ? <button type="button" className="assistant-local-search" aria-pressed={!!knowledge.only}
-          disabled={!!runId} title="只查所选知识库。本轮必须有可核验的正文引用，资料不足时会说明。" onClick={()=>knowledge.onOnly?.(!knowledge.only)}>仅依据知识库</button> : null}
+          disabled={!!runId} title="只查所选知识库，回答必须引用可核验的正文，资料不足时会说明。开着时不能画图、整理文件或上网。" onClick={()=>knowledge.onOnly?.(!knowledge.only)}>仅依据知识库</button> : null}
         {!!knowledge?.question?.count && <button className="assistant-local-search" type="button" title="取消本轮片段引用" onClick={knowledge.onClearQuestion}>{knowledge.question.count} 段引用 ×</button>}
         {!knowledge?.only && indexAccess !== undefined && <button type="button" className="assistant-local-search" aria-pressed={indexAccess} onClick={() => onIndexAccess?.(!indexAccess)}
           title={`按歌词、台词、正文、图片文字和画面查找这台电脑上已分析的文件，匹配的片段会发送给模型。\n${accessMode === "full" ? "完全访问：查询时不再询问" : "每个对话第一次查询时询问"}`}>

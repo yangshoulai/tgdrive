@@ -223,6 +223,30 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(image_caps.pixels(data), size)
             self.assertEqual(image_caps.fit("auto", manual, data), got, "编辑按原图比例")
 
+    async def test_missing_operation_is_inferred_and_bad_parameters_are_named(self):
+        def context():
+            return ToolContext(1, 2, "", Mock(), None, "files", "", {"max_calls": 4}, {}, read_only=True,
+                               draw=AsyncMock(return_value=([{"name": "b.png", "size": 1}], None)))
+        ctx = context()
+        output = await image_tools.image_generation(ctx, {"prompt": "海边", "size": "1024x1536", "quality": "high"})
+        self.assertEqual(output.event["operation"], "generate")
+        self.assertIn("已按生成新图处理", output.result["note"])
+        with patch.object(image_tools, "original", AsyncMock(return_value=PNG)):
+            output = await image_tools.image_generation(ctx, {"prompt": "改成蓝色", "path": "附件:a.png"})
+        self.assertEqual(output.event["operation"], "edit")
+        self.assertNotIn("operation", output.result.get("note", ""))
+        # 每次只点名真正不对的参数，并说明没有发出请求，避免模型去改无关的内容。
+        good = {"operation": "generate", "prompt": "海边", "size": "1024x1536"}
+        for change, named in (({"operation": "draw"}, "operation"), ({"prompt": " "}, "prompt"), ({"size": "竖图"}, "size"), ({"quality": "best"}, "quality")):
+            ctx = context()
+            with self.assertRaises(ToolError) as caught:
+                await image_tools.image_generation(ctx, {**good, **change})
+            text = str(caught.exception)
+            self.assertEqual([name for name in ("operation", "prompt", "size", "quality") if name in text], [named])
+            self.assertIn("没有发送给绘图服务", text)
+            ctx.draw.assert_not_awaited()
+            self.assertNotIn("image_calls", ctx.state, "不计入绘图次数")
+
     async def test_tool_follows_model_capabilities(self):
         from tgdrive.assistant.tools import TOOLS
         spec = TOOLS["image_generation"]
