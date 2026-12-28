@@ -8,7 +8,7 @@
 - `worker.ts`：工作线程。`full` 全量核对（间隔按文件数 30 分钟–6 小时，或上次中断时继续）、`changed` 登记待核对路径并由 `reconcile()` 处理（设计 §17.6）、`delta` 增量处理（服务器 `since` 清单 + `pending` 文件批量探测）、检索（按调用方 `ui`／`assistant` 分开计序号和快照）。
 - `controller.ts`（主进程）：会话与授权、清单请求、`localChanged()` 合并本机副本变化、助手工具、播放采样 `capture`。
 - `runtime.ts`：后台队列（解析、OCR、语音、视频采样、图像编码）与交互通道（检索的文字编码）。`inference.ts` 是 ONNX 子进程（请求带编号，每个模型各自常驻、闲置释放），`models.ts` 管理权重与 `verified.json`，四套模型是 `CLIP`、`MEANING`、`OCR`、`SPEECH`。
-- `ocr.ts`（PP-OCR 的检测后处理、裁正与解码）、`speech.ts`（断句、声学特征、解码与时间戳）：只有数组运算，模型由调用方传入，可以直接用 Node 测试（设计 §19、§20）。`media.ts`：用随附的 FFmpeg 读本机副本（内置字幕、解码声音），新增需要 FFmpeg 的分析用 `runMedia`。
+- `ocr.ts`（PP-OCR 的检测后处理、裁正与解码）、`speech.ts`（断句、声学特征、解码与时间戳）：只有数组运算，模型由调用方传入，可以直接用 Node 测试（设计 §19、§20）。`media.ts`：用随附的 FFmpeg 读本机副本（内置字幕、解码声音），新增需要 FFmpeg 的分析用 `runMedia`；写回多份输出时传 `outputs`（FFmpeg 不等回应就退出，不等齐会丢结果）。
 - `desktop/indexing/reader.js`、`documents.js`：沙箱解析器。确定性的解析失败回报 `{unsupported:true}`，只有超时和进程退出算失败。
 - 服务器：`client_cache.py` 的 `index_files`（`/api/user/v1/cache/index-files`，路径分页、路径核验、旧版 `since` 增量及按桶 `journal` 变更记录；`_index_kind` 细分 pdf／epub／snapshot／spreadsheet／presentation）。
 - 界面：`web/src/desktop/smart-index.tsx`（设置、检索页、`usePlaybackCapture`），播放采样经 `video.tsx` 的 `setPlaybackSampler`／`attachPlaybackSampler` 与播放窗口的 `video:sample`。

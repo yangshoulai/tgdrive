@@ -15,14 +15,16 @@ export type MediaOptions = { ffmpeg: string; copy: MediaSource; signal: AbortSig
 type Job = {
   /** 参数。输入是 base + "in"，写到 base + 名称 的输出交给 output。 */
   args: (base: string) => string[]; limit?: number; output?: (name: string, bytes: Buffer) => void;
+  /** 一共几份输出。FFmpeg 交完就退出、不等回应，要等这几份都收到才算结束。 */
+  outputs?: number;
   /** 标准输出。处理完一批才继续读，FFmpeg 会跟着等待。 */
   stdout?: (chunk: Buffer) => Promise<void>;
 };
 
 /** 返回退出码；中途让路时返回 null，取消时抛错。 */
-export async function runMedia({ ffmpeg, copy, signal, busy, timeout = 20 * 60_000 }: MediaOptions, { args, limit = 0, output, stdout }: Job): Promise<number | null> {
+export async function runMedia({ ffmpeg, copy, signal, busy, timeout = 20 * 60_000 }: MediaOptions, { args, limit = 0, output, outputs = 0, stdout }: Job): Promise<number | null> {
   const secret = "/" + randomUUID() + "/";
-  let yielded = false, received = 0;
+  let yielded = false, received = 0, stored = 0, arrived = () => {};
   const server = http.createServer((req, res) => { void serve(req, res).catch(() => res.destroy()); });
   const yieldNow = () => { yielded = true; kill(); };
   async function serve(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -49,6 +51,7 @@ export async function runMedia({ ffmpeg, copy, signal, busy, timeout = 20 * 60_0
       const chunks: Buffer[] = [];
       for await (const chunk of req) { if ((received += chunk.length) > limit) { req.destroy(); return; } chunks.push(chunk as Buffer); }
       output(name, Buffer.concat(chunks));
+      stored++; arrived();
       res.writeHead(200).end();
       return;
     }
@@ -75,6 +78,10 @@ export async function runMedia({ ffmpeg, copy, signal, busy, timeout = 20 * 60_0
       signal.throwIfAborted();
     }
     const code = await closed;
+    if (code === 0 && !yielded) for (const until = Date.now() + 5000; stored < outputs && Date.now() < until && !signal.aborted;) await new Promise<void>(resolve => {
+      const wake = setTimeout(resolve, 100);
+      arrived = () => { clearTimeout(wake); resolve(); };
+    });
     signal.throwIfAborted();
     return yielded ? null : code;
   } finally {
@@ -86,7 +93,7 @@ export async function runMedia({ ffmpeg, copy, signal, busy, timeout = 20 * 60_0
 /** 影片内置的文字字幕，转成 SRT。返回各字幕轨的内容；中途让路时返回 null，影片读不出来时抛错。tracks 是字幕轨里的序号。 */
 export async function extractSubtitles({ tracks, ...options }: MediaOptions & { tracks: number[] }): Promise<{ track: number; text: string }[] | null> {
   const outputs = new Map<string, Buffer>();
-  const code = await runMedia(options, { limit: 4 * 1024 ** 2, output: (name, bytes) => outputs.set(name, bytes),
+  const code = await runMedia(options, { limit: 4 * 1024 ** 2, outputs: tracks.length, output: (name, bytes) => outputs.set(name, bytes),
     args: base => tracks.flatMap(track => ["-map", `0:s:${track}`, "-c:s", "srt", "-f", "srt", "-method", "PUT", `${base}out${track}`]) });
   if (code === null) return null;
   if (code !== 0) throw new Error("读取内置字幕失败");

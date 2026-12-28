@@ -817,6 +817,11 @@ test("用随附的 FFmpeg 从完整副本读出内置字幕，开始播放时让
       assert.equal(await run({busy:()=>true}),null);
       await assert.rejects(run({signal:AbortSignal.abort()}));
       await assert.rejects(run({tracks:[7]}),/内置字幕/);
+      // 机器很忙时 FFmpeg 会在结果收完之前退出，不能因此少一条字幕。
+      for (let n=0;n<16;n+=4) {
+        const slow={...copy,read:async i=>{ setTimeout(()=>{const end=Date.now()+200;while(Date.now()<end);},n); return bytes.subarray(i*BLOCK_SIZE,(i+1)*BLOCK_SIZE); }};
+        assert.deepEqual((await run({copy:slow})).map(x=>x.track),[0,1]);
+      }
     } finally { delete process.env.http_proxy; }
   }
 });
