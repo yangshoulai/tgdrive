@@ -2,6 +2,12 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.80] - 2026-12-28
+
+适用于 [Tessera 2.37.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.37.0)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。撤销、媒体页、侧栏与空白页的改动随服务器更新生效，见服务器的更新记录。这一版还没有在 Windows 实机上操作验证。
+
+- Windows：刚写完的文件被杀毒软件或系统索引短暂占用时自动重试，不再因此保存失败，涉及设置、登录状态、本机存储、下载、待同步操作和文件夹同步。
+
 ## [1.0.0-beta.79] - 2026-12-28
 
 适用于 [Tessera 2.36.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.36.0)，服务器 2.20.0 及以上也可以使用，标明「需要新的服务器」的改动要更新服务器后才有。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上验证。
