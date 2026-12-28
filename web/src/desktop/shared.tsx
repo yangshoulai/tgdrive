@@ -111,7 +111,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
   let body;
   if (pagination.error) body = <EmptyState icon="alert" title="加载失败" description={pagination.error} action={<button type="button" className="dk-button" onClick={() => pagination.reload()}>重试</button>} />;
   else if (!pagination.page) body = <div className="dk-files-loading"><SkeletonRows rows={6} /></div>;
-  else if (!items.length) body = <EmptyState icon="globe" title="还没有分享" description="在文件或文件夹上右键「分享」，生成的链接会出现在这里。" />;
+  else if (!items.length) body = <EmptyState icon="globe" title="还没有分享" description="在文件或文件夹上右键「分享」，生成的链接会出现在这里。" action={<button type="button" className="dk-button" onClick={() => onOpenFolder("")}>去全部文件</button>} />;
   else body = <div className="dk-table dk-shared-table has-check" role="presentation">
     <div className="dk-thead" role="row">
       <span className="dk-th dk-col-check" role="columnheader">{pick.header}</span>

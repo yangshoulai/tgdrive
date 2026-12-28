@@ -66,7 +66,6 @@ textarea.input { height: auto; min-height: 80px; padding: 8px 10px; line-height:
  * 全应用只用这一种箭头；媒体库自带图标箭头的选择框去掉背景箭头，避免叠成两个。 */
 select.input, .dk-setting select { appearance: none; padding-left: 10px; padding-right: 30px; cursor: default;
   background-image: var(--select-arrow); background-position: var(--select-chevron-position); background-size: 5px 5px; background-repeat: no-repeat; }
-.library-collection-select > select.input { background-image: none; }
 .input-affix { border: 1px solid var(--control-line); border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: none; }
 .input-affix .input { border: 0; box-shadow: none; background-color: transparent; }
 .search-input { height: var(--h-md); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: none; }
@@ -349,6 +348,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
    与上方工具栏保持同样的距离，切换页面时位置一致。面板、抽屉和对话框里的空状态不受影响。 */
 .dk-content :is(.dk-files, .dk-page, .task-surface, .dk-transfer-section, .library-results, .sy-page) > .empty-state { margin-top: 12vh; padding-block: 0 var(--space-xl); }
 /* 空状态图标不加底框，只用较大的图标本身。 */
+.empty-art-card { background: var(--bg-raised); }
 .empty-icon { border: 0; border-radius: 0; background: none; color: var(--ink-3); }
 .empty-icon svg { width: 34px; height: 34px; stroke-width: 1.5; }
 .key-value dt { color: var(--ink-3); }

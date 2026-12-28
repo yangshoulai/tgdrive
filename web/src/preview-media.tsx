@@ -11,7 +11,7 @@ import { clockLabel, readResume, resumeEligible, writeResume } from "./media-res
 import { CAPTION_STEP } from "./preview-keys";
 import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem, type WindowMaximize } from "./ui";
 import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
-import { coverTint } from "./cover-tint";
+import { usePreviewCoverTint } from "./cover-tint";
 
 
 /** 播放与暂停使用圆角实心轮廓，其余控制保留线性图标。 */
@@ -320,37 +320,6 @@ function createAudioPlayer(url: string, events: AudioEvents): AudioPlayer {
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export const PreviewTintContext = createContext<string | undefined>(undefined);
-
-/** 从整张封面取色，让画布、弹框背景和最小化小窗使用同一个色调。 */
-export function usePreviewCoverTint(cover: string | undefined, name: string, fallback = coverTint(name)) {
-  const [sample, setSample] = useState<{ cover: string; color: string }>();
-  useEffect(() => {
-    if (!cover) return;
-    const image = new Image();
-    image.onload = () => {
-      const edge = 24;
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = edge;
-      const context = canvas.getContext("2d");
-      if (!context) return;
-      try {
-        context.drawImage(image, 0, 0, edge, edge);
-        const pixels = context.getImageData(0, 0, edge, edge).data;
-        let red = 0, green = 0, blue = 0, weight = 0;
-        for (let i = 0; i < pixels.length; i += 4) {
-          const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
-          // 透明像素不计，保留整张图的占比，同时减少大块黑白区域稀释色调。
-          const contribution = pixels[i + 3] * (.5 + (Math.max(r, g, b) - Math.min(r, g, b)) / 255);
-          red += r * contribution; green += g * contribution; blue += b * contribution; weight += contribution;
-        }
-        if (weight) setSample({ cover, color: `rgb(${Math.round(red / weight)} ${Math.round(green / weight)} ${Math.round(blue / weight)})` });
-      } catch { /* 封面不可读取像素时沿用宿主的回退色。 */ }
-    };
-    image.src = cover;
-    return () => { image.onload = null; };
-  }, [cover]);
-  return cover && sample?.cover === cover ? sample.color : fallback;
-}
 
 /** 唱片（网易云音乐式）：大唱片居中，封面占唱片约三分之二、外圈一圈黑色刻纹，唱针支点在唱片上方，播放时匀速转动，开始播放渐渐转起、暂停后慢慢停下；
  * 没有封面时标签是主题色。唱臂在点了播放后落到唱片上，暂停时抬起移开。唱片表面的高光不随唱片转动，转动才看得出来。减少动态效果时不转。 */

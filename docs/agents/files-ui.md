@@ -151,3 +151,4 @@ FileBrowser 的 lead 仅用于定位，anchor 用于 Shift 勾选，selected 表
 
 - 网页文件列表在列表视图请求 `previews=0`，不计算文件夹拼图。切到网格时通过 `POST /folders/previews` 按当前目录的文件夹分批补取，保留已有列表与滚动位置。桌面端继续随目录读取封面。网页缺封面的媒体由 `useVisibleCoverPriority` 观察当前行或网格项，优先处理可见及附近文件，再按原有每轮 200 项的后台队列继续。补取逻辑在 `folder-previews.ts`：一批最多 200 个，合并后继续取下一批，临时失败重试两次。`folder_previews` 为 undefined 表示这次没有读取，与空数组（没有封面）不同；列表视图发起的刷新晚于切换返回时，`reconcileFilePage` 的 `keepPreviews` 保留网格已有的封面。接口按目录里的原始键返回，跳过网页不接受的名称。回归：`tests/test_folder_previews.cjs`。
 - 应用内拖动文件的来源（网页 `user/files.tsx`、桌面 `desktop/files.tsx`）`effectAllowed` 必须是 `linkMove`：移动用 `move`，拖到侧栏「常用文件夹」固定用 `link`。两边对不上时浏览器不报错，只是不触发 `drop`，松手后没有任何反应。用 CDP 验证拖放时走 `Input.setInterceptDrags` 加 `Input.dispatchDragEvent`，合成的 `DragEvent` 测不出这个问题。
+- 桌面端撤销在 `web/src/desktop/undo.ts`（测试 `tests/test_desktop_undo.cjs`）：提示、⌘Z／Ctrl+Z 与「最近操作」共用 `Journal`，记录放在 `shell.tsx`（普通与私密各一份）。新增会移动或删除文件的入口时，把成功的结果整理成 `Change` 经 `undoable()` 记录，并用它返回的操作作提示按钮；会覆盖内容的操作不要记录。规则见 UX-CONTRACT.md「桌面端撤销」。

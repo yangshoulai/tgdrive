@@ -11,7 +11,7 @@ import { TypeIcon } from "./file-icon";
 import type { IndexInvoke } from "./index-info";
 import { Inspector } from "./inspector";
 import { localFetch, type LocalState } from "./native";
-import type { Change } from "./organize";
+import type { Change } from "./undo";
 
 export type FileDialog =
   | { kind: "rename"; entry: Entry }
@@ -31,8 +31,9 @@ export function FileDialogs({ dialog, show, close, prefix, entries, local, priva
   local: Record<string, LocalState>;
   privateSpace: boolean;
   indexInfo?: IndexInvoke;
-  /** 记入「最近操作」。平铺集合、私密空间与离线时不记录。 */
-  remember?: (entry: Change) => void;
+  /** 记入「最近操作」并返回提示里的「撤销」；离线时不记录，返回 undefined。 */
+  /** 记下可撤销的操作，返回提示里的「撤销」按钮。 */
+  remember: (entry: Change | null) => { label: string; onClick: () => void } | undefined;
   reload: () => Promise<void>;
   focusOn: (key: string) => void;
   open: (entry: Entry) => void;
@@ -64,8 +65,8 @@ export function FileDialogs({ dialog, show, close, prefix, entries, local, priva
           if (entries.some(item => item.key === target)) throw new Error("这个位置已有同名项目");
           const result = await api.moveFile(entry.key, target, "skip");
           if (!result.moved || result.skipped) throw new Error("这个位置已有同名项目");
-          if (entry.kind === "file") remember?.({ title: "重命名", time: Date.now(), items: [{ from: entry.key, to: target, etag: entry.file.etag }] });
-          toast.success(`已重命名为「${value}」`); dismiss();
+          const record = { title: "重命名", time: Date.now(), items: entry.kind === "file" ? [{ from: entry.key, to: target, etag: entry.file.etag }] : [], folders: entry.kind === "folder" ? [{ from: entry.key, to: target }] : [] };
+          toast.success(`已重命名为「${value}」`, remember(record)); dismiss();
           await reload(); focusOn(target);
         }} />;
     }

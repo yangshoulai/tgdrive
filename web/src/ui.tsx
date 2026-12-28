@@ -2,7 +2,7 @@
 import { Children, Fragment, cloneElement, createContext, isValidElement, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type CSSProperties, type KeyboardEventHandler, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { BRAND, TAGLINE } from "./brand";
-import { base as markBase, markUrl, tiles as markTiles } from "./brand-mark.js";
+import { base as markBase, fold, markUrl, plane, tiles as markTiles, wing } from "./brand-mark.js";
 import { FILE_PAGE_SIZES } from "./pagination";
 import { fadeOut } from "./overlay-leave";
 
@@ -1180,7 +1180,7 @@ export function ContextMenu({ items, label, x, y, onClose, className, beside, in
 
 /* ---------- 全局提示 ---------- */
 
-type ToastAction = { label: string; onClick: () => void };
+export type ToastAction = { label: string; onClick: () => void };
 type Toast = { id: number; tone: "success" | "error" | "info"; message: string; action?: ToastAction };
 let toasts: Toast[] = [];
 const listeners = new Set<(items: Toast[], incoming?: Toast) => void>();
@@ -1257,6 +1257,8 @@ function statusToast(key: string, message: string) {
 }
 export const toast = {
   dismiss: dismissToast,
+  /** 提示里的操作已经在别处完成（如用快捷键撤销），撤下那条提示。 */
+  withdraw: (action: ToastAction) => dismissToasts(toasts.filter(item => item.action === action).map(item => item.id)),
   status: statusToast,
   success: (message: string, action?: ToastAction) => pushToast("success", message, action),
   error: (message: string, action?: ToastAction) => pushToast("error", message, action),
@@ -1394,12 +1396,24 @@ export function Notice({ tone = "info", icon, role, className = "", children }: 
   return <div className={`${base} ${className}`.trim()} role={role ?? (tone === "danger" ? "alert" : undefined)}>{glyph && <Icon name={glyph} size={16} />}<div className="notice-body">{children}</div></div>;
 }
 
-/** 空状态。页面级用默认尺寸；面板、弹窗与设置分组里用 compact（更小的内边距，左对齐的图标与文字）。 */
+/** 页面级空状态的插图：品牌的四块拼片散开着、等内容来拼好，前面的卡片上是当前页面的图标。只作装饰。 */
+function EmptyArt({ icon }: { icon: IconName }) {
+  return <span className="empty-art" aria-hidden="true">
+    <svg viewBox="0 0 160 104" width="160" height="104">
+      <g className="empty-art-tile is-mint" transform="translate(5 -4) rotate(-9 31 69)"><path d={markTiles[1]} /></g>
+      <g className="empty-art-tile is-sky" transform="translate(56 -6) rotate(8 69 69)"><path d={markTiles[2]} /></g>
+      <g className="empty-art-plane" transform="translate(50 -10) rotate(5 69 31)"><path d={plane} /><path className="is-wing" d={wing} /><path className="is-fold" d={fold} /></g>
+    </svg>
+    <span className="empty-art-card"><Icon name={icon} size={26} /></span>
+  </span>;
+}
+
+/** 空状态。页面级用默认尺寸，带品牌插图；读取失败和需要留意的情况只用图标，不加装饰。面板、弹窗与设置分组里用 compact（更小的内边距，左对齐的图标与文字）。 */
 export function EmptyState({ headingId, icon = "folder", tone = icon === "alert" ? "danger" : "neutral", title, description, action, compact = false }: { headingId?: string; icon?: IconName; tone?: "neutral" | "warning" | "danger"; title: string; description?: ReactNode; action?: ReactNode; compact?: boolean }) {
   const alert = tone === "danger" ? "alert" : undefined;
   return (
     <div className={`empty-state${compact ? " is-compact" : ""}${tone === "neutral" ? "" : ` tone-${tone}`}`}>
-      <span className="empty-icon"><Icon name={icon} size={22} /></span>
+      {compact || tone !== "neutral" ? <span className="empty-icon"><Icon name={icon} size={22} /></span> : <EmptyArt icon={icon} />}
       {headingId ? <h2 id={headingId}>{title}</h2> : <h3>{title}</h3>}
       {description && <p role={alert}>{description}</p>}
       {!description && alert && <span className="sr-only" role={alert}>{title}</span>}

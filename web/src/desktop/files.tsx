@@ -30,7 +30,8 @@ import type { IndexInvoke } from "./index-info";
 import { listKeyTarget } from "./list-select";
 import { localAvailable, runLocalAction, useLocalStates } from "./local";
 import { copyExternalLink, isDesktopShell, isMac, keyHint, localStore, platform, tesseraLink, useOnline, writeClipboard } from "./native";
-import { Organize, type Change, type OrganizeTool } from "./organize";
+import { Organize, type OrganizeTool } from "./organize";
+import { movedChange, type Change, type Journal } from "./undo";
 import { QuickLook } from "./quicklook";
 import { downloadEntries, openWithApp } from "./transfers";
 
@@ -44,7 +45,8 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   onPlayback?: (state: PreviewPlayback) => void;
   /** 有时显示这个集合而不是 prefix 文件夹。 */
   externalFolder?: string | null;
-  journal?: { entries: Change[]; update: (fn: (items: Change[]) => Change[]) => void };
+  /** 可撤销的操作。私密空间有自己的一份，锁定时清空。 */
+  journal: Journal;
   source?: FileSource;
   view: ViewMode;
   /** 网格封面边长（px），由外壳的大小滑块决定。 */
@@ -85,9 +87,16 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   const privateSpace = api.isPrivatePath(prefix);
   const [organize, setOrganize] = useState<{ tool: OrganizeTool; files: api.FileItem[]; folder: string }>();
   const existingNames = useMemo(() => organize?.tool === "batch" ? entries.map(entry => entry.key) : [], [organize, entries]);
-  const changes = journal?.entries ?? [];
-  const remember = (entry: Change) => journal?.update(old => [entry, ...old].slice(0,20));
-  const forget = (entry: Change) => journal?.update(old => old.filter(item => item !== entry));
+  const changes = journal.entries;
+  const remember = (entry: Change) => journal.update(old => [entry, ...old].slice(0,20));
+  const forget = (entry: Change) => journal.update(old => old.filter(item => item !== entry));
+  /** 离线排队的操作还没有执行，不能撤销（§4.9 [2]）。 */
+  const undoable = (entry: Change | null) => {
+    if (!entry || !online) return undefined;
+    entry.action = { label: "撤销", onClick: () => journal.undo(entry) };
+    remember(entry);
+    return entry.action;
+  };
   useEffect(() => { setOrganize(undefined); }, [prefix, source?.id]);
   // 与网页端相同的批量操作：压缩、解压、公开分享、加入歌单、媒体库收录、移入或移出私密空间。
   const playlistAdding = useAddToPlaylist();
@@ -406,13 +415,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
       const message = targets.length === 1 ? `已将「${entryName(targets[0])}」移到回收站` : `已将 ${targets.length} 项移到回收站`;
       // 离线排队时还没有回收站编号，不能撤销（§4.9 [2]）。
       if (!items.length) { toast.success(`${message}，联网后同步`); return; }
-      const record = { title: "移到回收站", time: Date.now(), items: [], trash: items.map(item => item.id) };
-      if (!source && !privateSpace) remember(record);
-      toast.success(message, {
-        label: "撤销",
-        onClick: () => void api.restoreTrash(items.map(item => item.id)).then(() => { forget(record); toast.success("已撤销删除"); return load(true); }).then(onChanged)
-          .catch(reason => toast.error(api.errorMessage(reason, "撤销失败，请稍后重试"))),
-      });
+      toast.success(message, undoable({ title: "移到回收站", time: Date.now(), items: [], trash: items.map(item => item.id), ...(privateSpace ? { root: api.PRIVATE_PREFIX } : {}) }));
     } catch (reason) { toast.error(api.errorMessage(reason, "删除失败，请稍后重试")); }
   }
   const requestTrash = (targets: Entry[]) => {
@@ -423,12 +426,10 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     const items = targets.map(target => ({ from: target.key, to: destination + entryName(target) + (target.kind === "folder" ? "/" : "") }));
     try {
       const result = await api.moveFiles(items, conflict);
-      toast.success(result.skipped ? `已移动 ${result.moved} 项，跳过 ${result.skipped} 项同名项目` : `已移动 ${result.moved} 项`);
-      if (!source && !privateSpace && conflict === "skip" && online && result.results) {
-        const keys = new Map(targets.flatMap(t => t.kind === "file" ? [[t.key,t.file.etag] as const] : []));
-        const moved = result.results.flatMap(r => r.moved && r.to && keys.has(r.from) ? [{from:r.from, to:r.to, etag:keys.get(r.from)!}] : []);
-        if (moved.length) remember({ title: "移动文件", time: Date.now(), items: moved });
-      }
+      // 覆盖同名文件的移动不能撤销：原来的文件已经被替换。
+      const record = conflict === "overwrite" || !result.results ? null
+        : movedChange("移动", targets.map(target => ({ key: target.key, etag: target.kind === "file" ? target.file.etag : undefined })), result.results);
+      toast.success(result.skipped ? `已移动 ${result.moved} 项，跳过 ${result.skipped} 项同名项目` : `已移动 ${result.moved} 项`, undoable(record));
       closeDialog("move"); setSelected(new Set());
       await load(true); onChanged();
     } catch (reason) { toast.error(api.errorMessage(reason, "移动失败，请稍后重试")); }
@@ -474,7 +475,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     if (entry && !selected.has(entry.key)) { setLead(entry.key); targets = [entry]; }
     if (!entry) targets = [];
     const { items, single, share, external, files, audio, remuxable, multiVolume } = entryMenu(targets, {
-      privateSpace, source, externalFolder, online, local, journal: Boolean(journal), canAsk: Boolean(onAsk), indexed: Boolean(indexActions), knowledge: Boolean(indexActions?.onKnowledge), readable: !loading && !error });
+      privateSpace, source, externalFolder, online, local, journal: !source, canAsk: Boolean(onAsk), indexed: Boolean(indexActions), knowledge: Boolean(indexActions?.onKnowledge), readable: !loading && !error });
     const choose = (choice: string | null) => {
       if (!choice || !surface.current || (privateSpace && (!access || access !== api.getPrivateAccess() || Date.now() >= api.getPrivateAccessExpires()))) return;
       switch (choice) {
@@ -806,7 +807,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     {playlistAdding.dialog}
     {libraryPolicy.dialog}
     {dialog && <FileDialogs dialog={dialog} show={setDialog} close={closeDialog} prefix={prefix} entries={entries} local={local} privateSpace={privateSpace}
-      indexInfo={indexActions?.info} remember={!source && !privateSpace && online ? remember : undefined}
+      indexInfo={indexActions?.info} remember={undoable}
       reload={() => load(true)} focusOn={focusOn} open={entry => { if (surface.current) open(entry); }} onAsk={onAsk && askSelected}
       move={move} trash={trash} shared={file => applyShares([file])} updatePreview={preview.update} onOpenFolder={onOpenFolder}
       onTransferred={() => { setSelected(new Set()); void load(true); onChanged(); }} />}

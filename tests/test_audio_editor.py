@@ -262,7 +262,7 @@ class AudioEditorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((json.loads(data)["albums"][0]["album"], json.loads(data)["albums"][0]["artist"]), ("编辑专辑", "编辑歌手"))
         await self.wait(await self.start(self.scope, info.key, {"etag": info.etag, "fields": {"album": "", "artist": ""}}))
         status, _, data = await client.request("GET", "/api/user/v1/library/albums", headers=auth)
-        self.assertEqual(json.loads(data)["albums"][0]["album"], "")
+        self.assertEqual((json.loads(data)["albums"], json.loads(data)["folders"][0]["count"]), ([], 1))
 
     async def test_edit_keeps_chinese_in_legacy_mp3_tags(self):
         path = self.sample("mp3")

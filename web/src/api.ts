@@ -621,7 +621,7 @@ export const libraryFolders = (view: "photos" | "videos" | "books", q = "", sign
 /** 一张专辑：标签里专辑名相同的歌曲（不区分艺人）；album 为 "" 的一项是没有专辑的歌曲。samples 按曲目号排在最前的 4 首。 */
 export type LibraryAlbum = { album: string; count: number; size: number; duration: number; latest: number; artist: string | null; year: string | null; samples: LibraryItem[] };
 export const libraryAlbums = (q = "", signal?: AbortSignal, collection: LibraryCollection = "included") =>
-  request<{ albums: LibraryAlbum[]; truncated: boolean }>(`/api/user/v1/library/albums?${new URLSearchParams({ q, collection })}`, { signal });
+  request<{ albums: LibraryAlbum[]; /** 没有专辑的歌曲，按所在文件夹分组。 */ folders: LibraryFolder[]; truncated: boolean }>(`/api/user/v1/library/albums?${new URLSearchParams({ q, collection })}`, { signal });
 /** Telegram 交互机器人（用户）：available 为管理员已启用；link 是当前账号绑定的私聊与它的设置（保存位置、下载提醒）。 */
 export type TelegramLink = { tg_username: string | null; tg_name: string | null; folder: string; effective_folder: string; folder_follows_inbox: boolean; notify: boolean; created_at: number };
 export type TelegramStatus = { available: boolean; bot_username: string | null; assistant: boolean; link: TelegramLink | null };

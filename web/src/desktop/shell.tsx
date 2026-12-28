@@ -35,7 +35,7 @@ import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-p
 import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { coverQueue, gridCovers } from "./cover-cache";
-import type { Change } from "./organize";
+import { undoChange, type Change, type Journal } from "./undo";
 import { releaseWorkspaceMemory } from "./resource-status";
 import { localAvailable, localImageCopies, useMediaBadges, useStoreUsage } from "./local";
 import { ServerLocked, activeDownloads, activeUploads, openWithApp, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
@@ -97,7 +97,7 @@ const DesktopMedia = memo(MediaLibraryView);
 export function DesktopShell({ session, origin, onLogout, onSessionChange, externalFolder }: { externalFolder?: string | null; session: api.Session; origin?: string | null; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
   const owner = origin ? JSON.stringify([origin, session.username]) : session.username;
   const { place, section, back, forward, previousPrefix, navigate, moveHistory, paths, tab, newTab, selectTab, closeTab } = useWorkspacePlaces(owner);
-  const [changes, setChanges] = useState<Change[]>([]);
+  const [changes, setChanges] = useState<Change[]>([]), [privateChanges, setPrivateChanges] = useState<Change[]>([]);
   // 助手的桌面端执行（§7.8）：上报能力、执行下载／本机存储／传输工具、渲染桌面卡片。
   // 助手的上传卡片：用户选好文件后走与工具栏相同的上传流程（upload 在下面定义，回调执行时已经可用）。
   // 智能索引总开关（按设备，默认关闭）：关闭时不显示入口，也不向主进程发任何索引请求。
@@ -406,6 +406,39 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     document.addEventListener("keydown", travel, true);
     return () => document.removeEventListener("keydown", travel, true);
   }, [moveHistory]);
+  // 撤销最近一次移动、重命名或删除（undo.ts）。私密空间单独记录，锁定时清空，名称不会出现在普通空间的提示里。
+  const undoing = useRef(false);
+  const journalOf = (entries: Change[], update: Journal["update"]): Journal => ({ entries, update, undo: entry => {
+    if (undoing.current) return;
+    if (!online) { toast.info("离线时不能撤销，联网后再试"); return; }
+    undoing.current = true;
+    void undoChange(entry).then(({ message, rest }) => {
+      update(old => old.flatMap(item => item === entry ? rest ? [rest] : [] : [item]));
+      if (entry.action) toast.withdraw(entry.action);
+      toast.success(message);
+      setRevision(value => value + 1); refreshUsage();
+    }, reason => { update(old => old.filter(item => item !== entry)); toast.error(api.errorMessage(reason, "撤销失败，文件保持现状")); })
+      .finally(() => { undoing.current = false; });
+  } });
+  const journal = journalOf(changes, setChanges), privateJournal = journalOf(privateChanges, setPrivateChanges);
+  useEffect(() => { if (!privateUnlocked) setPrivateChanges([]); }, [privateUnlocked]);
+  const undoLast = useRef<() => boolean>(() => false);
+  undoLast.current = () => {
+    const current = section === "private" ? privateJournal : journal, entry = current.entries[0];
+    if (!entry) return false;
+    current.undo(entry); return true;
+  };
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.key.toLowerCase() !== "z" || !(isMac ? event.metaKey : event.ctrlKey) || event.shiftKey || event.altKey) return;
+      // 输入框、弹窗、播放器和助手里保留文字编辑自己的撤销。
+      if (document.querySelector(".modal-backdrop:not(.is-minimized), .menu")
+        || event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input, textarea, select, [role=textbox], .assistant-drawer"))) return;
+      if (event.repeat || undoLast.current()) event.preventDefault();
+    };
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  }, []);
   // 没有应用外壳（在浏览器里调试 /desktop/）时，用键盘快捷键代替菜单栏。
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -432,6 +465,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       { key: "shared", label: "我的分享", icon: "globe" }, { key: "inbox", label: "收件箱", icon: "box" }, { key: "trash", label: "回收站", icon: "trash" },
       { key: "private", label: "私密空间", icon: privateUnlocked ? "unlock" : "lock" },
     ] },
+    { label: "搜索与问答", items: [
+      ...(indexOn ? [{ key: "index" as const, label: "智能索引", icon: "search" as const }] : []),
+      ...(knowledge.on ? [{ key: "knowledge" as const, label: "知识库", icon: "graduation" as const }] : []),
+    ] },
     { label: "媒体", items: [
       { key: "music", label: "音乐", icon: "music" }, { key: "photos", label: "相册", icon: "image" }, { key: "videos", label: "影视", icon: "film" }, { key: "books", label: "书籍", icon: "book" },
     ] },
@@ -439,8 +476,6 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       { key: "uploads", label: "传输", icon: "upload", count: (transfersActive + pendingChanges) || undefined, live: transfersActive > 0 },
       ...(syncSetting ? [{ key: "sync" as const, label: "同步", icon: "refresh" as const, count: syncState.attention || undefined, live: syncState.running > 0 }] : []),
       { key: "downloads", label: "下载任务", icon: "link", count: downloadsActive || undefined, live: downloadsActive > 0 },
-      ...(indexOn ? [{ key: "index" as const, label: "智能索引", icon: "search" as const }] : []),
-      ...(knowledge.on ? [{ key: "knowledge" as const, label: "知识库", icon: "graduation" as const }] : []),
       ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const, count: storeActive || undefined, live: storeActive > 0 }] : []),
       { key: "archives", label: "压缩与解压", icon: "archive", count: archivesActive || undefined, live: archivesActive > 0 },
     ] },
@@ -453,6 +488,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       hint: item.private ? "私密空间" : `/${item.path}`, run: () => navigate(item.private ? "private" : "files", item.path) })),
     ...(canDropFiles ? [{ id: "act:upload", label: "上传文件", group: "操作", icon: "upload" as const, run: () => chooseUpload(uploadTarget) }] : []),
     ...(assistantAvailable ? [{ id: "act:assistant", label: "文件助手", group: "操作", icon: "sparkle" as IconName, hint: keyHint("J"), run: toggleAssistant }] : []),
+    // 关闭时侧栏没有入口，从命令面板也能找到开关。
+    ...(appSettings && folderSync && syncSetting === false ? [{ id: "act:sync", label: "文件夹同步", group: "操作", icon: "refresh" as const, hint: "在设置里启用", run: () => void appSettings?.open("sync") }] : []),
     ...(appSettings ? [
       { id: "act:account", label: "账号与安全", group: "操作", icon: "user" as const, run: () => void appSettings?.open("account") },
       { id: "act:keys", label: "访问密钥", group: "操作", icon: "key" as const, run: () => void appSettings?.open("keys") },
@@ -520,15 +557,15 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       reason => toast.error(api.errorMessage(reason, "无法读取文件信息")));
   };
   const indexActions = indexOn ? { onSearch: searchIndex, onKnowledge: knowledge.on ? createBase : undefined, info: knowledge.invoke } : undefined;
-  const browserProps = { externalFolder, view, gridSize: GRID_SIZES[gridStep], revision, filterHost, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
+  const browserProps = { externalFolder, view, gridSize: GRID_SIZES[gridStep], revision, filterHost, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage, journal };
   const folderProps = (prefix: string) => ({ previousPrefix, onChooseUpload: () => chooseUpload(prefix),
     onUploadMenu: () => void uploadMenu(prefix), onDropFiles: (transfer: DataTransfer) => void dropUpload(transfer, prefix) });
   // 媒体的详情页（文件夹、专辑、歌单）由集合页头给出路径与标题，工作区不再显示自己的页头。
   const mediaDetail = (section === "music" || section === "photos" || section === "videos" || section === "books")
-    && (place.prefix.startsWith("/") || place.prefix.startsWith("playlist:"));
+    && (place.prefix.startsWith("/") || place.prefix.startsWith("playlist:") || place.prefix.startsWith("folder:"));
   let content: ReactNode;
   switch (section) {
-    case "files": content = <FileBrowser journal={{entries:changes,update:setChanges}} key={place.prefix} {...browserProps} {...folderProps(place.prefix)} indexActions={indexActions} prefix={place.prefix} reveal={reveal} onRevealed={() => setReveal(null)} onOpenFolder={openFolder}
+    case "files": content = <FileBrowser key={place.prefix} {...browserProps} {...folderProps(place.prefix)} indexActions={indexActions} prefix={place.prefix} reveal={reveal} onRevealed={() => setReveal(null)} onOpenFolder={openFolder}
       onAsk={assistantAvailable ? askAssistant : undefined} />; break;
     case "share": content = <SharePage key={place.prefix} token={place.prefix} openInApp={false} />; break;
     case "recent": case "starred": content = <FileBrowser key={section} {...browserProps} indexActions={indexActions} prefix="" source={section === "recent" ? RECENT_SOURCE : STARRED_SOURCE}
@@ -539,7 +576,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     case "trash": content = <DesktopTrash onChanged={refreshUsage} onOpenFolder={openFolder} onStats={reportPage} />; break;
     case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage}
       autoUnlock={false} renderLocked={value => <DesktopPrivateGate {...value} />}
-      renderFiles={value => <FileBrowser key={`${value.access}:${value.prefix}`} {...browserProps} {...folderProps(value.prefix)} prefix={value.prefix} onPlayback={value.onPlayback} onOpenFolder={path => navigate("private", path)} />}
+      renderFiles={value => <FileBrowser key={`${value.access}:${value.prefix}`} {...browserProps} journal={privateJournal} {...folderProps(value.prefix)} prefix={value.prefix} onPlayback={value.onPlayback} onOpenFolder={path => navigate("private", path)} />}
       renderTrash={openTrashed => <DesktopTrash root={api.PRIVATE_PREFIX} onChanged={refreshUsage} onOpenFolder={openTrashed} onStats={reportPage} />} />; break;
     case "music": case "photos": case "videos": case "books":
       content = <DesktopMedia key={section + String(session.unlocked)} view={section} place={place.prefix} onPlace={openMedia} onOpenLocation={openFolder}

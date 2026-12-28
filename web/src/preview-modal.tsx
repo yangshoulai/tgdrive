@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import * as api from "./api";
 import { readPreviewText, TEXT_PREVIEW_LIMIT, type PreviewText } from "./preview-data";
 import { encodeText } from "./text-encoding";
-import { MediaPreview, MinimizedPlayback, PreviewCachedContext, PreviewMenuContext, PreviewTintContext, usePreviewCoverTint, type AssetLoader, type AudioVolume, type DesktopAudioActions, type MediaProgress, type MediaState, type PlaybackControls, type PlaybackProps, type VideoSizeSource } from "./preview-media";
+import { MediaPreview, MinimizedPlayback, PreviewCachedContext, PreviewMenuContext, PreviewTintContext, type AssetLoader, type AudioVolume, type DesktopAudioActions, type MediaProgress, type MediaState, type PlaybackControls, type PlaybackProps, type VideoSizeSource } from "./preview-media";
+import { usePreviewCoverTint } from "./cover-tint";
 import { coverTint } from "./cover-tint";
 import { PlaylistPanel, usePreviewPlaylist, type PlaybackMode, type PreviewNav, type PreviewStrip } from "./preview-playlist";
 import { ImageViewer } from "./preview-image";

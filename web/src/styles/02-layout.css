@@ -41,6 +41,16 @@
 .empty-icon > svg { width: 32px; height: 32px; stroke-width: 1.4; }
 /* 只有空状态时不画外框。 */
 :is(.file-surface:has(> .empty-state:only-child), .panel:not(:has(> .panel-header)):has(> .panel-body > .empty-state:only-child)) { border-color: transparent; background: none; }
+/* 品牌拼片插图：浅底色块不抢标题，深浅色都由令牌混合。 */
+.empty-art { position: relative; display: grid; width: 160px; height: 104px; margin-bottom: 4px; place-items: center; }
+.empty-art > svg { position: absolute; inset: 0; }
+.empty-art-tile.is-mint { fill: color-mix(in srgb, var(--series-3) 26%, var(--surface-sunken)); }
+.empty-art-tile.is-sky { fill: color-mix(in srgb, var(--series-1) 20%, var(--surface-sunken)); }
+.empty-art-plane { fill: color-mix(in srgb, var(--series-4) 52%, var(--surface-sunken)); }
+.empty-art-plane > .is-wing { fill: color-mix(in srgb, var(--series-4) 24%, var(--surface)); }
+.empty-art-plane > .is-fold { fill: color-mix(in srgb, var(--series-4) 70%, var(--ink-2)); }
+.empty-art-card { position: relative; display: grid; width: 60px; height: 60px; margin-top: 6px; place-items: center; border-radius: 18px 18px 8px 18px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line), var(--shadow-sm); color: var(--ink-2); }
+.empty-art-card > svg { stroke-width: 1.5; }
 .empty-state :is(h2, h3) { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; letter-spacing: var(--tracking-display); }
 .empty-state p { max-width: 42ch; color: var(--ink-3); font-size: var(--text-sm); line-height: var(--leading-relaxed); overflow-wrap: anywhere; }
 .empty-action { margin-top: 8px; max-width: 100%; }

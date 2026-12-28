@@ -147,11 +147,12 @@ function readLocation(): { section: Section; prefix: string } {
   // 任务中心：本机缓存页的 prefix 字段沿用为标签名（?view=cache&tab=files）。
   if (view === "cache") return { section: "cache", prefix: params.get("tab") === "files" ? "files" : "" };
   // 媒体库：prefix 字段沿用为打开的一组，前面加 "/" 与「未打开」区分——相册、影视是文件夹（?view=photos&folder=… ，根目录为空值），
-  // 音乐是专辑（?view=music&album=… ，无专辑为空值）；音乐的歌单标签是 "playlists"（?view=music&tab=playlists），
+  // 音乐是专辑（?view=music&album=…），没有专辑的歌曲按文件夹打开，记成 "folder:<路径>"（?view=music&folder=…）；音乐的歌单标签是 "playlists"（?view=music&tab=playlists），
   // 打开一个歌单是 "playlist:<编号>"（?view=music&playlist=…）。
   if (view === "photos" || view === "videos" || view === "music" || view === "books") {
     if (view === "music" && /^\d+$/.test(params.get("playlist") ?? "")) return { section: view, prefix: `playlist:${params.get("playlist")}` };
     if (view === "music" && params.get("tab") === "playlists") return { section: view, prefix: "playlists" };
+    if (view === "music" && params.has("folder")) return { section: view, prefix: `folder:${params.get("folder")}` };
     const key = view === "music" ? "album" : "folder";
     return { section: view, prefix: params.has(key) ? `/${params.get(key)}` : "" };
   }
@@ -170,6 +171,7 @@ function sectionUrl(section: Section, prefix = "") {
   if (section === "cache" && prefix === "files") params.set("tab", prefix);
   if (section === "music" && prefix === "playlists") params.set("tab", "playlists");
   else if (section === "music" && prefix.startsWith("playlist:")) params.set("playlist", prefix.slice(9));
+  else if (section === "music" && prefix.startsWith("folder:")) params.set("folder", prefix.slice(7));
   else if (isMediaSection(section) && prefix) params.set(section === "music" ? "album" : "folder", prefix.slice(1));
   const query = params.toString();
   return query ? `/?${query}` : "/";

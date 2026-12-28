@@ -201,7 +201,8 @@ function DownloadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clear())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
       <TaskTable label="下载任务" batch={transferBatch(filter.shown, false)} scope={filter.scope} sortKey="downloads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <LoadingState label="正在读取传输记录…" /> : !filter.counts.all
-        ? <EmptyState icon="download" title="还没有下载" description="右键选择「下载」保存到本机，文件夹结构会保留。" />
+        ? <EmptyState icon="download" title="还没有下载" description="右键选择「下载」保存到本机，文件夹结构会保留。"
+          action={<button type="button" className="dk-button" onClick={() => onOpenFolder("")}>去全部文件</button>} />
         : <p className="dk-task-none">没有符合条件的下载。</p>} />
       {filter.pager}
     </section>
@@ -279,7 +280,8 @@ function UploadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (n:
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clearUploads?.())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
       <TaskTable label="上传任务" batch={transferBatch(filter.shown.filter(task => unlocked || !task.private), true)} scope={filter.scope + unlocked} sortKey="uploads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <LoadingState label="正在读取传输记录…" /> : !filter.counts.all
-        ? <EmptyState icon="upload" title="还没有上传" description="拖入文件或文件夹即可上传。重启后自动续传。" />
+        ? <EmptyState icon="upload" title="还没有上传" description="拖入文件或文件夹即可上传。重启后自动续传。"
+          action={<button type="button" className="dk-button" onClick={() => onOpenFolder("")}>去全部文件</button>} />
         : <p className="dk-task-none">没有符合条件的上传。</p>} />
       {filter.pager}
     </section>

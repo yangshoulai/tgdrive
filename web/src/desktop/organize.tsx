@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { baseName, parentPath } from "../files";
+import { keyHint } from "./native";
+import { changeCount, undoChange, type Change } from "./undo";
 import { LoadingState, Button, Icon, Modal, formatBytes, formatDateTime, toast } from "../ui";
 
 export type OrganizeTool = "batch" | "duplicates" | "versions" | "history";
-export type RenameRecord = api.VersionedMove;
-export type Change = { title: string; time: number; items: RenameRecord[]; trash?: string[] };
 const names = { batch: "批量重命名", duplicates: "查找重复文件", versions: "文件版本", history: "最近操作" };
 const stem = (name: string) => {
   const dot = name.lastIndexOf(".");
@@ -50,7 +50,6 @@ export function Organize({ tool, files, targets, existing, history, onClose, onR
   const [number, setNumber] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [limit, setLimit] = useState(50);
-  const [confirm, setConfirm] = useState<Change>();
   const mounted = useRef<HTMLDivElement>(null);
   const csrf = useRef(api.getCsrf());
   const active = () => !!mounted.current && csrf.current === api.getCsrf();
@@ -105,19 +104,11 @@ export function Organize({ tool, files, targets, existing, history, onClose, onR
     return `已重命名 ${done.length} 项，跳过 ${plan.length - done.length} 项` + (failed ? `，其中 ${failed} 项已变化或无法处理` : "");
   }
   async function undo(entry: Change) {
-    if (entry.trash) {
-      await api.restoreTrash(entry.trash);
-      forget(entry);
-      return "已还原，同名文件将保留两份";
-    }
-    const result = await api.moveChecked(entry.items.map(({from,to,etag}) => ({ from: to, to: from, etag })));
+    const { message, rest } = await undoChange(entry);
     if (!active()) return "";
-    const done = new Set(result.results.filter(r => r.moved && !r.skipped && !r.error).map(r => r.from));
-    if (!done.size) throw new Error("文件已变化或原位置不可用，未覆盖同名文件。");
     forget(entry);
-    const rest = entry.items.filter(item => !done.has(item.to));
-    if (rest.length) remember({ ...entry, items: rest });
-    return `已撤销 ${done.size} 项，跳过 ${rest.length} 项`;
+    if (rest) remember(rest);
+    return message;
   }
   async function copy(source: api.FileItem) {
     const stamp = new Date().toISOString().replace(/\D/g,"").slice(0,14);
@@ -174,12 +165,12 @@ export function Organize({ tool, files, targets, existing, history, onClose, onR
         </div>)}{more(versions.length)}</div>
       </>}
       {tool === "history" && <>
-        <p>仅列出本次登录期间普通文件夹内可撤销的操作，最多保留 20 条。撤销时跳过同名文件。</p>
+        <p>本次登录期间移动、重命名和删除的记录，最多 20 条。也可以按 {keyHint("Z")} 撤销最近一次。撤销时跳过同名文件。</p>
         {!history.length && <p>还没有可撤销的操作。</p>}
         <div className="dk-organize-list">{history.map((entry,i) => <div key={i}>
-          <span title={entry.items.slice(0,10).map(item=>item.from + " → " + item.to).join("\n")}>{entry.title} · {entry.trash?.length ?? entry.items.length} 项
+          <span title={[...entry.items, ...entry.folders ?? []].slice(0,10).map(item=>item.from + " → " + item.to).join("\n")}>{entry.title} · {changeCount(entry)} 项
             {entry.items.length > 0 && <small style={{display:"block",overflow:"hidden",textOverflow:"ellipsis"}}>{entry.items[0].from} → {entry.items[0].to}</small>}</span><small>{new Date(entry.time).toLocaleTimeString()}</small>
-          <button type="button" className="dk-button" disabled={busy} onClick={() => confirm === entry ? void run(() => undo(entry)) : setConfirm(entry)}>{confirm === entry ? "确认撤销" : "撤销"}</button>
+          <button type="button" className="dk-button" disabled={busy} onClick={() => void run(() => undo(entry))}>撤销</button>
         </div>)}</div>
       </>}
       {error && <p role="alert">{error}</p>}

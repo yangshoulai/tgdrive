@@ -1091,39 +1091,47 @@ class UserApi:
             group["samples"] = [next(values) for _ in range(size)]
 
     async def library_albums(self, token: str, query: str = "", collection: str = "included") -> dict[str, object]:
-        """音乐按专辑归类：标签里专辑名相同的歌曲为一张专辑（不区分艺人），没有专辑的歌曲合为 album 为空串的一项（排在最后）。
+        """音乐按专辑归类：标签里专辑名相同的歌曲为一张专辑（不区分艺人）；没有专辑的歌曲在 folders 里按所在文件夹分组。
         每张专辑给出数量、大小、总时长、艺人（只有一位时，否则为「多位艺人」）与按曲目号排在最前的 4 首（第一首的封面作专辑封面）。"""
-        account, _, source, joins, sql, args = self._library_filter(token, "music", query, collection)
+        account, base, source, joins, sql, args = self._library_filter(token, "music", query, collection)
         bucket_id = account.bucket_id
         limit = self.LIBRARY_FOLDER_LIMIT
 
         def read():
             return self.objects.metadata.db.execute(
                 f"WITH media AS MATERIALIZED (SELECT o.key AS key, o.size AS size, o.modified_at AS modified_at, {self._ALBUM_SQL} AS album, "
+                f"CASE WHEN {self._ALBUM_SQL}='' THEN {self._FOLDER_SQL} ELSE '' END AS folder, "
                 f"nullif(trim(coalesce({self._field_sql('artist')},'')),'') AS artist, {self._field_sql('year')} AS year, "
                 f"coalesce(json_extract(f.auto_fields,'$.duration'), 0) AS duration, {self._TRACK_SQL} AS track_no FROM {source} {joins} WHERE {sql}), "
-                "albums AS MATERIALIZED (SELECT album, count(*) AS total, sum(size) AS bytes, sum(duration) AS seconds, max(modified_at) AS latest, "
+                "grouped AS MATERIALIZED (SELECT album, folder, count(*) AS total, sum(size) AS bytes, sum(duration) AS seconds, max(modified_at) AS latest, "
                 "min(artist) AS artist_first, max(artist) AS artist_last, max(year) AS album_year "
-                "FROM media GROUP BY album ORDER BY album='', album LIMIT ?), "
-                "ranked AS (SELECT key, album, row_number() OVER (PARTITION BY album ORDER BY track_no, key) AS rank FROM media) "
-                "SELECT x.*, g.* FROM ranked r JOIN albums g ON g.album=r.album JOIN objects x ON x.bucket_id=? AND x.key=r.key "
-                "WHERE r.rank<=4 ORDER BY g.album='', g.album, r.rank",
+                "FROM media GROUP BY album, folder), "
+                # 专辑与文件夹各取前 limit 项，专辑很多时也不会挤掉没有专辑的歌曲。
+                "albums AS MATERIALIZED (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY album='' ORDER BY album, folder) AS position FROM grouped) WHERE position<=?), "
+                "ranked AS (SELECT key, album, folder, row_number() OVER (PARTITION BY album, folder ORDER BY track_no, key) AS rank FROM media) "
+                "SELECT x.*, g.* FROM ranked r JOIN albums g ON g.album=r.album AND g.folder=r.folder JOIN objects x ON x.bucket_id=? AND x.key=r.key "
+                "WHERE r.rank<=4 ORDER BY g.album='', g.album, g.folder, r.rank",
                 (*args, limit + 1, bucket_id)).fetchall()
         rows = await self.objects.metadata.run_in_thread(read)
-        groups: dict[str, dict[str, object]] = {}
-        samples: dict[str, list] = {}
+        albums: dict[str, dict[str, object]] = {}
+        folders: dict[str, dict[str, object]] = {}
+        samples: tuple[dict[str, list], dict[str, list]] = ({}, {})
         for row in rows:
-            name = row["album"]
+            loose = not row["album"]
+            groups, name = (folders, row["folder"][len(base):]) if loose else (albums, row["album"])
             if name not in groups:
-                artist = row["artist_first"] if row["artist_first"] == row["artist_last"] else "多位艺人"
-                groups[name] = {"album": name, "count": row["total"], "size": row["bytes"] or 0, "duration": row["seconds"] or 0,
-                                "latest": row["latest"], "artist": artist, "year": row["album_year"]}
-                samples[name] = []
-            samples[name].append(row)
-        truncated = len(groups) > limit
-        albums = list(groups.values())[:limit]
-        self._attach_samples(albums, samples, "album")
-        return {"albums": albums, "truncated": truncated}
+                groups[name] = {"path" if loose else "album": name, "count": row["total"], "size": row["bytes"] or 0,
+                                "duration": row["seconds"] or 0, "latest": row["latest"]}
+                if not loose:
+                    artist = row["artist_first"] if row["artist_first"] == row["artist_last"] else "多位艺人"
+                    groups[name].update(artist=artist, year=row["album_year"])
+                samples[loose][name] = []
+            samples[loose][name].append(row)
+        truncated = max(len(albums), len(folders)) > limit
+        named, loose_folders = list(albums.values())[:limit], list(folders.values())[:limit]
+        self._attach_samples(named, samples[0], "album")
+        self._attach_samples(loose_folders, samples[1], "path")
+        return {"albums": named, "folders": loose_folders, "truncated": truncated}
 
     # ---------- 星标 ----------
 

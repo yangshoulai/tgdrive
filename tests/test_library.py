@@ -189,14 +189,17 @@ class LibraryTests(unittest.TestCase):
         self.put("b/3.mp3", b"ID3" + b"\x03" * 64, "audio/mpeg")
         self.put("c/loose.mp3", b"ID3" + b"\x04" * 64, "audio/mpeg")
         self.put("c/blank.mp3", b"ID3" + b"\x05" * 64, "audio/mpeg")
+        self.put("根目录.mp3", b"ID3" + b"\x06" * 64, "audio/mpeg")
         self.tag("b/2.mp3", album="精选", artist="甲", track="2/10", duration=30.0)
         self.tag("a/1.mp3", album=" 精选 ", artist="乙", track="1", duration=40.0)
         self.tag("b/3.mp3", album="林间", artist="甲")
         self.tag("c/blank.mp3", album="", title="空专辑")
         body = self.get("/api/user/v1/library/albums")
         self.assertFalse(body["truncated"])
-        self.assertEqual([(item["album"], item["count"]) for item in body["albums"]], [("林间", 1), ("精选", 2), ("", 2)],
-                         "同名专辑（去掉首尾空白）合为一张，不区分艺人；没有专辑的歌曲合为一项排在最后")
+        self.assertEqual([(item["album"], item["count"]) for item in body["albums"]], [("林间", 1), ("精选", 2)],
+                         "同名专辑（去掉首尾空白）合为一张，不区分艺人；没有专辑的歌曲不在专辑里")
+        self.assertEqual([(item["path"], item["count"]) for item in body["folders"]], [("", 1), ("c/", 2)], "没有专辑的歌曲按所在文件夹分组")
+        self.assertEqual([item["key"] for item in body["folders"][1]["samples"]], ["c/blank.mp3", "c/loose.mp3"])
         album = body["albums"][1]
         self.assertEqual([item["key"] for item in album["samples"]], ["a/1.mp3", "b/2.mp3"], "按曲目号排列，第一首作封面")
         self.assertEqual((album["artist"], album["duration"]), ("多位艺人", 70.0))
@@ -204,7 +207,11 @@ class LibraryTests(unittest.TestCase):
         keys, _ = self.page("music", extra="&album=" + quote("精选"))
         self.assertEqual(sorted(keys), ["a/1.mp3", "b/2.mp3"])
         keys, _ = self.page("music", extra="&album=")
-        self.assertEqual(keys, ["c/blank.mp3", "c/loose.mp3"], "空专辑名与没有标签记录的歌曲都在「无专辑」里")
+        self.assertEqual(keys, ["c/blank.mp3", "c/loose.mp3", "根目录.mp3"], "空专辑名与没有标签记录的歌曲都算没有专辑")
+        keys, _ = self.page("music", extra="&album=&folder=" + quote("c/"))
+        self.assertEqual(keys, ["c/blank.mp3", "c/loose.mp3"], "可以只列一个文件夹里没有专辑的歌曲")
+        keys, _ = self.page("music", extra="&album=&folder=")
+        self.assertEqual(keys, ["根目录.mp3"])
 
     def test_music_search_matches_path_and_tags(self):
         self.put("music/b.mp3", b"ID3" + b"\x00" * 64, "audio/mpeg")
