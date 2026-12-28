@@ -44,7 +44,8 @@ test("两台电脑自动同步：新建、修改、删除都会到另一边", as
   fs.rmSync(path.join(a.root, "报告.docx"));
   await until(() => !fs.existsSync(path.join(b.root, "报告.docx")), "删除传到第二台");
   assert.deepEqual(b.trashed, ["报告.docx"]);
-  const { activity } = await b.host.detail(second);
+  // 文件先移走，记录随后才写。
+  const { activity } = await until(async () => { const detail = await b.host.detail(second); return detail.activity.length > 2 && detail; }, "删除写进活动记录");
   assert.deepEqual(activity.map(item => item.kind), ["trash-local", "upload", "download"]);
   assert.ok(!JSON.stringify([a.logs, b.logs]).includes("报告"), "日志不含文件名");
 });
