@@ -70,6 +70,8 @@ export class SyncEngine {
   private ignore: Ignore | null = null;
   private progress: Progress = { phase: "checking", done: 0, total: 0, bytes: 0, totalBytes: 0, uploads: 0 };
   private prepared = false;
+  /** 连续被判为「又有变化」、但两边其实都没变的文件：次数到了就列为没能同步，不再当作普通重试。 */
+  private readonly stuck = new Map<string, { mark: string; count: number }>();
 
   constructor(private readonly options: EngineOptions) {
     this.state = new State(options.db);
@@ -330,6 +332,7 @@ export class SyncEngine {
     const pathCollisions = new Set(options.mode === "upload-only" ? [] : [...state.remote.keys()].filter(key => (state.remoteDirs.has(key + "/") || implied.has(key + "/")) && !swapped(key)));
     for (const key of pathCollisions) issues.push({ path: key, kind: "name", message: "云端同时存在同名文件和文件夹，这台电脑无法同时保存" });
     for (const key of this.failures.keys()) if (!fileKeys.has(key) && !folderKeys.has(key)) this.failures.delete(key);
+    for (const key of this.stuck.keys()) if (!fileKeys.has(key) && !folderKeys.has(key)) this.stuck.delete(key);
     const usable = (key: string) => {
       if (ignore.ignored(key) || blocked(key) || pathCollisions.has(key.replace(/\/$/, ""))) return false;
       const failed = this.failures.get(key);
@@ -483,12 +486,22 @@ export class SyncEngine {
     this.failures.set(key, { count, at: Date.now() + (this.options.backoff ?? BACKOFF)(count), issue: { path: key, kind: error.kind, message: error.message } });
   }
 
+  /** 同一个文件连续三次失败，而本机和云端都还是原来的样子：说明原因并隔一会儿再试。 */
+  private repeated(key: string, plan: Plan, error: Stale): boolean {
+    const entry = plan.scan.files.get(key), mark = `${entry ? `${entry.size}/${entry.mtime}/${entry.ctime}` : ""}|${this.state.remote.get(key)?.etag ?? ""}`, seen = this.stuck.get(key);
+    const count = seen?.mark === mark ? seen.count + 1 : 1;
+    this.stuck.set(key, { mark, count });
+    if (count < 3) return false;
+    this.fail(key, new Blocked("failed", error.message === new Stale().message ? "多次尝试都没能同步，稍后重试" : error.message));
+    return true;
+  }
+
   private async apply(plan: Plan, signal?: AbortSignal): Promise<{ done: number; stale: number }> {
     let done = 0, stale = 0, stop: unknown = null;
     const attempt = async (key: string, run: () => Promise<unknown>) => {
       if (stop) return;
-      try { signal?.throwIfAborted(); await run(); done++; this.failures.delete(key); } catch (error) {
-        if (error instanceof Stale) { stale++; return; }
+      try { signal?.throwIfAborted(); await run(); done++; this.failures.delete(key); this.stuck.delete(key); } catch (error) {
+        if (error instanceof Stale) { if (!this.repeated(key, plan, error)) stale++; return; }
         const code = signal?.aborted ? undefined : (error as NodeJS.ErrnoException)?.code;
         if (error instanceof Blocked) this.fail(key, error);
         // 单个文件的磁盘错误不影响其他文件；空间不足已经在 disk.ts 里转为暂停。

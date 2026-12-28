@@ -121,12 +121,15 @@ export class Cloud {
     for (let attempt = 0; ; attempt++) {
       const start = await fresh();
       const response = await this.send(`/content?path=${encodeURIComponent(key)}`, { method: "GET", signal,
-        headers: { "x-tessera-background": "cache", ...(start ? { range: `bytes=${start}-`, "if-range": `"${remote.etag}"` } : {}) } });
+        // 从头下载也用分段读取：反向代理压缩文本时会改写或去掉 ETag，就认不出是不是这个版本了。
+        headers: { "x-tessera-background": "cache", "accept-encoding": "identity", ...(remote.size ? { range: `bytes=${start}-`, "if-range": `"${remote.etag}"` } : {}) } });
       if (response.status === 404) { await response.body?.cancel(); throw new Stale(); }
       if (!response.ok) await this.fail(response);
-      if ((response.headers.get("etag") ?? "").replace(/^W\//, "").replace(/"/g, "") !== remote.etag) { await response.body?.cancel(); throw new Stale(); }
+      if ((response.headers.get("etag") ?? "").replace(/^W\//, "").replace(/"/g, "").replace(/[-;](?:gzip|br|zstd|deflate)$/, "") !== remote.etag) {
+        await response.body?.cancel(); throw new Stale("云端返回的版本与清单不一致，可能是反向代理改写了内容");
+      }
       try {
-        const append = response.status === 206;
+        const append = start > 0 && response.status === 206;
         if (response.body) await pipeline(Readable.from(this.metered(Readable.fromWeb(response.body as never), this.down)), fs.createWriteStream(file, { flags: append ? "a" : "w" }), { signal });
         else await fs.promises.writeFile(file, "");
         const size = (await fs.promises.stat(file)).size;

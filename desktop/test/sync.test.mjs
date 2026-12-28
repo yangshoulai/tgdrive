@@ -561,3 +561,28 @@ test("在每一步强制结束进程，重启后结果与不中断相同", async
     await Promise.all(Array.from({ length: 4 }, async () => { for (let kill; (kill = queue.shift());) { const { local, remote } = await scenario(mode, kill); assert.deepEqual({ local, remote }, { local: expected.local, remote: expected.remote }, `${mode} 第 ${kill} 步`); } }));
   }
 });
+
+test("反向代理压缩文本并改写版本号时照常下载；版本始终对不上时说明是哪个文件，不一直显示等待", async t => {
+  const a = setup(t), { cloud } = a, upstream = cloud.upstream;
+  cloud.put("work/长文档.md", "正文".repeat(5000));
+  // 与常见代理一致：普通请求会被压缩，版本号加后缀或去掉；分段读取原样返回。
+  let rewrite = etag => etag.replace(/"$/, '-gzip"'), always = false, asked = 0;
+  cloud.upstream = async (route, init = {}) => {
+    const response = await upstream(route, init);
+    if (!route.includes("/content")) return response;
+    asked++;
+    const headers = new Headers(init.headers);
+    if (!always && (headers.has("range") || /identity/.test(headers.get("accept-encoding") ?? ""))) return response;
+    const out = new Headers(response.headers), etag = rewrite(out.get("etag")); if (etag) out.set("etag", etag); else out.delete("etag");
+    return new Response(response.body, { status: response.status, headers: out });
+  };
+  a.restart();
+  await a.sync(); assert.equal(a.tree()["长文档.md"], "正文".repeat(5000)); assert.equal(asked, 1);
+  // 连分段读取也改写：后缀认得出来，去掉版本号的认不出来。
+  always = true; cloud.put("work/二.md", "第二份"); await a.sync(); assert.equal(a.tree()["二.md"], "第二份");
+  rewrite = () => ""; cloud.put("work/三.md", "第三份"); cloud.put("work/四.txt", "第四份");
+  const outcome = await a.sync("attention");
+  assert.deepEqual(outcome.issues.map(item => [item.path, item.kind]).sort(), [["三.md", "failed"], ["四.txt", "failed"]]);
+  assert.match(outcome.issues[0].message, /版本与清单不一致/); assert(outcome.next, "稍后还会重试");
+  always = false; await a.sync(); assert.equal(a.tree()["三.md"], "第三份"); assert.equal(a.tree()["四.txt"], "第四份");
+});
