@@ -7,6 +7,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { replaceSync } from "./replace.js";
 
 /** 启动与外壳必需的接口：断网时返回最近一次的结果。只放只读、与账号有关的少量接口。 */
 export const RECORD_PATHS = new Set(["/api/auth/v1/me", "/api/user/v1/usage", "/api/user/v1/favorites"]);
@@ -219,7 +220,7 @@ export class OfflineShelf {
   private write(file: string, data: Buffer) {
     const temp = file + ".tmp";
     fs.writeFileSync(temp, data);
-    fs.renameSync(temp, file);
+    replaceSync(temp, file);
   }
 }
 

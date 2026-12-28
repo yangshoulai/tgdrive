@@ -6,6 +6,7 @@
 // 登录过期或又断网时停下，下次再试。私密空间、分享、公开、助手不排队（路由不同，这里不接）。
 import fs from "node:fs";
 import path from "node:path";
+import { replaceSync } from "./replace.js";
 
 export const PENDING_ROUTES = new Set(["/api/user/v1/move", "/api/user/v1/trash", "/api/user/v1/folders"]);
 
@@ -189,7 +190,7 @@ export class PendingQueue {
       fs.mkdirSync(path.dirname(this.options.file), { recursive: true });
       const temp = this.options.file + ".tmp";
       fs.writeFileSync(temp, JSON.stringify(this.ops));
-      fs.renameSync(temp, this.options.file);
+      replaceSync(temp, this.options.file);
     } catch { /* 下次再写 */ }
   }
 }

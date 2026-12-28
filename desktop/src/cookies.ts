@@ -5,6 +5,7 @@
 import { safeStorage } from "electron";
 import fs from "node:fs";
 import path from "node:path";
+import { replace } from "./replace.js";
 
 export type CookieEntry = { name: string; value: string; path: string; expires: number | null };
 type Entry = CookieEntry;
@@ -99,7 +100,7 @@ export class CookieJar {
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
       const temp = file + ".tmp";
       await fs.promises.writeFile(temp, data, { mode: 0o600 });
-      await fs.promises.rename(temp, file);
+      await replace(temp, file);
     });
     this.writing = write.catch(error => console.error("保存 Cookie 失败", error));
     return write;

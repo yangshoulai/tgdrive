@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Upstream } from "./engine/keys.js";
 import type { Verifier } from "./verifier.js";
+import { replaceSync } from "./replace.js";
 
 export type BiometricLoginOptions = {
   file: string;
@@ -160,7 +161,7 @@ export class BiometricLogin {
     fs.mkdirSync(path.dirname(this.options.file), { recursive: true });
     const temp = this.options.file + ".tmp";
     fs.writeFileSync(temp, JSON.stringify({ items }), { mode: 0o600 });
-    fs.renameSync(temp, this.options.file);
+    replaceSync(temp, this.options.file);
   }
 
   private async account(): Promise<Account & { csrf: string } | null> {

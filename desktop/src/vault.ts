@@ -8,6 +8,7 @@ import type { Vault } from "./engine/keys.js";
 import { atomicWrite, type Protection } from "./open-storage.js";
 import { TierKeys } from "./engine/crypto.js";
 import { checkFile } from "./local-paths.js";
+import { replace } from "./replace.js";
 
 /** 本机编辑草稿必须能跨退出登录恢复，且不能降级为明文或 Linux 的固定密码。 */
 export async function editProtection(accountDir: string): Promise<Protection> {
@@ -51,7 +52,7 @@ export function fileVault(file: string): Vault {
       const data = await safeStorage.isAsyncEncryptionAvailable() ? await safeStorage.encryptStringAsync(text) : Buffer.from(text, "utf8");
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
       await fs.promises.writeFile(file + ".tmp", data, { mode: 0o600 });
-      await fs.promises.rename(file + ".tmp", file);
+      await replace(file + ".tmp", file);
     },
   };
 }

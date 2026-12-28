@@ -12,6 +12,7 @@ import { checkPair, overlaps, type Pair } from "./pairs.js";
 import type { Activity } from "./state.js";
 import { sameStamp, type Issue, type Mode, type PauseReason, type Stamp } from "./types.js";
 import { Watcher } from "./watcher.js";
+import { replaceSync } from "../replace.js";
 
 export type Draft = Pick<Pair, "local" | "remote" | "mode"> & Partial<Pick<Pair, "propagateDeletes" | "rules" | "gitignore">> & { /** 改由当前账号同步：从其他账号的列表里移除与它重叠的文件夹。 */ takeover?: boolean };
 export type Patch = Partial<Pick<Pair, "mode" | "propagateDeletes" | "rules" | "gitignore">>;
@@ -267,7 +268,7 @@ export class SyncHost {
   /** 两边的文件都不动，只去掉原账号的同步记录与文件夹里的标记。 */
   private async takeOver(local: string) {
     for (const { folder, file, pairs, hit } of [...this.foreign(local)]) {
-      fs.writeFileSync(file + ".tmp", JSON.stringify(pairs.filter(item => !hit.includes(item)), null, 2)); fs.renameSync(file + ".tmp", file);
+      fs.writeFileSync(file + ".tmp", JSON.stringify(pairs.filter(item => !hit.includes(item)), null, 2)); replaceSync(file + ".tmp", file);
       for (const item of hit) {
         await new Disk(item.local, item.id, this.options.trash).forget().catch(() => undefined);
         for (const suffix of ["", "-wal", "-shm", "-journal"]) fs.rmSync(path.join(folder, item.id + ".sqlite" + suffix), { force: true });
@@ -285,7 +286,7 @@ export class SyncHost {
       fs.renameSync(this.file, this.file + ".broken"); this.options.log?.("warn", "同步列表损坏，已重新建立"); return [];
     }
   }
-  private save() { fs.writeFileSync(this.file + ".tmp", JSON.stringify(this.pairs, null, 2)); fs.renameSync(this.file + ".tmp", this.file); }
+  private save() { fs.writeFileSync(this.file + ".tmp", JSON.stringify(this.pairs, null, 2)); replaceSync(this.file + ".tmp", this.file); }
   private db(id: string) { return path.join(this.options.dir, id + ".sqlite"); }
   private wipe(id: string) { for (const suffix of ["", "-wal", "-shm", "-journal"]) fs.rmSync(this.db(id) + suffix, { force: true }); }
   private start(pair: Saved) {

@@ -1,5 +1,5 @@
 /**
- * 文件夹同步（docs/folder-sync-design.md §12，实验功能）：同步在主进程的工作线程里进行，这里只有列表、添加向导、详情与设置。
+ * 文件夹同步（docs/folder-sync-design.md §12）：同步在主进程的工作线程里进行，这里只有列表、添加向导、详情与设置。
  * 本机路径只能由系统窗口选择，页面拿到的是一次性凭据。
  */
 import { createContext, useContext, useEffect, useMemo, useState } from "react";

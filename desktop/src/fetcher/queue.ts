@@ -18,6 +18,7 @@ import { Cancelled, type Fetcher } from "./http.js";
 import { Tickets, loadPlaylist, parseInput, type DownloadType, type Logins, type ParseResult, type PlatformSource } from "./probe.js";
 import type { YtDlp } from "./ytdlp.js";
 import { filename, requestAt, type FetchRequest } from "./request.js";
+import { replace } from "../replace.js";
 
 export const PRIVATE_PREFIX = ".tgdrive/private/";
 const MARGIN = 64 * 1024 * 1024;
@@ -685,7 +686,7 @@ export class FetchQueue {
       if (pending) saveBlocks(pending);
     });
     const converted = await this.defragmentDownload(task, file, size, signal);
-    await fs.promises.rename(converted ?? file, this.outputPath(task));
+    await replace(converted ?? file, this.outputPath(task));
     if (converted) await fs.promises.rm(file, { force: true });
     const final = converted ? (await fs.promises.stat(this.outputPath(task))).size : size;
     this.update(task.id, { size: final, bytes: final, blocks: null });
@@ -847,7 +848,7 @@ export class FetchQueue {
       this.progress(task.id, delta);
       if (progress.total && Date.now() - last > 1000) { last = Date.now(); this.update(task.id, { size: progress.total, bytes: progress.downloaded }); }
     }, source.publicApi);
-    await fs.promises.rename(file, this.outputPath(task));
+    await replace(file, this.outputPath(task));
     const size = (await fs.promises.stat(this.outputPath(task))).size;
     // 下载完成后不再保留 Cookie。
     this.update(task.id, { size, bytes: size, platform: this.seal(JSON.stringify({ ...source, cookies: null })) });

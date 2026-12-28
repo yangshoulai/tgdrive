@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { checkFile, directoryUnder, removeFile } from "../local-paths.js";
 import { cause, type IndexLog } from "./log.js";
+import { replace, replaceSync } from "../replace.js";
 
 const encoder = "https://huggingface.co/felixdu/chinese-clip-vit-base-patch16-onnx/resolve/47080d16c631d8416d2e6b155c59f8fd2c322e98/cn_clip_";
 export const models = {
@@ -64,7 +65,7 @@ export async function verifyModel(dir: string, name: string, signal?: AbortSigna
     const next = { ...readStamp(dir), [name]: { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino, digest: spec.digest } };
     const tmp = path.join(dir, STAMP + "." + randomUUID());
     fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 });
-    fs.renameSync(tmp, path.join(dir, STAMP));
+    replaceSync(tmp, path.join(dir, STAMP));
   } catch { /* 记录失败只影响下次的加载速度 */ }
   return file;
 }
@@ -170,7 +171,7 @@ export class ModelFiles {
           await out.close();
           if (written !== spec.size || hash.digest("hex") !== spec.digest) throw new Error("模型校验失败");
           control.signal.throwIfAborted();
-          await fs.promises.rename(tmp, file);
+          await replace(tmp, file);
         } finally {
           await out.close();
           await fs.promises.unlink(tmp).catch(() => undefined);

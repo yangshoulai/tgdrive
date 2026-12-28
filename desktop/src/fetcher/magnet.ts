@@ -6,6 +6,7 @@ import { normalPath } from "../assistant-access.js";
 import { checkFile, directoryUnder, openExisting } from "../local-paths.js";
 import { TorrentNetwork, type TorrentRoute } from "./torrent-network.js";
 import type { Torrent, TorrentClient } from "./torrent-engine.cjs";
+import { replace, replaceSync } from "../replace.js";
 
 type Engine = { default: typeof TorrentClient };
 
@@ -337,7 +338,7 @@ export class MagnetManager {
         const file = path.join(dir, "meta");
         if (fs.lstatSync(file, { throwIfNoEntry: false })) checkFile(file);
         fs.writeFileSync(file + ".tmp", this.options.vault.seal(ticket.metadata.toString("base64")), { mode: 0o600 });
-        fs.renameSync(file + ".tmp", file);
+        replaceSync(file + ".tmp", file);
       } catch { /* 没有元数据时从节点获取 */ }
     }
     return sources;
@@ -467,7 +468,7 @@ export class MagnetManager {
       if (position !== selected.length) throw new Error("磁力文件不完整");
       await handle.close();
       stopped.throwIfAborted();
-      await fs.promises.rename(tmp, job.output);
+      await replace(tmp, job.output);
       return fresh;
     } catch (error) {
       void iterator.return?.().catch(() => undefined);

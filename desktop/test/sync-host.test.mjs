@@ -8,6 +8,7 @@ import { SyncClient } from "../dist/sync/client.js";
 import { SyncHost } from "../dist/sync/host.js";
 import { Watcher } from "../dist/sync/watcher.js";
 import { MockCloud } from "./support/sync-cloud.mjs";
+import { replaceSync as rename } from "../dist/replace.js";
 
 // 全部测试结束后再删：Windows 不能删除仍打开着的数据库，清理失败会跳过后面的关闭步骤，进程就不会退出。
 const dirs = []; after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
@@ -23,7 +24,7 @@ class Machine {
   }
   open() {
     this.host = new SyncHost({ dir: this.dir, upstream: this.cloud.upstream, protectedPaths: [this.dir], home: path.join(this.dir, "home"), poll: 60, retry: () => 60, watch: { delay: 30, maxDelay: 200 },
-      trash: async file => { this.trashed.push(path.basename(file)); fs.renameSync(file, path.join(this.bin, `${this.trashed.length}-${path.basename(file)}`)); },
+      trash: async file => { this.trashed.push(path.basename(file)); rename(file, path.join(this.bin, `${this.trashed.length}-${path.basename(file)}`)); },
       log: (...line) => this.logs.push(line), engine: { quiet: () => 0, backoff: () => 50, cloud: { retryDelay: 1, retries: 1 } }, ...this.options });
   }
   add(mode = "two-way", remote = "work/", local = this.root) { return this.host.add({ local, remote, mode }); }
@@ -194,9 +195,9 @@ test("文件夹被移走时停下，放回后继续监听", async t => {
   const cloud = new MockCloud(), a = machine(t, cloud), away = a.root + "-away";
   fs.writeFileSync(path.join(a.root, "a"), "1");
   const id = await a.add(); await a.status(id, "synced");
-  fs.renameSync(a.root, away); a.host.wake();
+  rename(a.root, away); a.host.wake();
   await until(() => a.view(id).reason === "root", "停下"); assert.ok(cloud.objects.has("work/a"));
-  fs.renameSync(away, a.root); await a.status(id, "synced");
+  rename(away, a.root); await a.status(id, "synced");
   fs.writeFileSync(path.join(a.root, "b"), "2"); await until(() => cloud.objects.has("work/b"), "继续监听");
 });
 

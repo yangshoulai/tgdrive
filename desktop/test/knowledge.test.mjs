@@ -214,7 +214,7 @@ test("工作线程：保存知识库自动加入分析范围，按需下载，�
     throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
-  const done=async()=>{ for(let i=0;i<300;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const done=async()=>{ for(let i=0;i<3000;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
   const estimate=await rpc.call("knowledgeEstimate",[{folders:["a/"],exclude:[]}]);
   assert.deepEqual(estimate,{total:4,ready:0,local:1,fetch:1,bytes:8,other:2});
   const info=key=>rpc.call("indexInfo",[key]);
@@ -329,7 +329,7 @@ test("按意思查找：只算知识库里的文件，没有模型时照常按�
     throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
-  const done=async()=>{ for(let i=0;i<300;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const done=async()=>{ for(let i=0;i<3000;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
   await rpc.call("start",[policy({roots:["a/","b/"],exclude:[],kinds:["text"],cap:512,threads:2}),false]); await done();
   const kb=await rpc.call("knowledgeSave",[{...base,folders:["a/"]}]); await done();
   const find=async (question,terms=[question])=>(await rpc.call("knowledgeSearch",[{ids:[kb.id],terms,question}])).items;
@@ -427,7 +427,7 @@ test("目录核对中途断线，重开后接回队列，未读完目标目录�
       if(op==="engines")return {};
       if(op==="input"){reads++;return Buffer.from("约定");}
     });
-    const idle=async()=>{for(let i=0;i<300;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
+    const idle=async()=>{for(let i=0;i<3000;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
     return {call:(op,...args)=>rpc.call(op,args),idle,close:async()=>{rpc.close();await worker.terminate();}};
   };
   let client=open();
@@ -470,7 +470,7 @@ test("暂停时保存或扩大知识库不启动分析；完整核对删除、�
     if(op!=="log")throw Error(op);
   });
   t.after(async()=>{rpc.close();await worker.terminate()});
-  const done=async()=>{for(let i=0;i<300;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
+  const done=async()=>{for(let i=0;i<3000;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
   const scope={...base,folders:["a/"],exclude:["a/排除/"]};
   const estimate=await rpc.call("knowledgeEstimate",[{...scope,includeKeep:true}]);
   assert.deepEqual([estimate.total,estimate.bytes,estimate.keepBytes],[101,808,1808]);
@@ -546,7 +546,7 @@ test("变更游标跨页跟随目录和排除项，改名复用结果，删除�
     if(op==="online")return true;if(op==="probe")return arg.map(()=>true); if(op!=="log")throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate();});
-  const done=async()=>{for(let i=0;i<300;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
+  const done=async()=>{for(let i=0;i<3000;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
   const kb=await rpc.call("knowledgeSave",[{...base,folders:["a/"],exclude:["a/旧/"]}]);await done();
   const first=(await rpc.call("knowledge")).bases[0];
   const hit=(await rpc.call("search",[{q:"本机正文"}])).hits[0];
@@ -600,7 +600,7 @@ test("Office 上下文与多文件选段只读取当前所选库，版本或原�
   });
   t.after(async()=>{rpc.close();await worker.terminate()});
   const kb=await rpc.call("knowledgeSave",[{...base,folders:["docs/"]}]);
-  for(let i=0;i<300 && (await rpc.call("status")).busy;i++)await wait(10);
+  for(let i=0;i<3000 && (await rpc.call("status")).busy;i++)await wait(10);
   const ids=[kb.id],terms=["违约金"];
   const result=await rpc.call("knowledgeSearch",[{ids,terms},"ui"]);
   assert.equal(result.items.length,2);

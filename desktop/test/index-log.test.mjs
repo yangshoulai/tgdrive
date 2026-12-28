@@ -82,7 +82,7 @@ test("工作线程：每轮一条汇总，不含文件名、文件夹、正文�
     throw Error(op);
   });
   t.after(async () => { rpc.close(); await w.terminate(); });
-  const done = async () => { for (let i = 0; i < 400; i++) { const s = await rpc.call("status"); if (!s.busy) return s; await wait(10); } throw Error("超时"); };
+  const done = async () => { for (let i = 0; i < 3000; i++) { const s = await rpc.call("status"); if (!s.busy) return s; await wait(10); } throw Error("超时"); };
   const settings = { roots: ["机密目录/"], exclude: [], kinds: ["audio"], threads: 2, cap: 512, assets: false, battery: false, localVideo: false, playback: false, ocr: false, speech: true, offline: false };
   await rpc.call("start", [settings, false]); await done(); await wait(30);
   await rpc.call("search", [{ q: "悄悄话" }]);

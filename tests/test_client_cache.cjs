@@ -208,9 +208,13 @@ test("已可用的缓存文件夹在复核卡住时继续使用，读取不等�
     await new Promise(resolve => setTimeout(resolve, 60));
     assert.equal(await cache.directoryRoot(), root, "复核卡住后继续沿用旧句柄");
     const before = queries;
-    now += 6_000; stall = false;
-    assert.equal(await cache.directoryRoot(), root);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    stall = false;
+    // 机器忙时上一次复核可能还没结束：每次前进 6 秒，合计不到正常的 60 秒间隔。
+    for (let i = 0; i < 9 && queries === before; i++) {
+      now += 6_000;
+      assert.equal(await cache.directoryRoot(), root);
+      await new Promise(resolve => setTimeout(resolve, i ? 100 : 10));
+    }
     assert.ok(queries > before, "卡住后很快再次复核");
   } finally { Date.now = realNow; }
 });

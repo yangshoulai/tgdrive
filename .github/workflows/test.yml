@@ -1,0 +1,75 @@
+name: 测试
+
+# 推送到 main 或提交 PR 时运行全部测试，不构建安装包和镜像，也不使用任何机密。
+# 桌面端在 macOS 和 Windows 上各跑一遍：以前只在发布时才跑，Windows 的问题要等发布后才发现。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: 桌面端（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      # 内置字幕的提取要用 FFmpeg。
+      - run: node scripts/fetch-ffmpeg.mjs
+      - run: npm test
+      - run: npm run selftest
+
+  web:
+    name: 网页与抓取脚本
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: node node_modules/typescript/bin/tsc -p tsconfig.app.json
+        working-directory: web
+      - run: node build-apps.mjs
+        working-directory: web
+      - run: node --test tests/*.cjs
+
+  server:
+    name: 服务端
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e .
+      - run: python -m unittest discover -s tests

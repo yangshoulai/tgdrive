@@ -3,6 +3,7 @@ import { app, type Session } from "electron";
 import { normalPath } from "./assistant-access.js";
 import fs from "node:fs";
 import path from "node:path";
+import { replaceSync } from "./replace.js";
 
 /** 手动代理可带账号：密码只以 safeStorage 加密后的 base64（secret）保存，连接页读不到。 */
 export type ProxyConfig = { mode: "system" } | { mode: "direct" } | { mode: "fixed"; rules: string; bypass?: string; username?: string; secret?: string };
@@ -29,7 +30,7 @@ export type GeneralConfig = {
   /** 窗口回到前台时，剪贴板里有新的网址就提示离线下载（只在本机检查，不点击不发送）。 */ clipboardOffer: boolean;
   /** 磁力下载的网络：proxy 只经应用的网络代理（没有代理时不连接）；direct 直接连接节点并使用 DHT。 */ magnetNetwork: "proxy" | "direct";
   /** 智能索引（按设备）：默认关闭；只能经主进程的确认框开启（smart-index:enable），关闭时不创建索引控制器。 */ smartIndex: boolean;
-  /** 文件夹同步（实验功能，按设备）：默认关闭；关闭时不启动同步线程，已添加的文件夹保留在列表里。 */ folderSync: boolean;
+  /** 文件夹同步（按设备）：默认关闭；关闭时不启动同步线程，已添加的文件夹保留在列表里。 */ folderSync: boolean;
 };
 export type AppConfig = { server: string | null; proxy: ProxyConfig; store: StoreConfig; transfer: TransferConfig; general: GeneralConfig };
 
@@ -57,7 +58,7 @@ export function saveConfig(config: AppConfig) {
   fs.mkdirSync(path.dirname(file()), { recursive: true });
   const temp = file() + ".tmp";
   fs.writeFileSync(temp, JSON.stringify(config, null, 2));
-  fs.renameSync(temp, file());
+  replaceSync(temp, file());
 }
 
 /** 规范化服务器地址：只保留协议、主机和端口；只接受 http／https。 */

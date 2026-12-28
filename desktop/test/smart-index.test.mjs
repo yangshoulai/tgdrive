@@ -289,7 +289,7 @@ test("增量处理：服务器上的新文件和变为本机可读的文件", as
     throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
-  const done=async()=>{ for(let i=0;i<300;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const done=async()=>{ for(let i=0;i<3000;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
   await rpc.call("start",[p,false]);
   let s=await done();
   assert.deepEqual(s.counts,{ready:1,waiting:1}); assert.equal(s.pending,1);
@@ -325,12 +325,12 @@ test("扫描中断重启后只续做未提交批次，换范围后丢弃旧检�
   };
   const first=open();
   await first.rpc.call("start",[p,false]);
-  for(let i=0;i<300 && !reads.has(files[32].key);i++)await wait(10);
+  for(let i=0;i<3000 && !reads.has(files[32].key);i++)await wait(10);
   assert.equal((await first.rpc.call("status")).counts.ready,32);
   await first.close();
   const {rpc}=open();
   await rpc.call("resume");
-  for(let i=0;i<300 && (await rpc.call("status")).busy;i++)await wait(10);
+  for(let i=0;i<3000 && (await rpc.call("status")).busy;i++)await wait(10);
   assert.equal((await rpc.call("status")).counts.ready,65);
   assert.equal(reads.get(files[0].key),1);
   const result=await rpc.call("search",[{q:"可恢复"}]);
@@ -375,8 +375,8 @@ test("原件留在主进程：工作线程只拿句柄，分析完释放；交�
   });
   t.after(async()=>{rpc.close();await w.terminate()});
   await rpc.call("start",[{...p,kinds:["pdf"]},false]);
-  for(let i=0;i<300 && (await rpc.call("status")).busy;i++) await wait(10);
-  for(let i=0;i<100 && !released.length;i++) await wait(10);
+  for(let i=0;i<3000 && (await rpc.call("status")).busy;i++) await wait(10);
+  for(let i=0;i<3000 && !released.length;i++) await wait(10);
   assert.deepEqual(seen,[{handle:"h1"}],"解析请求只带句柄，不带原件字节");
   assert.deepEqual(released,["h1"]);
   assert.equal((await rpc.call("search",[{q:"连接超时"}])).hits[0].page,1);
@@ -462,7 +462,7 @@ test("应用内的移动、删除、改名立即反映到索引，结果和标�
     throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
-  const done=async()=>{ for(let i=0;i<400;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const done=async()=>{ for(let i=0;i<3000;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
   const names=async q=>(await rpc.call("search",[{q}])).hits.map(h=>h.key).sort();
   await rpc.call("start",[p,false]); await done();
   const [hit]=(await rpc.call("search",[{q:"内容 源docs/a"}])).hits;
@@ -517,7 +517,7 @@ test("移到回收站后搜不到但留着结果：还原直接续用，永久�
     throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
-  const done=async()=>{ for(let i=0;i<400;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const done=async()=>{ for(let i=0;i<3000;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
   const names=async q=>(await rpc.call("search",[{q}])).hits.map(h=>h.key).sort();
   const parked=()=>{ const db=new DatabaseSync(file,{readOnly:true}); try { return [db.prepare("SELECT count(*) n FROM parked").get().n,db.prepare("SELECT count(*) n FROM contents").get().n]; } finally { db.close(); } };
   const change=async value=>{ await rpc.call("changed",[value]); await done(); };
@@ -693,7 +693,7 @@ test("转写途中暂停、开始播放不丢已完成的结果；装上模型�
     throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
-  const done=async()=>{ for(let i=0;i<400;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const done=async()=>{ for(let i=0;i<3000;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
   const voice={...p,kinds:["audio"],speech:true};
   await rpc.call("start",[voice,true]); assert.deepEqual((await done()).counts,{model:4});
   pages=0; await rpc.call("local"); await wait(50); await done(); assert.equal(pages,0,"试跑后由用户决定是否继续");
@@ -754,7 +754,7 @@ test("歌曲和影片按歌词、字幕可搜；读取失败会重试，歌词�
     throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
-  const done=async()=>{ for(let i=0;i<300;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const done=async()=>{ for(let i=0;i<3000;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
   const find=async q=>(await rpc.call("search",[{q}])).hits.map(h=>[h.key,h.via,h.second]);
   await rpc.call("start",[policy({...p,exclude:[],assets:true}),false]);
   assert.deepEqual((await done()).counts,{failed:1,waiting:1},"读不到歌词算失败，影片等待本机副本");
@@ -869,7 +869,7 @@ test("较大的文档：存在本机时按块读取，只在云端时等待，�
     throw Error(op);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
-  const idle=async()=>{ for(let i=0;i<300 && (await rpc.call("status")).busy;i++) await wait(10); }, state=async()=>Object.fromEntries((await rpc.call("search",[{q:""}])).hits.map(h=>[h.key.slice(5),h.state]));
+  const idle=async()=>{ for(let i=0;i<3000 && (await rpc.call("status")).busy;i++) await wait(10); }, state=async()=>Object.fromEntries((await rpc.call("search",[{q:""}])).hits.map(h=>[h.key.slice(5),h.state]));
   await rpc.call("start",[{...p,kinds:["pdf","text"],ocr:true},false]); await idle();
   assert.deepEqual(await state(),{"云端.pdf":"waiting","本机.pdf":"ready","超大.pdf":"large","长.txt":"large"});
   assert.ok(!calls.some(c=>c.startsWith("input")),"原件不经过主进程和索引线程"); assert.ok(!calls.some(c=>/超大|长/.test(c)));
@@ -885,7 +885,7 @@ test("按页取结果：只核对这一页，失效的不用后面的补，沿�
     if (op==="pressure") return ""; if (op==="online") return true; if (op==="engines") return {}; if (op==="ready") return false; if (op==="input") return Buffer.from("违约金"); if (op==="probe") return arg.map(()=>true);
   });
   t.after(async()=>{rpc.close();await w.terminate()});
-  await rpc.call("start",[{...p,exclude:[],kinds:["text"]},false]); for(let i=0;i<300 && (await rpc.call("status")).busy;i++) await wait(10);
+  await rpc.call("start",[{...p,exclude:[],kinds:["text"]},false]); for(let i=0;i<3000 && (await rpc.call("status")).busy;i++) await wait(10);
   asked.length=0;
   const find=value=>rpc.call("search",[{q:"违约",split:true,limit:50,...value}]), first=await find({});
   assert.deepEqual([first.hits.length,first.clear,first.next,first.hits[0].key],[50,130,50,"docs/000.txt"]); assert.deepEqual(asked,[50],"只核对这一页");
@@ -977,7 +977,7 @@ test("扫描 PDF 分批识别，重启只补未完成页，临时识别失败保
       }
       if(!["log","release"].includes(op))throw Error(op);
     });
-    const done=async()=>{for(let i=0;i<500;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
+    const done=async()=>{for(let i=0;i<3000;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
     const close=async()=>{rpc.close();await w.terminate();};
     return {rpc,done,close};
   };

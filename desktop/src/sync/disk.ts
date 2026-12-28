@@ -6,6 +6,7 @@ import path from "node:path";
 import { fingerprintFile } from "../transfer/uploads.js";
 import { JUNK, WORK } from "./ignore.js";
 import { Blocked, Pause, Stale, parentOf, sameStamp, type LocalEntry, type Stamp } from "./types.js";
+import { replace } from "../replace.js";
 
 /** 超过这个大小、又不能克隆时直接读取原文件，提交前再核对一次。 */
 const COPY_LIMIT = 64 * 1024 * 1024;
@@ -50,7 +51,7 @@ export class Disk {
   private async writeMark(stat: fs.Stats) {
     const mark: RootMark = { id: this.id, ino: String(stat.ino), pid: process.pid }, file = this.temp("mark");
     await fs.promises.writeFile(file, JSON.stringify(mark), { flush: true });
-    await fs.promises.rename(file, this.mark);
+    await replace(file, this.mark);
     owners.set(this.root, this.id);
   }
 

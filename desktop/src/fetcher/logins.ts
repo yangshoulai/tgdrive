@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { cookiesFile, hasLogin } from "./ytdlp.js";
+import { replaceSync } from "../replace.js";
 
 export type PlatformSite = "x" | "youtube";
 export type LoginSource = "saved" | "import" | "login";
@@ -84,6 +85,6 @@ export class PlatformLogins {
     fs.mkdirSync(path.dirname(this.options.file), { recursive: true });
     const temp = this.options.file + ".tmp";
     fs.writeFileSync(temp, JSON.stringify(data), { mode: 0o600 });
-    fs.renameSync(temp, this.options.file);
+    replaceSync(temp, this.options.file);
   }
 }

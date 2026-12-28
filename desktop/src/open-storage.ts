@@ -7,6 +7,7 @@ import { checkFile, directoryUnder, fileIdentity, openExisting } from "./local-p
 import { safeName } from "./transfer/downloads.js";
 import { normalPath } from "./assistant-access.js";
 import type { OpenRecord } from "./open.js";
+import { replaceSync } from "./replace.js";
 
 export type Protection = { seal(text: string): Buffer; open(data: Buffer): string };
 type Draft = { key: string; id: string; bytes: number; stamp: string };
@@ -33,7 +34,7 @@ export function atomicWrite(file: string, value: Buffer, committed?: () => void)
   const fd = fs.openSync(tmp, "wx", 0o600);
   try {
     try { fs.writeFileSync(fd, value); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    fs.renameSync(tmp, file);
+    replaceSync(tmp, file);
   }
   catch (error) { unlink(tmp); throw error; }
   committed?.();
@@ -196,7 +197,7 @@ export class OpenStorage {
       } finally { await file.close(); }
       checkFile(staging, identity);
       if (exists(target)) throw new Error("已有同名工作文件，请先重新启动以恢复");
-      fs.renameSync(staging, target);
+      replaceSync(staging, target);
       r.file = target;
       r.stamp = this.inspect(r).stamp;
       r.draft.stamp = r.stamp;

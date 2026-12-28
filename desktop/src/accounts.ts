@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { CookieEntry } from "./cookies.js";
+import { replace } from "./replace.js";
 
 export const MAX_ACCOUNTS = 10;
 type Saved = {
@@ -79,7 +80,7 @@ export class Accounts {
       const data = await this.options.seal(text), temp = this.options.file + ".tmp";
       await fs.promises.mkdir(path.dirname(this.options.file), { recursive: true });
       await fs.promises.writeFile(temp, data, { mode: 0o600 });
-      await fs.promises.rename(temp, this.options.file);
+      await replace(temp, this.options.file);
     });
     this.writing = write.catch(error => this.options.log?.(error));
     return write;

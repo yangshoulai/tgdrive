@@ -1,3 +1,4 @@
+import { replaceSync } from "./replace.js";
 /**
  * 用 Touch ID／Windows Hello 解锁私密空间（docs/desktop-client-design.md §4.6）。不依赖 Electron：加密、系统验证与确认对话框由调用方注入。
  *
@@ -109,7 +110,7 @@ export class BiometricUnlock {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const temp = this.file + ".tmp";
     fs.writeFileSync(temp, JSON.stringify({ account, secret } satisfies Saved), { mode: 0o600 });
-    fs.renameSync(temp, this.file);
+    replaceSync(temp, this.file);
     return true;
   }
 

@@ -10,6 +10,7 @@ import { pipeline } from "node:stream/promises";
 import { Cancelled, HttpError, chunks, contentRange, open, readAll, retrying, statusError, type Fetcher } from "./http.js";
 import type { Asset, Key, Playlist } from "./playlist.js";
 import type { FetchRequest } from "./request.js";
+import { replace } from "../replace.js";
 
 const SEGMENT_LIMIT = 256 * 1024 * 1024;
 const hash = (value: string) => createHash("sha1").update(value).digest("hex").slice(0, 16);
@@ -95,7 +96,7 @@ async function fetchAsset(file: string, fetcher: Fetcher, request: FetchRequest,
       } finally { await output.close(); }
       if (signal.aborted) throw new Cancelled();
       if (asset.range && saved !== asset.range[1]) throw new HttpError("M3U8 分片长度与字节范围不一致", 0, true);
-      await fs.promises.rename(temp, file);
+      await replace(temp, file);
     } catch (error) {
       if (saved) onBytes(-saved);
       void response.body?.cancel().catch(() => undefined);
@@ -108,7 +109,7 @@ async function fetchAsset(file: string, fetcher: Fetcher, request: FetchRequest,
 async function writeAtomic(file: string, data: Buffer) {
   const temp = file + "." + randomUUID() + ".part";
   await fs.promises.writeFile(temp, data, { flag: "wx", mode: 0o600 });
-  await fs.promises.rename(temp, file);
+  await replace(temp, file);
 }
 
 /** 下载一条轨道的全部分片、初始化分片与密钥。onSegment 在每个分片保存后调用。 */

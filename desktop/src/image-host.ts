@@ -10,6 +10,7 @@ import { ClipHistory, fileClip, inspectFile, prepareImage, readClips, type Clip 
 import { normalizeImageHost, type ImageHostConfig } from "./config.js";
 import type { Upstream } from "./engine/keys.js";
 import type { UploadQueue } from "./transfer/uploads.js";
+import { replaceSync } from "./replace.js";
 
 type RecordItem = { source?: string; batch: string; label: string; relative: string; folder: string; token: string; temp?: string; done: boolean };
 type HostOptions = { suspended: boolean; root: string; origin: string; current: () => boolean; uploads: UploadQueue; upstream: Upstream; changed: () => void };
@@ -85,7 +86,7 @@ export class ImageHost {
     const records = this.records.filter(item => !item.done || ++count <= this.config.maxItems);
     const tmp = this.state + "." + randomUUID();
     fs.writeFileSync(tmp, JSON.stringify({ config: this.config, records }), { mode: 0o600, flag: "wx" });
-    fs.renameSync(tmp, this.state);
+    replaceSync(tmp, this.state);
     this.records = records;
     this.options.changed();
   }

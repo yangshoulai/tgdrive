@@ -12,6 +12,7 @@ import { caseClashes, conflictName, isConflictCopy, unsupportedName } from "../d
 import { MAX_PAIRS, checkPair } from "../dist/sync/pairs.js";
 import { planDir, planFile, tooManyDeletes } from "../dist/sync/plan.js";
 import { MockCloud } from "./support/sync-cloud.mjs";
+import { replaceSync as rename } from "../dist/replace.js";
 
 // 全部测试结束后再删：Windows 不能删除仍打开着的数据库，清理失败会跳过后面的关闭步骤，进程就不会退出。
 const dirs = []; after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
@@ -31,7 +32,7 @@ class Machine {
   }
   open() {
     this.engine = new SyncEngine({ id: "pair", local: this.root, remote: "work/", mode: "two-way", db: this.db, upstream: this.cloud.upstream, quiet: () => 0, backoff: () => 0,
-      cloud: { retryDelay: 1, retries: 1 }, trash: async file => fs.renameSync(file, path.join(this.bin, `${++this.trashed}-${path.basename(file)}`)), ...this.options });
+      cloud: { retryDelay: 1, retries: 1 }, trash: async file => rename(file, path.join(this.bin, `${++this.trashed}-${path.basename(file)}`)), ...this.options });
   }
   restart(options = {}) { this.engine.close(); Object.assign(this.options, options); this.open(); }
   write(key, text) { const file = path.join(this.root, key); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); }
@@ -209,11 +210,11 @@ test("误删保护：磁盘不见了、换了目录、子文件夹读不到", { 
   const a = setup(t), { cloud } = a;
   for (let i = 0; i < 5; i++) a.write(`d/${i}`, String(i)); a.write("x", "x"); await a.sync();
   const before = cloud.tree("work/"), away = a.root + "-away";
-  fs.renameSync(a.root, away);
+  rename(a.root, away);
   assert.equal((await a.sync("paused")).pause.reason, "root");
   fs.mkdirSync(a.root); assert.equal((await a.sync("paused")).pause.reason, "root");
   a.restart(); assert.equal((await a.sync("paused")).pause.reason, "root", "重启后同样不推断删除");
-  fs.rmdirSync(a.root); fs.renameSync(away, a.root); await a.sync();
+  fs.rmdirSync(a.root); rename(away, a.root); await a.sync();
   fs.chmodSync(path.join(a.root, "d"), 0);
   try { const outcome = await a.sync("attention"); assert.equal(outcome.issues[0].kind, "unreadable"); } finally { fs.chmodSync(path.join(a.root, "d"), 0o755); }
   await a.sync(); assert.deepEqual(cloud.tree("work/"), before); assert.equal(cloud.trash.length, 0);
@@ -232,7 +233,7 @@ test("同步标记不会被另一个实例覆盖", async t => {
 
 test("根目录被替换成符号链接时暂停且不写到外部", { skip: process.platform === "win32" }, async t => {
   const a = setup(t), { cloud } = a; a.write("a", "1"); await a.sync(); a.engine.close();
-  const outside = a.root + "-outside", old = a.root + "-old"; fs.mkdirSync(outside); fs.renameSync(a.root, old); fs.symlinkSync(outside, a.root, "dir");
+  const outside = a.root + "-outside", old = a.root + "-old"; fs.mkdirSync(outside); rename(a.root, old); fs.symlinkSync(outside, a.root, "dir");
   cloud.put("work/outside.txt", "不要写到这里"); a.open();
   const outcome = await a.engine.sync();
   assert.equal(outcome.pause?.reason, "root"); assert.equal(fs.existsSync(path.join(outside, "outside.txt")), false);
@@ -256,7 +257,7 @@ test("重启或重新接上磁盘后设备号变化，不影响同步；旧标�
 test("整个目录被换成旧的副本：补回缺少的文件，不从云端删除", async t => {
   const a = setup(t), { cloud } = a; a.write("留", "1"); await a.sync();
   fs.cpSync(a.root, a.root + "-copy", { recursive: true }); a.write("后来", "2"); await a.sync();
-  fs.renameSync(a.root, a.root + "-old"); fs.renameSync(a.root + "-copy", a.root);
+  rename(a.root, a.root + "-old"); rename(a.root + "-copy", a.root);
   await a.sync(); assert.deepEqual(a.tree(), { "后来": "2", "留": "1" }); assert.equal(cloud.trash.length, 0);
 });
 
@@ -269,7 +270,7 @@ test("原来的同步已经不在运行时，可以重新添加这个文件夹",
 });
 
 test("磁盘没有连接时说明原因", async t => {
-  const a = setup(t); await a.sync(); fs.renameSync(a.root, a.root + "-away"); assert.match((await a.sync("paused")).pause.message, /检查磁盘/);
+  const a = setup(t); await a.sync(); rename(a.root, a.root + "-away"); assert.match((await a.sync("paused")).pause.message, /检查磁盘/);
 });
 
 test("文件换成同名文件夹，再换回来，两台电脑都跟上", async t => {
@@ -284,7 +285,7 @@ test("误删保护：扫描途中磁盘被拔出", async t => {
   for (let i = 0; i < 5; i++) a.write(`${i}`, String(i)); await a.sync();
   const readdir = fs.promises.readdir;
   t.mock.method(fs.promises, "readdir", async (dir, options) => {
-    if (dir === path.join(a.root, "") || dir === a.root) { fs.renameSync(a.root, a.root + "-away"); fs.mkdirSync(a.root); }
+    if (dir === path.join(a.root, "") || dir === a.root) { rename(a.root, a.root + "-away"); fs.mkdirSync(a.root); }
     return readdir(dir, options);
   });
   assert.equal((await a.sync("paused")).pause.reason, "root"); assert.equal(cloud.trash.length, 0);
@@ -399,7 +400,7 @@ test("Windows 不支持的名称与只有大小写不同的文件列为需要处
 test("只改大小写的重命名能同步到另一台电脑", async t => {
   const { cloud, a, b } = pair(t);
   a.write("Doc/a.txt", "1"); a.write("报告A", "2"); await a.sync(); await b.sync();
-  fs.renameSync(path.join(a.root, "Doc"), path.join(a.root, "doc")); fs.renameSync(path.join(a.root, "报告A"), path.join(a.root, "报告a"));
+  rename(path.join(a.root, "Doc"), path.join(a.root, "doc")); rename(path.join(a.root, "报告A"), path.join(a.root, "报告a"));
   await a.sync(); await b.sync();
   assert.deepEqual(cloud.tree("work/"), { "doc/": null, "doc/a.txt": "1", "报告a": "2" }); assert.deepEqual(b.tree(), a.tree());
 });
@@ -453,7 +454,7 @@ test("随机操作两台电脑与云端：最终一致，同步从不丢内容",
         if (action < 4) { try { machine.write(name, `内容${++serial}`); } catch { /* 上层是文件 */ } }
         else if (action === 4) fs.rmSync(file, { force: true });
         else if (action === 5) fs.rmSync(path.join(machine.root, folders[pick(3)]), { recursive: true, force: true });
-        else if (action === 6) { const to = path.join(machine.root, names[pick(names.length)]); if (fs.existsSync(file) && !fs.existsSync(to)) { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(file, to); } }
+        else if (action === 6) { const to = path.join(machine.root, names[pick(names.length)]); if (fs.existsSync(file) && !fs.existsSync(to)) { fs.mkdirSync(path.dirname(to), { recursive: true }); rename(file, to); } }
         else if (action === 7) cloud.overwrite("work/" + name, `内容${++serial}`);
         else if (action === 8) { if (cloud.objects.has("work/" + name)) cloud.remove("work/" + name); }
         else if (action === 9) { let left = pick(8); cloud.before = () => { if (left-- <= 0) throw new TypeError("断网"); }; await sync(machine); cloud.before = null; if (pick(2)) machine.restart(); }
@@ -477,8 +478,8 @@ test("改名和移动：两边都只换位置，不重传、不下载、不进�
   for (let i = 0; i < 60; i++) a.write(`旧夹/${i}.txt`, `内容${i}`); a.write("报告.docx", "报告"); a.write("相同1", "一样"); a.write("相同2", "一样");
   await a.sync(); await b.sync();
   // 整个文件夹改名（超过大量删除的门槛）、单个文件移进新文件夹、内容相同的两个文件各自改名。
-  fs.renameSync(path.join(a.root, "旧夹"), path.join(a.root, "新夹")); fs.mkdirSync(path.join(a.root, "归档")); fs.renameSync(path.join(a.root, "报告.docx"), path.join(a.root, "归档/报告.docx"));
-  for (const name of ["相同1", "相同2"]) fs.renameSync(path.join(a.root, name), path.join(a.root, name + "改"));
+  rename(path.join(a.root, "旧夹"), path.join(a.root, "新夹")); fs.mkdirSync(path.join(a.root, "归档")); rename(path.join(a.root, "报告.docx"), path.join(a.root, "归档/报告.docx"));
+  for (const name of ["相同1", "相同2"]) rename(path.join(a.root, name), path.join(a.root, name + "改"));
   const before = a.tree(); cloud.calls.length = 0; await a.sync();
   assert.deepEqual(cloud.tree("work/"), before); assert(!cloud.calls.some(call => /PUT|instant|uploads/.test(call)), cloud.calls.join()); assert(cloud.trash.every(item => !item.data), "没有文件进回收站");
   cloud.calls.length = 0; await b.sync(); assert.deepEqual(b.tree(), before);
@@ -491,7 +492,7 @@ test("需要等待文件稳定时，整个文件夹改名仍按移动处理", as
   const { cloud, a, b } = pair(t, { quiet: size => size > 10 ? 5000 : 60 }); a.write("夹/小", "1"); a.write("夹/大文件", "很大的文件".repeat(9));
   for (const name of ["小", "大文件"]) fs.utimesSync(path.join(a.root, "夹", name), 1_700_000_000, 1_700_000_000);
   const settle = async machine => { for (let i = 0; i < 300; i++) { if ((await machine.engine.sync()).status === "synced") return; await new Promise(done => setTimeout(done, 25)); } assert.fail("没有稳定"); };
-  await settle(a); await settle(b); await new Promise(done => setTimeout(done, 100)); fs.renameSync(path.join(a.root, "夹"), path.join(a.root, "新夹"));
+  await settle(a); await settle(b); await new Promise(done => setTimeout(done, 100)); rename(path.join(a.root, "夹"), path.join(a.root, "新夹"));
   cloud.calls.length = 0; const start = Date.now(); await settle(a); await settle(b); assert(Date.now() - start < 3000, "不按大文件等很久");
   assert(!cloud.calls.some(call => /PUT|instant|content/.test(call)), cloud.calls.join()); assert.deepEqual(b.tree(), a.tree()); assert.equal(b.engine.activity().filter(item => item.kind === "move").length, 2);
 });
@@ -499,9 +500,9 @@ test("需要等待文件稳定时，整个文件夹改名仍按移动处理", as
 test("改名认不准时按删除加新增处理，内容不丢", async t => {
   const { cloud, a, b } = pair(t); for (const name of ["x", "y", "z"]) a.write(name, "原" + name); await a.sync(); await b.sync();
   // 改名后又改了内容；改名的同时云端改了原文件；目标在云端已被别人占用。
-  fs.renameSync(path.join(a.root, "x"), path.join(a.root, "x2")); fs.writeFileSync(path.join(a.root, "x2"), "改过的x");
-  fs.renameSync(path.join(a.root, "y"), path.join(a.root, "y2")); cloud.overwrite("work/y", "云端改的y");
-  fs.renameSync(path.join(a.root, "z"), path.join(a.root, "z2")); let once = true; cloud.before = at => { if (at === "/move-checked" && once) { once = false; cloud.put("work/z2", "别人的z2"); } };
+  rename(path.join(a.root, "x"), path.join(a.root, "x2")); fs.writeFileSync(path.join(a.root, "x2"), "改过的x");
+  rename(path.join(a.root, "y"), path.join(a.root, "y2")); cloud.overwrite("work/y", "云端改的y");
+  rename(path.join(a.root, "z"), path.join(a.root, "z2")); let once = true; cloud.before = at => { if (at === "/move-checked" && once) { once = false; cloud.put("work/z2", "别人的z2"); } };
   await a.engine.sync(); cloud.before = null; await b.engine.sync(); await a.engine.sync();
   const tree = a.tree(); assert.deepEqual(b.tree(), tree); assert.deepEqual(cloud.tree("work/"), tree);
   assert.equal(tree.x2, "改过的x"); assert.equal(tree.y, "云端改的y"); assert.equal(tree.y2, "原y"); assert.equal(tree.z2, "别人的z2"); assert(Object.values(tree).includes("原z"));
@@ -509,7 +510,7 @@ test("改名认不准时按删除加新增处理，内容不丢", async t => {
 
 test("本机移动时不覆盖刚出现的文件，也不动刚改过的文件", async t => {
   for (const change of ["占用", "修改"]) {
-    const { cloud, a, b } = pair(t); a.write("旧", "内容"); await a.sync(); await b.sync(); fs.renameSync(path.join(a.root, "旧"), path.join(a.root, "新")); await a.sync();
+    const { cloud, a, b } = pair(t); a.write("旧", "内容"); await a.sync(); await b.sync(); rename(path.join(a.root, "旧"), path.join(a.root, "新")); await a.sync();
     b.restart({ step: name => { if (name === "rename-local") b.write(change === "占用" ? "新" : "旧", "本机刚写的"); } }); await b.engine.sync(); b.restart({ step: undefined }); await b.engine.sync(); await a.engine.sync();
     assert.deepEqual(a.tree(), b.tree()); assert(Object.values(b.tree()).includes("本机刚写的"), change); assert(Object.values(b.tree()).includes("内容"), change); assert.deepEqual(cloud.tree("work/"), sorted(b.tree()));
   }
@@ -532,7 +533,7 @@ test("在每一步强制结束进程，重启后结果与不中断相同", async
     for (const name of ["改本地", "改云端", "删本地", "删云端", "冲突", "本地旧名", "云端旧名", "本地夹/1", "本地夹/2", "云端夹/1", "云端夹/2"]) a.write(name, `原-${name}`);
     await a.engine.sync(); a.engine.close();
     a.write("改本地", "新-本地"); cloud.overwrite("work/改云端", "新-云端"); a.remove("删本地"); cloud.remove("work/删云端"); a.write("冲突", "冲突-本地"); cloud.overwrite("work/冲突", "冲突-云端");
-    a.remove("本地夹"); cloud.remove("work/云端夹/"); fs.renameSync(path.join(a.root, "本地旧名"), path.join(a.root, "本地新名")); { const value = cloud.objects.get("work/云端旧名"); cloud.objects.delete("work/云端旧名"); cloud.objects.set("work/云端新名", value); cloud.log("work/云端旧名"); cloud.log("work/云端新名"); } a.write("新夹/x", "x"); cloud.put("work/云新/y", "y"); fs.utimesSync(path.join(a.root, "冲突"), 1_700_000_000, 1_700_000_000); cloud.objects.get("work/冲突").at = 1_700_000_000;
+    a.remove("本地夹"); cloud.remove("work/云端夹/"); rename(path.join(a.root, "本地旧名"), path.join(a.root, "本地新名")); { const value = cloud.objects.get("work/云端旧名"); cloud.objects.delete("work/云端旧名"); cloud.objects.set("work/云端新名", value); cloud.log("work/云端旧名"); cloud.log("work/云端新名"); } a.write("新夹/x", "x"); cloud.put("work/云新/y", "y"); fs.utimesSync(path.join(a.root, "冲突"), 1_700_000_000, 1_700_000_000); cloud.objects.get("work/冲突").at = 1_700_000_000;
     const before = new Set([...cloud.contents(), ...a.contents()].filter(text => !cloud.skipped.includes(text))), server = await cloud.serve();
     try {
       const options = { url: server.url, local: a.root, db: a.db, trash: a.bin, mode }, first = await run({ ...options, kill });

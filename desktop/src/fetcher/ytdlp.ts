@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Cancelled } from "./http.js";
 import { platformOf, type FetchRequest } from "./request.js";
+import { replaceSync } from "../replace.js";
 
 const RELEASES = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/";
 const UPDATE_EVERY = 24 * 3600_000;
@@ -186,7 +187,7 @@ export class YtDlp {
     if (createHash("sha256").update(data).digest("hex") !== expected) throw new Error("下载的 yt-dlp 校验失败，请稍后重试");
     const temp = this.file + ".part";
     fs.writeFileSync(temp, data, { mode: 0o755 });
-    fs.renameSync(temp, this.file);
+    replaceSync(temp, this.file);
     fs.writeFileSync(path.join(this.options.dir, "checked"), new Date().toISOString());
     return this.file;
   }
