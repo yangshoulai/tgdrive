@@ -406,9 +406,9 @@ test("只改大小写的重命名能同步到另一台电脑", async t => {
 });
 
 test("文件还在变化时等待，稳定后再上传；数据库损坏时重新合并", async t => {
-  const a = setup(t, { quiet: () => 80 }), { cloud } = a;
+  let quiet = 60_000; const a = setup(t, { quiet: () => quiet }), { cloud } = a;
   a.write("a", "1"); const outcome = await a.sync("waiting"); assert(outcome.next > Date.now() - 1000); assert.deepEqual(cloud.tree("work/"), {});
-  await new Promise(resolve => setTimeout(resolve, 120)); await a.sync(); assert.deepEqual(cloud.tree("work/"), { a: "1" });
+  quiet = 0; await a.sync(); assert.deepEqual(cloud.tree("work/"), { a: "1" });
   a.engine.close(); for (const suffix of ["-wal", "-shm"]) fs.rmSync(a.db + suffix, { force: true }); fs.writeFileSync(a.db, "坏掉的数据库".repeat(200)); a.open();
   await a.sync(); assert.deepEqual(a.tree(), { a: "1" }); assert.equal(cloud.trash.length, 0);
 });

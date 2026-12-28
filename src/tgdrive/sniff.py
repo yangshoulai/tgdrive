@@ -37,6 +37,8 @@ _SIGNED = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "i
            "audio/x-wav", "application/pdf", "application/zip", "application/gzip", "application/x-gzip", "application/x-bzip2",
            "application/x-xz", "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed", "application/x-tar"}
 _AV_CONTAINERS = {"video/mp4", "video/ogg", "video/webm", "video/x-matroska", "video/x-ms-asf", "video/3gpp"}
+# 只用 Python 自带的类型表：部分 Linux 的 /etc/mime.types 把 .ts 当成 Qt 翻译文件，同一个文件在不同系统上会得到不同类型。
+_BUILTIN_TYPES = mimetypes.MimeTypes()
 _TEXTUAL = ("application/json", "application/xml", "application/javascript", "application/x-javascript", "application/x-sh",
             "application/x-yaml", "application/yaml", "application/toml", "application/sql", "application/x-subrip", "application/ld+json",
             "image/svg+xml")
@@ -234,7 +236,7 @@ def resolve(sniffed: str | None, provided: str | None, key: str = "") -> str | N
     if certainty == "text":
         if given.startswith("text/") or given in _TEXTUAL:
             return provided
-        guessed = mimetypes.guess_type(name)[0] or ""
+        guessed = _BUILTIN_TYPES.guess_type(name)[0] or ""
         if guessed.startswith("text/") or guessed in _TEXTUAL:
             return guessed
         return "text/plain"
