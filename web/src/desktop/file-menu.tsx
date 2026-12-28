@@ -42,14 +42,19 @@ type MenuAnchor = { trigger?: HTMLElement; target?: string; rowId?: string | nul
 /** 文件列表、分享、回收站和任务表共用定位、键盘提示和焦点恢复。操作及权限由各页面决定。 */
 export function useFileMenu(surface: RefObject<HTMLElement>, page: keyof typeof labels) {
   const [menu, setMenu] = useState<FileMenu | null>(null);
+  const [native, setNative] = useState(false);
   function show(items: NativeMenuEntry[], choose: (id: string) => void, { target, rowId, point, trigger }: MenuAnchor) {
     // Windows 的文件菜单留在工作区，避免等待主进程和系统弹窗。各端共用同一组操作与权限。
     if (platform !== "win" && isDesktopShell) {
       const keyed = (list: NativeMenuEntry[]): NativeMenuEntry[] => list.map(item => "separator" in item ? item
         : item.submenu ? { ...item, submenu: keyed(item.submenu) }
         : macKeys[page][item.id] && item.enabled !== false ? { ...item, accelerator: macKeys[page][item.id] } : item);
-      const native = nativeMenu(platform === "mac" ? keyed(items) : items);
-      if (native) { void native.then(id => { if (surface.current && id) choose(id); }).catch(() => toast.error("无法打开文件菜单")); return; }
+      const result = nativeMenu(platform === "mac" ? keyed(items) : items);
+      if (result) {
+        setNative(true);
+        void result.then(id => { if (surface.current && id) choose(id); }).catch(() => toast.error("无法打开文件菜单")).finally(() => setNative(false));
+        return;
+      }
     }
     const row = rowId && document.getElementById(rowId);
     const origin = trigger || row || undefined;
@@ -78,5 +83,5 @@ export function useFileMenu(surface: RefObject<HTMLElement>, page: keyof typeof 
       setMenu(null);
       (menu.trigger?.isConnected && menu.trigger.tabIndex >= 0 ? menu.trigger : surface.current)?.focus({ preventScroll: true });
     }} />;
-  return { show, popup, target: menu?.target, reset: () => setMenu(null) };
+  return { show, popup, /** 菜单正开着（含系统原生菜单）。 */ open: native || !!menu, target: menu?.target, reset: () => setMenu(null) };
 }

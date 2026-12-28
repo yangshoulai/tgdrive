@@ -35,6 +35,8 @@ export function useIndex(session:api.Session, settings=false) {
     catch (e) { setError(explain(e)); }
   },[invoke,settings]);
   // 分析或下载模型时每 1.5 秒刷新进度，空闲时放慢到 10 秒。
+  // 换账号、锁定或离开页面后，还没返回的请求一律作废。空闲与更新之间切换只改轮询间隔，不影响它们。
+  useEffect(()=>()=>{ epoch.current++; },[invoke]);
   const busy = !!(status?.busy || status?.models.busy || status?.meaning?.busy || status?.ocr?.busy || status?.speech?.busy || status?.rerank?.busy);
   useEffect(()=>{
     const off = onIndexReset?.(()=>{ epoch.current++; setStatus(undefined); });
@@ -42,7 +44,7 @@ export function useIndex(session:api.Session, settings=false) {
     void refresh();
     const timer = window.setInterval(refresh,busy ? 1500 : 10_000);
     document.addEventListener("visibilitychange",refresh);
-    return ()=>{ epoch.current++; off?.(); updated?.(); window.clearInterval(timer); document.removeEventListener("visibilitychange",refresh); };
+    return ()=>{ off?.(); updated?.(); window.clearInterval(timer); document.removeEventListener("visibilitychange",refresh); };
   },[refresh,busy]);
   const run = async (op:string,value?:unknown,confirmed?:boolean) => {
     try { await invoke(op,value,confirmed); await refresh(); return true; }

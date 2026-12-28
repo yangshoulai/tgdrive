@@ -2,7 +2,7 @@
  * 传输与本机存储共用的任务表：上方一行筛选（状态分段、搜索、批量操作），下方是与文件列表同规格的单行表格。
  * 行高固定，只渲染可见的行，几千条记录也不会卡；名称、状态、大小、时间、操作五列对齐。
  */
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { Checkbox, Icon, Pagination, Segmented, toast, type IconName } from "../ui";
 import { usePageSize } from "../pagination";
@@ -113,9 +113,10 @@ const OVERSCAN = 8;
  * 点表头排序：第一次按该列的常用方向（大小、时间从大到新，文字从 A 到 Z），再点反向，第三次回到页面的默认顺序
  * （如传输页的「进行中在前」）。sortKey 给出时记住选择。
  */
-export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting, batch, scope }: {
+export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting, batch, scope, onHold }: {
   /** 批量操作；没有时不显示勾选列。 */ batch: BatchAction[]; scope: string;
   rows: TaskSource[]; label: string; empty?: ReactNode; sortKey?: string;
+  /** 有选中项或右键菜单开着时为真：后台自动刷新的列表这时先不要换行。 */ onHold?: (held: boolean) => void;
   /** runner、place 给出时在名称后加「执行」「保存到」两列（下载任务页）；只给 place 时加一列位置（同步的最近活动）；智能索引用作「索引状态」「所在目录」。 */
   columns?: { status: string; size: string; time: string; runner?: string; place?: string };
   /** 由服务端排序的列表（如离线下载）：只有 columns 中的列可点，行按给出的顺序显示，不在本地重排。 */
@@ -214,6 +215,9 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   const start = Math.min(range[0], rows.length), end = Math.min(Math.max(range[1], start), rows.length);
   const visible = useMemo(() => rows.slice(start, end).map(row => "render" in row ? row.render() : row), [rows, start, end]);
   const menu = useFileMenu(body, "task");
+  const hold = useRef(onHold); hold.current = onHold;
+  const held = selection.some || menu.open;
+  useEffect(() => { if (!held) return; hold.current?.(true); return () => hold.current?.(false); }, [held]);
   const latest = useRef(visible);
   useLayoutEffect(() => {
     if (menu.target) {

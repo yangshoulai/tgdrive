@@ -200,6 +200,9 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const generation = useRef(0);
   // 后台索引更新替换结果时保留表格分页和滚动位置，主动查询才开启新的列表作用域。
   const searchEpoch = useRef(0);
+  // 索引的版本，与当前列表查询时的版本。
+  const stamp = status?.revision ?? `${status?.progress?.last ?? 0}|${status?.delta?.last ?? 0}`, revision = useRef(stamp), shown = useRef(stamp);
+  revision.current = stamp;
   const covers = useMemo(()=>indexCovers(invoke),[invoke,online]);
   useIndexBackfill(covers,online && !!status?.policy);
   useEffect(()=>{
@@ -210,11 +213,14 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const enabled = !!status?.policy;
   const filtered = !!(root || kind || tag || filter || groups || days || source);
   const {pageSize,changePageSize,sizes} = usePageSize("tessera:task-page:index");
-  /** 读取一页。后台更新时保留现有列表和加载态，避免结果表闪烁。prev 为正在翻看的结果：沿用它的快照，翻页期间顺序不变；快照过期时按同样条件重新查询这一页。 */
+  /** 读取一页。后台更新时保留现有列表和加载态，避免结果表闪烁。prev 为正在翻看的结果：翻页时沿用它的快照，翻页期间顺序不变；快照过期时按同样条件重新查询这一页。 */
   const search = useCallback(async (number=1, prev?:Results, expanded=prev?.expanded, background=false)=>{
     window.clearTimeout(debounce.current);
     const id = ++generation.current;
     if (!background) searchEpoch.current++;
+    // 后台更新要重新查询：沿用旧快照时新文件不会出现，改过的文件还会从列表里消失。
+    const snapshot = background ? undefined : prev?.snapshot;
+    if (!snapshot) shown.current = revision.current;
     if (!background) setLoading(true);
     setFailure("");
     const read = async (number:number, snapshot?:string):Promise<Results>=>{
@@ -233,7 +239,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
       return {...data,hits,number,expanded};
     };
     try {
-      const data = await read(number,prev?.snapshot).catch(e=>{ if (prev && id===generation.current && explain(e).includes("已过期")) return read(number); throw e; });
+      const data = await read(number,snapshot).catch(e=>{ if (snapshot && id===generation.current && explain(e).includes("已过期")) return read(number); throw e; });
       if (id===generation.current) setResult(data);
     } catch(e){if(id===generation.current){setFailure(explain(e));if(!prev)setResult(undefined);}}
     finally {if(id===generation.current && !background)setLoading(false);}
@@ -246,15 +252,15 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
     debounce.current = window.setTimeout(()=>void search(),250);
     return ()=>{generation.current++;window.clearTimeout(debounce.current);void invoke("cancelSearch").catch(()=>undefined);};
   },[search,enabled,online,invoke,imageReady]);
-  // 索引在后台更新后悄悄换上新结果；往下滚动过或打开了详情时不打断。
-  const stamp = status?.revision ?? `${status?.progress?.last ?? 0}|${status?.delta?.last ?? 0}`, shown = useRef(stamp);
+  // 索引在后台更新后悄悄换上新结果；往下滚动过、打开了详情、选中了文件或开着右键菜单时不打断，结束后再换。
+  const [holds,setHolds] = useState(0), hold = useCallback((held:boolean)=>setHolds(n=>n+(held?1:-1)),[]);
   const [changed,setChanged] = useState(false);
   useEffect(()=>{
-    if (shown.current===stamp || !result || loading || chosen || !imageReady) return;
+    if (shown.current===stamp || !result || loading || chosen || holds || !imageReady) return;
     shown.current = stamp;
     if (result.number===1 && (page.current?.closest<HTMLElement>(".dk-content")?.scrollTop ?? 0) < 40) void search(result.number,result,result.expanded,true);
     else setChanged(true);
-  },[stamp,result,loading,chosen,imageReady,search]);
+  },[stamp,result,loading,chosen,holds,imageReady,search]);
   useEffect(()=>setChanged(false),[result?.snapshot]);
   // 换了搜索方式，旧结果没有参考价值。
   useEffect(()=>setResult(undefined),[mode,similar,groups]);
@@ -316,7 +322,8 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const row = (h:Hit):TaskRow=>{
     const summary = resultSummary(h), quoted = !!h.via && !["clip","path"].includes(h.via) && !!summary;
     return {
-      key:h.ref,name:baseName(h.key),label:<Highlight text={baseName(h.key)} query={h.via==="path"?query:""}/>,icon:icon(h,"row"),
+      // 按路径认行：ref 每次查询都是新的，用它会在后台更新时丢掉选中、菜单和焦点。
+      key:h.key,name:baseName(h.key),label:<Highlight text={baseName(h.key)} query={h.via==="path"?query:""}/>,icon:icon(h,"row"),
       sub:quoted ? <><span className="ix-via">{evidenceLabel(h)}</span><Highlight text={lead(summary,query,9)} query={query}/></> : undefined,runner:states[stateOf(h)] ? <IndexStateText state={stateOf(h)}/> : undefined,
       title:["/"+h.key,summary].filter(Boolean).join("\n"),status:position(h),size:formatBytes(h.size),place:"/"+parentPath(h.key),time:h.modified ? formatFileDate(h.modified) : "",
       badge:localAvailable ? <LocalBadge state={local[h.key]}/> : undefined,
@@ -326,7 +333,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const hits = result?.hits ?? [], sure = hits.filter(h=>!h.maybe), unsure = hits.filter(h=>h.maybe), maybe = result?.maybe ?? 0;
   // 等待本机内容的文件保存到本机后会自动分析，批量保留就是让它们进入索引的办法。
   const target = (h:Hit)=>({path:h.key,etag:h.etag,size:h.size}), cloud = (h:Hit)=>(local[h.key]?.state ?? "cloud")==="cloud";
-  const batch = localStore ? batchActions(hits,h=>h.ref,[
+  const batch = localStore ? batchActions(hits,h=>h.key,[
     {label:"下载",icon:"download",limit:200,accepts:()=>!!transfers && !offline,apply:async items=>{ await transfers!.download(items.map(target)); }},
     {label:"保留在本机",icon:"hardDrive",limit:200,accepts:h=>local[h.key]?.state!=="pinned",apply:async items=>{ await localStore!.keep(items.map(target)); }},
     {label:"移除本机副本",icon:"cloud",limit:200,accepts:h=>!cloud(h),apply:async items=>{ await localStore!.remove(items.map(target)); }},
@@ -334,7 +341,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const columns = {status:hits.some(h=>h.via) ? "匹配位置" : "类型",size:"大小",runner:"索引状态",place:"所在目录",time:hits.some(h=>h.modified) ? "修改时间" : ""},
     sorting = {value:sortable ? sort : null,columns:(sortable ? ["name","size","time"] : []) as SortColumn[],onChange:setSort};
   const results = (hits:Hit[],label:string,scope:string)=>
-    <TaskTable sorting={sorting} batch={batch} scope={[searchEpoch.current,result?.number,scope].join()} label={label} rows={hits.map(row)} columns={columns}/>;
+    <TaskTable onHold={hold} sorting={sorting} batch={batch} scope={[searchEpoch.current,result?.number,scope].join()} label={label} rows={hits.map(row)} columns={columns}/>;
   // 从文件页带来的文件夹不一定在分析范围里。
   const roots = status.policy!.roots, places = root && !roots.includes(root) ? [root,...roots] : roots;
   const outside = !!root && !roots.some(r=>root.startsWith(r) || r.startsWith(root)) || !!root && status.policy!.exclude.some(x=>root.startsWith(x));
