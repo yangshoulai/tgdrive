@@ -543,13 +543,82 @@ def _cache_points(messages: list[dict]) -> None:
             block.pop("_dynamic", None)
 
 
+class ThinkTags:
+    """把写在正文里的思考分出来（设计 §57）。有的服务不分离思考，正文以 <think>…</think> 开头；
+    也有的模板已经写好开头的标记，正文里只剩单独一行 </think>，这时前面已显示的文字要改算思考。
+    只认正文开头和单独成行的标记，回答里提到这个标记时不受影响。"""
+    OPEN, CLOSE = ("<think>", "<thinking>"), ("</think>", "</thinking>")
+
+    def __init__(self, reply: Reply, emit, think, reset):
+        self.reply, self.emit, self.think, self.reset = reply, emit, think, reset
+        self.state, self.held, self.trim, self.seen = "start", "", False, False
+
+    @staticmethod
+    def _split(text: str, tags: tuple[str, ...]) -> tuple[int, int, int]:
+        """（标记位置，标记之后的位置，末尾可能是半个标记的起点）；没有找到标记时位置为 -1。"""
+        found = min(((at, at + len(tag)) for tag in tags if (at := text.find(tag)) >= 0), default=(-1, -1))
+        start = text.rfind("<")
+        partial = start if start >= 0 and any(tag.startswith(text[start:]) for tag in tags) else len(text)
+        return *found, partial
+
+    async def feed(self, text: str) -> None:
+        self.held += text
+        while self.held:
+            if self.state == "start":
+                body = self.held.lstrip()
+                tag = next((tag for tag in self.OPEN if body.startswith(tag)), None)
+                if tag:
+                    self.state, self.held, self.seen = "think", body[len(tag):], True
+                elif any(item.startswith(body) for item in self.OPEN):
+                    return
+                else:
+                    self.state = "text"
+                continue
+            at, after, partial = self._split(self.held, self.CLOSE)
+            if self.state == "think":
+                if at < 0:
+                    ready, self.held = self.held[:partial], self.held[partial:]
+                    return await self.think(ready)
+                ready, self.held = self.held[:at], self.held[after:]
+                self.state, self.trim = "text", True
+                await self.think(ready)
+                continue
+            if self.trim:
+                self.held = self.held.lstrip()
+                if not self.held:
+                    return
+                self.trim = False
+                continue
+            if self.seen or at < 0:
+                cut = len(self.held) if self.seen else partial
+                ready, self.held = self.held[:cut], self.held[cut:]
+                return await self.emit(ready)
+            before = self.reply.text + self.held[:at]
+            if (before.strip() and not before.endswith("\n")) or before.count("```") % 2:
+                ready, self.held = self.held[:after], self.held[after:]
+                await self.emit(ready)
+                continue
+            self.held, self.seen, self.trim = self.held[after:], True, True
+            if self.reply.text and self.reset is not None:
+                await self.reset()
+            self.reply.text = ""
+            await self.think(before)
+
+    async def finish(self) -> None:
+        held, self.held = self.held, ""
+        if held and not self.trim:
+            await (self.think if self.state == "think" else self.emit)(held)
+
+
 async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict], tools: list[ToolDef], *,
                max_tokens: int | None, on_text: Callable[[str], Awaitable[None]] | None = None,
-               on_reasoning: Callable[[str], Awaitable[None]] | None = None, effort: str | None = None) -> Reply:
+               on_reasoning: Callable[[str], Awaitable[None]] | None = None,
+               on_reset: Callable[[], Awaitable[None]] | None = None, effort: str | None = None) -> Reply:
     """流式调用模型，逐段回调文本与思考过程，返回完整回复（含工具调用与用量）。
 
     思考过程来自 OpenAI 兼容实现的 delta.reasoning_content／delta.reasoning 与 Anthropic 的 thinking_delta，
-    只用于展示，不回传给模型。
+    以及 OpenAI Chat Completions 正文里的 <think> 标记（ThinkTags）。只用于展示，不回传给模型。
+    on_reset：已经作为正文给出的文字其实是思考，界面应清掉，随后会经 on_reasoning 重新给出。
 
     effort：管理员为模型选择的思考程度（模型目录给出的档位）；None 时请求不带思考程度字段。
     OpenAI Chat Completions 用 reasoning_effort，Responses 用 reasoning.effort，Anthropic 用 output_config.effort。
@@ -606,6 +675,7 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
         calls: dict[int, dict] = {}
         aliases: dict[int, int] = {}  # 服务给的序号 → 实际存放的位置
         current, done = 0, False
+        tags = ThinkTags(reply, emit, think, on_reset)
         try:
             async for _, data in _events(request):
                 if data == "[DONE]":
@@ -636,7 +706,7 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
                             await think(delta[name])
                             break
                     if isinstance(delta.get("content"), str):
-                        await emit(delta["content"])
+                        await tags.feed(delta["content"])
                     for call in delta.get("tool_calls") or []:
                         if not isinstance(call, dict):
                             continue
@@ -663,6 +733,7 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
             if not done and not reply.finish:
                 # 连接提前断开：不能把半截回复或不完整的工具参数当成正常结束。
                 raise ProviderError("模型服务响应在完成前中断", code="stream_error", retryable=True)
+            await tags.finish()
         except ProviderError as exc:
             exc.status = exc.status or reply.status
             raise

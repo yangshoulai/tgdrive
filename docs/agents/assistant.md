@@ -99,3 +99,7 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 ## 时间
 
 工具返回给模型的时间一律用 `ctx.moment(时间戳)` 换成用户时区（设计 §56），不要直接用 `datetime.fromtimestamp` 或 SQL 的 `localtime`：服务器通常在 UTC。解析模型给出的时间用 `_time(ctx, …)`。回归：`tests/test_assistant_file_info.py` 的 `test_times_use_the_users_timezone`。
+
+## 正文里的思考标记
+
+`providers.ThinkTags` 把 Chat Completions 正文里的 `<think>` 收进思考（设计 §57）。标记会被拆在几段里到达，改动时用逐字输入的测试核对：`test_think_tags_in_the_text_become_reasoning`。不要按语言或长度猜测没有标记的推理。

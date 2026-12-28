@@ -2189,9 +2189,12 @@ class AssistantService:
             prepared, binding = providers.prepare_messages(endpoint, model["id"], messages)
             # 标题与压缩原先只预留正文 token；Responses 还要容纳内部推理，主回复仍遵守配置的输出上限。
             budget = max(4096, max_tokens) if not stream and binding and max_tokens else max_tokens
+            wrote: list[float] = []  # 这次请求第一次给出正文的时刻
+
             async def on_text(text: str) -> None:
                 if self._knowledge_only(state):
                     return
+                wrote[:] = wrote or [time.monotonic()]
                 if state.thinking.get("start") is not None and state.thinking.get("end") is None:
                     state.thinking["end"] = time.monotonic()
                 await state.emit({"type": "text_delta", "text": self.guard.redact(text)})
@@ -2203,15 +2206,22 @@ class AssistantService:
                 state.thinking.setdefault("start", now)
                 state.thinking["last"] = now
                 await state.emit({"type": "reasoning_delta", "text": self.guard.redact(text)})
+            async def on_reset() -> None:
+                """已经显示的正文其实是思考（providers.ThinkTags）：清掉，随后按思考重新给出。"""
+                if self._knowledge_only(state):
+                    return
+                state.thinking = {"start": wrote[0]} if wrote else {}
+                await state.emit({"type": "stream_reset"})
             for attempt in range(MODEL_ATTEMPTS):
                 try:
                     self._validate(state)
+                    wrote.clear()
                     if not quiet:
                         state.thinking = {}
                     # 思考程度只用于主回复；标题、摘要等后台调用不带，避免额外的思考开销。
                     effort = self.channels.effort(model) if stream else None
                     reply = await self.chat(endpoint, model["model"], system, prepared, tools, max_tokens=budget,
-                                            **({"on_text": on_text, "on_reasoning": on_reasoning} if stream else {}),
+                                            **({"on_text": on_text, "on_reasoning": on_reasoning, "on_reset": on_reset} if stream else {}),
                                             **({"effort": effort} if effort else {}))
                     reply.continuation_key = binding
                     break

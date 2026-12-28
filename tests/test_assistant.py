@@ -25,7 +25,7 @@ class ScriptedModel:
         self.replies = list(replies)
         self.calls = []
 
-    async def __call__(self, endpoint, model, system, messages, tools, *, max_tokens, on_text=None, on_reasoning=None, effort=None):
+    async def __call__(self, endpoint, model, system, messages, tools, *, max_tokens, on_text=None, on_reasoning=None, on_reset=None, effort=None):
         self.calls.append({"system": system, "messages": messages, "tools": [t.name for t in tools], "model": model, "effort": effort})
         if not self.replies:
             reply = Reply(text="好的。", input_tokens=10, output_tokens=5)

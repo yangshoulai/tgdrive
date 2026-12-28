@@ -186,6 +186,40 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(reply.reasoning, "先检查目录")
         self.assertEqual("".join(chunks), reply.reasoning)
 
+    def test_think_tags_in_the_text_become_reasoning(self):
+        """服务没有分离思考时，正文里的 <think> 收进思考；只认开头和单独成行的标记。"""
+        def run(*pieces):
+            Upstream.routes["/v1/chat/completions"] = (200, "text/event-stream", sse(
+                *({"choices": [{"delta": {"content": piece}}]} for piece in pieces), {"choices": [{"delta": {}, "finish_reason": "stop"}]}, "[DONE]"))
+            shown = {"text": "", "thought": "", "resets": 0}
+
+            async def output(text):
+                shown["text"] += text
+
+            async def thought(text):
+                shown["thought"] += text
+
+            async def reset():
+                shown.update(text="", resets=shown["resets"] + 1)
+
+            reply = asyncio.run(providers.chat(self.endpoint("openai", "/v1"), "qwen", "系统", [], [], max_tokens=None,
+                                               on_text=output, on_reasoning=thought, on_reset=reset))
+            self.assertEqual((shown["text"], shown["thought"]), (reply.text, reply.reasoning), "流式显示与保存的一致")
+            return reply.text, reply.reasoning, shown["resets"]
+
+        whole = "\n<think>\n先看目录 a<b\n</think>\n\n共 3 个文件"
+        for pieces in ([whole], list(whole), [whole[:4], whole[4:21], whole[21:]]):
+            self.assertEqual(run(*pieces), ("共 3 个文件", "\n先看目录 a<b\n", 0))
+        # 开头的标记由模板写好，正文里只剩结束标记。
+        orphan = "先看目录\n</think>\n\n共 3 个文件"
+        for pieces in ([orphan], list(orphan)):
+            text, reasoning, resets = run(*pieces)
+            self.assertEqual((text, reasoning), ("共 3 个文件", "先看目录\n"))
+            self.assertEqual(resets, int(len(pieces) > 1))
+        self.assertEqual(run("<think>", "没有写完"), ("", "没有写完", 0))
+        for plain in ("标记写作 `</think>`，放在末尾 <", "```\n<think>\n</think>\n```\n以上是示例", "  <thin 不是标记", "a < b"):
+            self.assertEqual(run(*plain), (plain, "", 0))
+
     def test_responses_reasoning_stream_tools_and_stateless_history(self):
         opaque = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "opaque-for-provider"}
         reasoning = {**opaque, "summary": [{"type": "summary_text", "text": "先核对目录"}]}
