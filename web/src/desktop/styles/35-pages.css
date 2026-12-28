@@ -119,8 +119,8 @@
 .library-path { display: flex; min-width: 0; align-items: center; gap: 2px; margin-inline-start: -4px; color: var(--ink-3); font-size: var(--t-md); }
 .library-path > svg { flex: none; }
 .library-path > span { min-width: 0; margin-inline-start: 4px; overflow: hidden; color: var(--ink); font-size: var(--t-lg); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-/* 光晕从面板上缘铺满，向下淡出。 */
-.dk-content .collection-ambience { inset: -48px calc(var(--page-gutter) * -1) auto;
+/* 光晕从面板上缘铺满，向下淡出。上、左、右都正好伸到面板边缘（与 .main-inner 的内边距相同），只在这里定位。 */
+.dk-content .collection-ambience { inset: calc(var(--page-gutter) * -1) calc(var(--page-gutter) * -1) auto;
   -webkit-mask-image: linear-gradient(180deg, var(--black) 30%, transparent); mask-image: linear-gradient(180deg, var(--black) 30%, transparent); }
 .library-path > button {
   flex: none; max-width: 200px; padding: 2px 4px; overflow: hidden; border: 0; border-radius: var(--r-xs); background: none;
@@ -203,8 +203,6 @@
 .dk-content .library-track-panel > .track-list { min-height: 0; padding-top: 0; }
 /* 表头不盖在滚动内容上，保持透明才不会在封面光晕上露出一块底色。 */
 .dk-content .library-track-panel > .track-head { margin-bottom: 0; background: none; }
-/* 工作区内容从工具栏下沿开始裁切，光晕从零渐入，不在那里留下硬边。 */
-.dk-content .collection-ambience { inset: -12px calc(-1 * var(--page-gutter)) auto; }
 .dk-content .is-workspace-folder .album-header-text :is(h1, p, .album-header-kind) {
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
@@ -289,7 +287,7 @@
 .dk-account-settings .account-profile-name strong { font-size: var(--t-lg); line-height: 1.3; }
 .dk-account-settings .account-profile-actions { margin: 0; gap: 4px 8px; }
 .dk-account-settings .account-section { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0; border: 0; }
-.dk-account-settings .account-section-heading .dk-settings-subhead { margin: 0; font-size: var(--t-md); font-weight: 650; }
+.dk-account-settings :is(.account-section, .account-section-heading > div) > .dk-settings-subhead { margin: 0; font-size: var(--t-md); font-weight: 650; }
 .dk-account-settings .account-section-heading p { margin: 4px 0 0; line-height: 1.55; }
 .dk-account-settings .dk-settings-group { gap: 0; }
 .dk-account-settings .account-setting-summary {
@@ -316,6 +314,8 @@
 .dk-account-settings .account-passkey-mark { width: var(--h-sm); height: var(--h-sm); border-radius: var(--r-sm); background: var(--bg-muted); color: var(--ink-2); }
 .dk-account-settings .account-callout { margin: 8px var(--setting-padding); padding: 8px 10px; background: var(--bg); }
 .dk-account-settings .account-callout.tone-danger { background: var(--danger-soft); }
+/* 普通说明没有底色，按卡片内边距对齐，不再额外缩进。 */
+.dk-account-settings .account-callout:not(.tone-danger) { margin: 0 var(--setting-padding) 12px; padding: 0; background: none; }
 .dk-account-settings .account-callout > svg { margin-top: 2px; }
 .dk-account-settings .account-callout > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
 .dk-account-settings .account-callout :is(.btn, .link) { margin: 0; }

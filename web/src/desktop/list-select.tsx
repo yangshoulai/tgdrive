@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Checkbox } from "../ui";
 import { platform } from "./native";
+import { useEscapeSelection } from "../escape-selection";
 
 /** 勾选列（与网页端的勾选列一致）：点选框多选，不影响其他已选项目，也不触发行的点按。 */
 export function SelectCheck({ selected, name, onToggle }: { selected: boolean; name: string; onToggle: (range: boolean) => void }) {
@@ -69,6 +70,8 @@ export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
     setLead(id); setAnchor(id);
   }
   function clear() { pending.current = null; setSelected(new Set()); setLead(null); setAnchor(null); }
+  // 焦点不在列表里（点过工具栏等）时，Esc 同样取消选择。
+  useEscapeSelection(selected.size > 0, clear);
   function selectAll(on: boolean) { if (on) setSelected(new Set(ids)); else clear(); }
   function focus(id: string) { setLead(id); setAnchor(id); }
 

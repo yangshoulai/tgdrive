@@ -161,7 +161,7 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .kb-table:not(:has(.kb-file-row[data-selected])) .kb-file-row:not(:hover, :focus-within, [data-target]) .checkbox { opacity: 0; }
 .kb-file-row[data-selected] { background: var(--sel); }
 .kb-file-row:hover, .kb-file-row[data-target] { background: var(--bg-hover); }
-.kb-header { background: var(--bg-sub); border-bottom: 1px solid var(--rule-soft); margin-bottom: 4px; }
+.kb-header { background: var(--table-head-bg); border-bottom: 1px solid var(--rule-soft); margin-bottom: 4px; }
 .kb-header .kb-files-head { background: transparent; border: 0; margin: 0; }
 .kb-files .dk-task-bulk { width: 100%; font-size: var(--t-sm); }
 .kb-diagnostic-path { overflow-wrap: anywhere; font-size: var(--t-sm); color: var(--ink-2); }

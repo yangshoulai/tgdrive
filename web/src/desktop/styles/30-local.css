@@ -96,7 +96,6 @@
 .dk-task-check .checkbox { transition: opacity var(--duration-fast); }
 .dk-task-check .checkbox:disabled { opacity: .35; cursor: default; }
 .dk-task-table .dk-task-row.is-selected { background: var(--sel); }
-.dk-task-head.is-selecting { background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
 
 .dk-task-row.is-selected::before, .dk-task-row.is-selected + .dk-task-row::before { border-top-color: transparent; }
 .dk-task-table .dk-task-head.is-selecting { grid-template-columns: 18px minmax(0, 1fr); height: auto; min-height: var(--table-head-height); }
@@ -210,8 +209,9 @@
 .dk-task-notice > span { flex: 1; min-width: 0; }
 .dk-task-runners { display: flex; margin: 0 0 10px; }
 .dk-task-pager-host { flex: none; min-width: 0; container-type: inline-size; }
-.dk-task-pager-host:empty { display: none; }
-.dk-workspace:has(+ .dk-task-pager-host:not(:empty)) .dk-content > .main-inner { padding-bottom: 4px; }
+/* 只有一页时 Pagination 不渲染，留下的空页脚不能占位置，也不能露出上边线。 */
+.dk-task-pager-host:not(:has(.pagination)) { display: none; }
+.dk-workspace:has(+ .dk-task-pager-host .pagination) .dk-content > .main-inner { padding-bottom: 4px; }
 .dk-task-pages { padding: 6px var(--page-gutter); border-top: 1px solid var(--rule-soft); }
 .dk-task-pages .pagination { --page-control: var(--h-sm); gap: 3px; font-size: var(--t-sm); }
 .dk-task-pages .pagination-page { padding-inline: 5px; }

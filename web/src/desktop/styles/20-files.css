@@ -18,7 +18,7 @@
 }
 .dk-empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
 /* 读取中的占位与真实列表同一套尺寸：让出表头，行高一致，图标与名称对齐，数据到达时内容不跳动。往下渐隐，不画分隔线。 */
-.dk-files-loading { padding: 38px var(--page-gutter) 12px; mask-image: linear-gradient(to bottom, #000 30%, transparent 96%); }
+.dk-files-loading { padding: 46px var(--page-gutter) 12px; mask-image: linear-gradient(to bottom, #000 30%, transparent 96%); }
 .dk-files-loading .skeleton-row { height: var(--file-row); gap: 12px; padding: 0 0 0 32px; border: 0; }
 .dk-files-loading .skeleton-icon { width: 24px; height: 24px; border-radius: var(--r-xs); }
 .dk-files-loading .skeleton-line { height: 10px; border-radius: var(--r-pill); }
@@ -38,7 +38,9 @@
   padding: 0 var(--table-gutter) 12px;
   font-variant-numeric: tabular-nums;
 }
+/* 文件列表的表头就在面板上缘，比页内表格高一些，批量操作按钮离上缘才有余地。 */
 .dk-file-table {
+  --table-head-height: 42px;
   --dk-modified-min: 88px;
   --dk-modified-max: 27cqw;
   --dk-size-min: 56px;
@@ -242,7 +244,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-content.is-private > .private-space:has(> .dk-collection) { height: 100%; }
 .dk-collection-warning { flex: none; max-height: 25%; margin: 0 var(--page-gutter) 12px; overflow: auto; }
 .dk-collection-warning .notice-body { overflow-wrap: anywhere; }
-.dk-page-note { display: flex; flex: none; align-items: center; gap: 10px; min-height: var(--h-md); padding: 0 var(--page-gutter) 12px; color: var(--ink-3); font-size: var(--t-md); }
+.dk-page-note { display: flex; flex: none; align-items: center; gap: 10px; box-sizing: content-box; min-height: var(--h-md); padding: 16px var(--page-gutter) 6px; color: var(--ink-3); font-size: var(--t-md); }
 .dk-page-note > span { flex: 1; min-width: 0; }
 .dk-page-note > .dk-button, .dk-page-actions { flex: none; }
 .dk-page-actions { display: flex; align-items: center; gap: 6px; }
@@ -276,8 +278,10 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .private-dialog .private-unlock-form :is(.input, .btn) { min-height: var(--h-lg); }
 .private-dialog .private-unlock-form > .private-passkey-hint { text-align: start; }
 .dk-content.is-private > .private-space { display: flex; min-height: 100%; flex-direction: column; }
-.dk-content.is-private .private-toolbar { display: flex; flex: none; align-items: center; gap: 10px; margin: 0; padding: 0 var(--page-gutter) 12px; border: 0;
+.dk-content.is-private .private-toolbar { display: flex; flex: none; align-items: center; gap: 10px; margin: 0; padding: 16px var(--page-gutter) 6px; border: 0;
   border-radius: 0; background: none; box-shadow: none; color: var(--ink-3); font-size: var(--t-sm); }
+/* 私密回收站在状态行下面，说明文字不再重复留出上边距。 */
+.dk-content.is-private .private-toolbar ~ .dk-page > .dk-page-note { padding-top: 6px; }
 .dk-content.is-private .private-status { display: inline-flex; flex: 1; align-items: center; gap: 8px; color: var(--ink-2); font-weight: 500; }
 .dk-content.is-private .private-space > :is(.dk-file-browser, .dk-page) { flex: 1; }
 .dk-ins-row .ix-meter { height: 4px; margin-top: 8px; }
@@ -328,15 +332,12 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
   .dk-directory-types { order: 1; width: 100%; }
   .dk-directory-filter .dk-task-search { max-width: none; }
 }
-/* 选择前后占位相同，避免按下鼠标后目标移出原位。 */
-.dk-file-table .dk-thead.is-selecting, .dk-grid-toolbar.is-selecting {
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
-}
+/* 批量操作条与表头同高、同底、同一条细线，选择前后占位相同，避免按下鼠标后目标移出原位。选中状态由蓝色的「已选 N 项」和高亮的行表示，不铺底色：它与窗口底色相近，会让面板的上边缘糊进工具栏。 */
 .dk-bulk-cell { grid-column: 2 / -1; min-width: 0; }
 .dk-grid-toolbar {
   display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; gap: var(--space-lg);
-  height: 34px; margin: 0 calc(var(--page-gutter) - 10px) 6px; padding-inline: 10px;
-  border-radius: var(--r-sm); color: var(--ink-3); font-size: var(--t-sm);
+  height: 42px; margin: 0 0 4px; padding-inline: var(--page-gutter);
+  color: var(--ink-3); font-size: var(--t-sm);
 }
 .dk-grid-toolbar .dk-col-check { width: 16px; }
 .dk-grid-toolbar > label { display: inline-flex; align-items: center; width: max-content; gap: var(--space-lg); min-height: var(--h-sm); }

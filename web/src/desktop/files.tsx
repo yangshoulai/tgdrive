@@ -33,6 +33,7 @@ import { copyExternalLink, isDesktopShell, isMac, keyHint, localStore, platform,
 import { Organize, type OrganizeTool } from "./organize";
 import { movedChange, type Change, type Journal } from "./undo";
 import { QuickLook } from "./quicklook";
+import { useEscapeSelection } from "../escape-selection";
 import { downloadEntries, openWithApp } from "./transfers";
 
 /** 一次移到回收站的项目达到这个数量时先确认。 */
@@ -114,6 +115,9 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const dragging = useRef<string[] | null>(null);
   const surface = useRef<HTMLDivElement>(null);
+  /** 取消选择并把焦点还给列表，方向键照常可用。点过工具栏后焦点不在列表里，Esc 由 useEscapeSelection 接管。 */
+  const clearSelection = () => { setSelected(new Set()); setLead(null); setAnchor(null); surface.current?.focus({ preventScroll: true }); };
+  useEscapeSelection(selected.size > 0, clearSelection);
   const sentinel = useRef<HTMLDivElement>(null);
   const menu = useFileMenu(surface, "files");
   const preview = usePreview();
@@ -696,10 +700,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
       const bounds = event.currentTarget.getBoundingClientRect();
       contextMenu(selectedEntries[0], { x: bounds.left, y: bounds.bottom });
     }}><Icon name="more" size={14} />更多</button>
-    <button type="button" className="dk-button is-sm is-ghost dk-clear-selection" title="取消选择（Esc）" onClick={() => {
-      setSelected(new Set()); setLead(null); setAnchor(null);
-      surface.current?.focus({ preventScroll: true });
-    }}>取消选择</button>
+    <button type="button" className="dk-button is-sm is-ghost dk-clear-selection" title="取消选择（Esc）" onClick={clearSelection}>取消选择</button>
   </div>;
 
   let body;
