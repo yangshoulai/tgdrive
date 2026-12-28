@@ -6,7 +6,7 @@ import json
 
 from .knowledge import OVERVIEW
 
-PROMPT_VERSION = "2026.12-p53"
+PROMPT_VERSION = "2026.12-p54"
 
 # 「仅依据知识库」只提供知识库工具（§49）。模型用标记说明用户还要求了别的操作，说明文字由程序给出，
 # 不让模型自己解释：它不知道别的工具存在，会说成系统没有这项功能。
@@ -367,12 +367,28 @@ def compact_prompt(history: str, *, max_chars: int | None = None) -> str:
 TEST_PROMPT = "这是一次连通性测试。请调用 get_context 工具，不需要其他回复。"
 
 
+SEARCH_AGAIN = "\n（你已经查过一次，但没有查到可引用的正文：结果里只有文件名匹配的资料，用 knowledge_read 读取正文；都不相关时换一组关键词、同义词或另一种说法再查。）"
+SEARCH_STALE = "\n（你已经查过，但资料在回答期间有改动，之前的内容不能再用：重新查找后再回答。）"
+
+
+def cite_hint(items: list[tuple[str, str, str]], *, wrong: int, missing: list[str]) -> str:
+    """严格模式下回答没有写对引用时接在 knowledge_cite 后面：错在哪里，以及可用的编号（编号、文件、位置）。"""
+    lines = ["\n" + (f"问题：{wrong} 处编号不在本轮资料里。" if wrong else "问题：漏掉了用户指定的资料。" if missing else "问题：没有写任何编号。")]
+    if missing:
+        lines.append("必须引用这些资料：" + "、".join("/" + key for key in missing[:10]))
+    lines += ["可用的编号：", *(f"- `{cite}` /{key}" + (f"（{place}）" if place else "") for cite, key, place in items[-24:])]
+    return "\n".join(lines)
+
+
 # 结束前检查的系统事件（service._nudge）：(界面显示的文字, 交给模型的说明)。
 NUDGES = {
     "knowledge_check": ("先在知识库里查找",
                         "[系统事件] 用户为这条消息选用了知识库，你还没有查找就要结束回复。"
                         "用户的问题涉及资料内容时（包括问题里出现密钥、私钥、密码、接口等字样，这些是在问用户自己的资料），现在调用 knowledge_search 查找，再根据结果回答；"
                         "没有找到就如实说明。只有寒暄、对上文已引用资料的追问或与资料无关的操作才不必查找，这时重新给出完整回复，不要提到这次检查。"),
+    "knowledge_cite": ("核对回答的引用编号",
+                       "[系统事件] 资料已经查到，但你刚才的回答没有正确写出引用编号，所以没有显示给用户。不要重新查找，根据上面的工具结果直接重新写出完整回答；"
+                       "每个依据资料的结论后面，都用反引号原样写上所依据片段的编号，编号只能从下面选，不要改写、缩短或编造；不要提到这次检查。"),
     "error_check": ("工具连续出错，已提醒助手换个做法",
                     "[系统事件] 最近几轮的工具调用全部失败。先读错误信息再决定下一步：路径不确定就用 list_folder 或 search_files 核对，"
                     "参数有误就按工具说明改正，暂时不可用的功能换其他办法。不要用同样的参数反复重试；"

@@ -852,6 +852,7 @@ class UserApi:
         return {"saved": self.objects.set_media_size(scope, self._path(path), etag, payload.get("width"), payload.get("height"))}
 
     def check_files(self, token: str, csrf: str, paths: list[str]):
+        """返回其中已经存在的路径。以 / 结尾的是文件夹，里面有内容也算存在（文件夹不一定有自己的标记）。"""
         scope = self._scope(token, csrf=csrf, mutation=True)
         if not isinstance(paths, list) or len(paths) > 200 or any(not isinstance(path, str) for path in paths):
             raise ValueError("一次最多检查 200 个文件")
@@ -861,7 +862,12 @@ class UserApi:
         marks = ",".join("?" for _ in keys)
         rows = self.objects.metadata.db.execute(
             f"SELECT key FROM objects WHERE bucket_id=? AND key IN ({marks})", (scope.bucket_id, *keys))
-        return {"paths": [row["key"] for row in rows]}
+        found = {row["key"] for row in rows}
+        for key in dict.fromkeys(keys):
+            if key.endswith("/") and key not in found and self.objects.metadata.db.execute(
+                    "SELECT 1 FROM objects WHERE bucket_id=? AND key>? AND key<? LIMIT 1", (scope.bucket_id, key, key + "\U0010ffff")).fetchone():
+                found.add(key)
+        return {"paths": [key for key in dict.fromkeys(keys) if key in found]}
 
     def _public_folders(self, bucket_id: int, prefixes: list[str]) -> dict[str, dict[str, object]]:
         """这一页里已公开的文件夹：{文件夹路径: 公开信息}。文件夹的分享信息保存在它的目录标记行上。"""

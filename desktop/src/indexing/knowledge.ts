@@ -440,7 +440,7 @@ export function overview(input: Block[] | Volumes, limit = 10_000): Overview {
   return { segments, start: 0, next: null, total: length, pages, chapters: last, lines, overview: true, sections: by === "size" ? 0 : parts.length, contents };
 }
 
-/** 交给模型的文字先遮蔽疑似密码与密钥。前几项与服务端 assistant/guard.py 一致；片段可能从私钥中间切开，只有一半也要遮住。 */
+/** 交给模型的文字先遮蔽疑似密码与密钥，保留前面的名称，模型才知道是哪个参数。前几项与服务端 assistant/guard.py 一致；片段可能从私钥中间切开，只有一半也要遮住。 */
 const TOKENS = new RegExp([
   String.raw`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|(?![\s\S]))`,
   String.raw`(?:^|\n)[A-Za-z0-9+/=\s]*-----END [A-Z0-9 ]*PRIVATE KEY-----`,
@@ -454,11 +454,13 @@ const TOKENS = new RegExp([
   String.raw`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`,
 ].join("|"), "gm");
 /** 中文资料多用全角冒号或「密码是」；JSON 与 Markdown 里名称后面还有引号或星号。 */
-const NAMED = /(?:\bbearer\s+|(?:password|passwd|passcode|token|secret|(?:api|access|secret|private)[ _-]?key|密码|口令|密钥)["'`*]*\s*(?:[:=：＝]|是|为)\s*["'`*]*)([^\s，。；、,;"'`]+)/gi;
+const NAMED = /(\bbearer\s+|(?:password|passwd|passcode|token|secret|(?:api|access|secret|private)[ _-]?key|密码|口令|密钥)["'`*]*\s*(?:[:=：＝]|是|为)\s*["'`*]*)(<[^<>\n]{1,60}>(?![^\s，。；、,;"'`])|[^\s，。；、,;"'`]+)/gi;
+/** 文档里的占位符：<LOGIN_TOKEN>、<你的密码>、${token}、{{token}}。数字开头的不算，可能是真的口令。 */
+const PLACEHOLDER = /^(?:<[\p{L}_][\p{L}\d_.\- ]*>|\$\{[A-Za-z_][\w.]*\}|\{\{\s*[A-Za-z_][\w.]*\s*\}\})$/u;
 const PLAIN = /^(?:string|str|number|int|integer|bool|boolean|char|varchar|text|bytes?|object|any|none|null|nil|undefined|true|false|required|optional|empty|yes|no|of|and|or|the|token|auth\w*)\b[^\da-z]*$/i;
 /** 说明文字不是密码：「密码为空」「token: string」「密码：见附件」「密码是 8 位以上」。拿不准时遮蔽。 */
 function secretLike(value: string) {
-  if (PLAIN.test(value) || /^[A-Za-z_][\w.]*\(/.test(value) || /^[\d\-~～至到]+[个位]/.test(value)) return false;
+  if (PLAIN.test(value) || PLACEHOLDER.test(value) || /^[A-Za-z_][\w.]*\(/.test(value) || /^[\d\-~～至到]+[个位]/.test(value)) return false;
   return /[^\x00-\x7f]/.test(value) ? /[\x21-\x7e]{4,}/.test(value) : /[A-Za-z0-9]/.test(value);
 }
-export const mask = (text: string) => text.replace(TOKENS, "[已遮蔽]").replace(NAMED, (all, value: string) => secretLike(value) ? "[已遮蔽]" : all);
+export const mask = (text: string) => text.replace(TOKENS, "[已遮蔽]").replace(NAMED, (all, name: string, value: string) => secretLike(value) ? name + "[已遮蔽]" : all);

@@ -278,7 +278,11 @@ test("工作线程：保存知识库自动加入分析范围，按需下载，�
 
 test("交给模型的文字遮蔽密码与密钥，全角冒号同样有效", ()=>{
   for (const text of ["门禁密码：839201","密码: 839201","口令是 839201","password = 839201","API_KEY：839201","Bearer 839201"]) assert(!mask(text).includes("839201"),text);
-  assert.equal(mask("门禁密码：839201，押金两个月"),"门禁[已遮蔽]，押金两个月");
+  assert.equal(mask("门禁密码：839201，押金两个月"),"门禁密码：[已遮蔽]，押金两个月");
+  // 保留参数名；占位符不是密钥，数字开头的仍按口令遮蔽。
+  assert.equal(mask('{"loginToken": "a8Kd92mQ"}'),'{"loginToken": "[已遮蔽]"}');
+  for (const text of ['"loginToken": "<LOGIN_TOKEN>"',"Authorization: Bearer <LOGIN_TOKEN>","password: <你的 密码>",'"privateKey": "<PRIVATE_KEY>"',"Bearer ${jwt}","token={{user.token}}"]) assert.equal(mask(text),text);
+  for (const text of ["密码：<839201>","password: <a>839201","token=${839201}"]) assert(!mask(text).includes("839201"),text);
   assert.equal(mask("请妥善保管密码。违约金两个月"),"请妥善保管密码。违约金两个月");
   const pem="MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
   for (const text of [`-----BEGIN PRIVATE KEY-----\n${pem}\n-----END PRIVATE KEY-----`,`开头\n-----BEGIN RSA PRIVATE KEY-----\n${pem}`,`${pem}\n-----END PRIVATE KEY-----`,`${pem}\n${pem}\n${pem}\n${pem}`,

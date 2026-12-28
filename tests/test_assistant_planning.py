@@ -422,7 +422,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
             service.search.assert_not_awaited()
             messages = [m["text"] for m in service.trace.messages(state.conversation_id) if m["role"] == "assistant"]
             self.assertEqual([e["knowledge_verified"] for e in state.events if "knowledge_verified" in e],
-                             ["没有足够" not in messages[-1]], "补查不能重复统计，缺少依据时应标记为未通过")
+                             [not any(word in messages[-1] for word in ("没有足够", "没有显示"))], "补查不能重复统计，缺少依据时应标记为未通过")
             return messages
 
         search = Reply(tool_calls=[call("knowledge_search", {})])
@@ -431,10 +431,62 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         for text, etag in (("", "current"), ("正文", "stale")):
             messages = await run([search, Reply(text=valid), Reply(text=valid)], text, etag)
             self.assertNotIn(valid, messages)
-            self.assertIn("没有足够", messages[-1])
+            self.assertIn("没有足够" if not text else "有改动", messages[-1])
         messages = await run([Reply(tool_calls=[call("search_files", {})]), Reply(text="猜测 kb:deadbeef"), Reply(text="编造")])
         self.assertNotIn("猜测", "".join(messages))
         self.assertIn("没有足够", messages[-1])
+
+    async def test_knowledge_only_fixes_citations_without_searching_again(self):
+        """查到了资料、只是引用没写对：说清楚错在哪里，不重新查；写对的部分不受个别错误编号影响（§58）。"""
+        async def run(replies, passages=("kb:1234abcd",), selected=False):
+            service, state = self.fixture(replies)
+            state.environment = {"client": "desktop", "capabilities": ["knowledge"], "knowledge_only": True}
+            service.objects.head_object.return_value.etag = "current"
+            output = ToolOutput({"passages": [{"cite": cite, "text": "租期三年", "page": 3, **({"selected": True} if selected else {})} for cite in passages]}, "命中",
+                                event={"type": "citations", "items": [{"id": cite, "path": f"资料/{cite[3:5]}.pdf", "etag": "current"} for cite in passages]})
+            handler = AsyncMock(return_value=output)
+            service._user_tools.return_value["knowledge_search"] = ToolSpec(
+                "knowledge_search", "查找知识库", "browse", "read", "查找", {"type": "object", "properties": {}}, handler)
+            service.trace.append(state.conversation_id, state.id, "user", {"text": "租期多久？"})
+            with patch("tgdrive.assistant.service.knowledge.public_config", return_value={}):
+                await service._run(state)
+            messages = service.trace.messages(state.conversation_id)
+            events = [m for m in messages if m["role"] == "event" and m["type"].startswith("knowledge_")]
+            return ([m["text"] for m in messages if m["role"] == "assistant"][-1], events, handler.await_count,
+                    [e["knowledge_verified"] for e in state.events if "knowledge_verified" in e])
+
+        search = Reply(tool_calls=[call("knowledge_search", {})])
+        valid = "租期三年 `kb:1234abcd`"
+        # 漏写：提醒里列出可用编号，改对后显示，只查过一次。
+        text, events, searched, verified = await run([search, Reply(text="租期三年"), Reply(text=valid)])
+        self.assertEqual((text, searched, verified), (valid, 1, [True]))
+        self.assertEqual([e["type"] for e in events], ["knowledge_cite"])
+        self.assertIn("没有写任何编号", events[0]["model_text"])
+        self.assertIn("- `kb:1234abcd` /资料/12.pdf（第 3 页）", events[0]["model_text"])
+        self.assertNotIn("你还没有查找", events[0]["model_text"])
+        # 全写错：说明错了几处；仍然没改对时列出找到的文件，不显示未核验的回答。
+        text, events, searched, verified = await run([search, Reply(text="租期五年 `kb:deadbeef`"), Reply(text="租期五年 `kb:deadbeef`")])
+        self.assertIn("1 处编号不在本轮资料里", events[0]["model_text"])
+        self.assertEqual((len(events), searched, verified), (1, 1, [False]))
+        self.assertIn("没有正确标注来源", text)
+        self.assertIn("`/资料/12.pdf`", text)
+        self.assertNotIn("五年", text)
+        # 个别写错：去掉错的，保留其余并注明；漏写前缀或大小写不同时补全。
+        text, events, _, verified = await run([search, Reply(text="租期三年 `kb:1234abcd`，押金两月（kb:deadbeef）。")])
+        self.assertEqual((events, verified), ([], [True]))
+        self.assertTrue(text.startswith("租期三年 `kb:1234abcd`，押金两月。\n\n（有 1 处引用编号不正确"), text)
+        for written in ("`1234abcd`", "[KB:1234ABCD]", "kb：1234abcd"):
+            text, events, _, verified = await run([search, Reply(text="租期三年 " + written)])
+            self.assertEqual((events, verified), ([], [True]), written)
+            self.assertIn("kb:1234abcd", text)
+        # 用户指定的两份资料都要引用。
+        both = ("kb:1234abcd", "kb:99998888")
+        _, events, _, verified = await run([search, Reply(text=valid), Reply(text=valid + "，另一份相同 `kb:99998888`")], both, True)
+        self.assertIn("必须引用这些资料：/资料/99.pdf", events[0]["model_text"])
+        self.assertEqual(verified, [True])
+        # 一次没查就回答，查过之后又漏写：各提醒一次。
+        _, events, searched, verified = await run([Reply(text="三年"), search, Reply(text="三年"), Reply(text=valid)])
+        self.assertEqual(([e["type"] for e in events], searched, verified), (["knowledge_check", "knowledge_cite"], 1, [True]))
 
     async def test_knowledge_only_explains_requests_beyond_the_knowledge_base(self):
         mark = prompts.BEYOND_MARK
@@ -466,7 +518,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         # 带标记也不能绕过核验。
         count, text, notices, verified = await run([search, Reply(text=f"租期五年\n{mark}"), Reply(text="租期五年")])
         self.assertEqual((count, notices, verified), (3, [prompts.BEYOND_NOTICE], [False]))
-        self.assertIn("没有足够", text)
+        self.assertIn("没有正确标注来源", text)
         # 没有标记时不出现提示。
         self.assertEqual((await run([search, Reply(text="租期三年 `kb:1234abcd`")]))[2], [])
 

@@ -2,6 +2,13 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.84] - 2026-12-29
+
+适用于 [Tessera 2.39.8](https://github.com/yangshoulai/tgdrive/releases/tag/v2.39.8)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。
+
+- 文件助手查知识库时，资料里的占位符（如 `<LOGIN_TOKEN>`）不再被当成密钥遮蔽，接口说明能完整读到。
+- 真正的密码与密钥照常遮蔽，但保留前面的参数名，助手能说清是哪一项。
+
 ## [1.0.0-beta.83] - 2026-12-28
 
 适用于 [Tessera 2.39.5](https://github.com/yangshoulai/tgdrive/releases/tag/v2.39.5)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。

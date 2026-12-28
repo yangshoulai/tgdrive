@@ -269,6 +269,10 @@ class ListingTests(unittest.TestCase):
         status, _, data = asyncio.run(self.client.request("POST", "/api/user/v1/files/check",
             json.dumps({"paths": ["docs/z.txt", "missing.txt"]}).encode(), alice))
         self.assertEqual((status, json.loads(data)), (200, {"paths": ["docs/z.txt"]}))
+        # 文件夹以 / 结尾：没有自己的标记、但里面有文件也算存在；名称相近的不算。
+        data = asyncio.run(self.client.request("POST", "/api/user/v1/files/check",
+            json.dumps({"paths": ["docs/", "doc/", "docs/child/", "docs/z.txt/", "api/login", "api/login/"]}).encode(), alice))[2]
+        self.assertEqual(json.loads(data), {"paths": ["docs/", "docs/child/"]})
         without_csrf = {key: value for key, value in alice.items() if key.lower() != "x-csrf-token"}
         self.assertEqual(asyncio.run(self.client.request("POST", "/api/user/v1/files/check",
             json.dumps({"paths": ["docs/z.txt"]}).encode(), without_csrf))[0], 403)

@@ -12,6 +12,7 @@ import { Markdown } from "../markdown";
 import { GeneratedImage, MessageAttachments, SavedContext } from "./assistant-attachments";
 import { mentionLabel } from "./assistant-mentions";
 import { PathChip, PathOpenContext, pathIsFolder } from "./assistant-path";
+import { usePathExists } from "./path-exists";
 import { FileGlyph, getFileKind, parentPath } from "../files";
 import { FolderPicker } from "./folders";
 import { diffLines, diffParts } from "../text-diff";
@@ -45,9 +46,15 @@ function usePathCode() {
     // 模型常把文件夹写成不带结尾 / 的「/音乐」：最后一段没有扩展名时按文件夹处理。
     const folder = pathIsFolder(code);
     if (folder && !actions.locate) return null;
-    return <PathChip path={code} className="md-path" title={folder ? "打开这个文件夹" : "打开文件或所在文件夹"}>
-      <FileGlyph kind={folder ? "folder" : getFileKind(null, code)} size={13} /><span>{code}</span></PathChip>;
+    return <PathCode code={code} folder={folder} />;
   }, [actions, citations]);
+}
+
+/** 接口地址、系统路径同样以 / 开头：确实是用户的文件或文件夹才显示成胶囊，否则是普通代码。 */
+function PathCode({ code, folder }: { code: string; folder: boolean }) {
+  if (!usePathExists(code)) return <code>{code}</code>;
+  return <PathChip path={code} className="md-path" title={folder ? "打开这个文件夹" : "打开文件或所在文件夹"}>
+    <FileGlyph kind={folder ? "folder" : getFileKind(null, code)} size={13} /><span>{code}</span></PathChip>;
 }
 
 /** 正在执行的工具；done 为已经返回、正文还没到的结果（同一批里先完成的先显示）。 */
@@ -116,7 +123,7 @@ type Turn = { key: string; user?: ai.ChatMessage; steps: Step[]; cards: ai.ChatM
 type Item = { kind: "turn"; turn: Turn } | { kind: "event"; message: ai.ChatMessage };
 const SYSTEM_EVENTS = ["scope_changed", "scope_rejected", "mode_changed", "model_switched", "action_result", "summary"];
 const DECISION_EVENTS = ["action", "scope_request", "question", "http_request"];
-const MARKER_EVENTS = ["continued", "plan_check", "review_check", "continue_check", "repeat_check", "knowledge_check", "error_check"];
+const MARKER_EVENTS = ["continued", "plan_check", "review_check", "continue_check", "repeat_check", "knowledge_check", "knowledge_cite", "error_check"];
 
 export function group(messages: ai.ChatMessage[]): Item[] {
   const items: Item[] = [];

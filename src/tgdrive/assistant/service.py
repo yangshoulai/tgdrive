@@ -110,6 +110,29 @@ def provider_failure_text(code: str) -> str:
     return PROVIDER_FAILURES.get(code, "模型服务暂时出错，请稍后重试；如果一直失败，请联系管理员。")
 
 
+_CITE = re.compile(r"kb:[a-zA-Z0-9_-]+")
+_BARE_CITE = re.compile(r"(?<![0-9A-Za-z_:/.-])(?:[Kk][Bb][:：]\s*)?([0-9a-fA-F]{8})(?![0-9A-Za-z_-])")
+
+
+def _checked_cites(text: str, evidence: dict) -> tuple[str, set[str], int]:
+    """整理严格模式回答里的引用编号，返回（文字，有效编号，去掉的处数）。
+    漏写 kb: 前缀或大小写不同、但确实是本轮资料的编号时补全；其余对不上的编号去掉，不影响写对的部分。"""
+    def complete(match: re.Match) -> str:
+        cite = "kb:" + match[1].lower()
+        return cite if cite in evidence else match[0]
+
+    text = _BARE_CITE.sub(complete, text)
+    found = _CITE.findall(text)
+    wrong = [cite for cite in found if cite not in evidence]
+    if wrong:
+        text = re.sub(r"[ \t]*(?:[（(\[【]`?kb:[a-zA-Z0-9_-]+`?[）)\]】]|`?kb:[a-zA-Z0-9_-]+`?)", lambda match: match[0] if _CITE.search(match[0])[0] in evidence else "", text)
+    return text, set(found) & evidence.keys(), len(wrong)
+
+
+def _cite_place(item: dict) -> str:
+    return next((f"第 {item[name]} {unit}" for name, unit in (("chapter", "章"), ("page", "页"), ("line", "行")) if item.get(name)), "")
+
+
 @dataclass
 class RunChecks:
     """一段（§32）内只做一次的检查与提醒；自动续跑开始新的一段时整体重置。"""
@@ -118,6 +141,7 @@ class RunChecks:
     plan: bool = False          # 已核验过计划未完成的步骤
     plan_progress: int = -1     # 核验计划时本段的成功调用数；之后有新进展才再次核验
     knowledge: bool = False     # 已提醒「选用了知识库却没有查找」
+    cite: bool = False          # 已提醒「查到了资料但没有写对引用编号」
     loop_warned: bool = False   # 已提醒重复调用
     error_warned: bool = False  # 已提醒连续几轮工具全部失败
     trim_warned: bool = False   # 已提醒上下文即将裁剪
@@ -245,7 +269,7 @@ _CONTINUE_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再
 _SMALL_TALK = re.compile(r"(?:你好|您好|嗨|hi|hello|谢谢你?|感谢|多谢|thanks?|好的?|好吧|行|可以|嗯+|ok|知道了|明白了?|收到|辛苦了|不用了|没事了?|再见)+[啊呀哦了吧呢哈]*", re.I)
 _REDO_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再|这就|马上|稍后|接下来)?[^。！？\n]{0,16}重新(?:生成|提交|创建|制定|整理)")
 # 仅执行层生成的控制提醒使用系统角色；含用户决定或外部结果的事件仍沿用原来的数据角色。
-_RUN_CONTROL_EVENTS = frozenset(("plan_check", "continue_check", "review_check", "knowledge_check", "continued", "finalize", "limit", "error_check"))
+_RUN_CONTROL_EVENTS = frozenset(("plan_check", "continue_check", "review_check", "knowledge_check", "knowledge_cite", "continued", "finalize", "limit", "error_check"))
 
 
 def _transient(exc: BaseException) -> bool:
@@ -2830,9 +2854,10 @@ class AssistantService:
         text = re.sub(r"[\W_]+", "", str(message.get("text") or "")) if message else ""
         return not text or bool(_SMALL_TALK.fullmatch(text))
 
-    async def _nudge(self, state: RunState, kind: str) -> None:
-        """写入并推送一条结束前检查的系统事件（文案见 prompts.NUDGES）。"""
+    async def _nudge(self, state: RunState, kind: str, detail: str = "") -> None:
+        """写入并推送一条结束前检查的系统事件（文案见 prompts.NUDGES）；detail 接在交给模型的说明后面。"""
         text, model_text = prompts.NUDGES[kind]
+        model_text += detail
         message = {"type": kind, "text": text, "model_text": model_text}
         seq = self.trace.append(state.conversation_id, state.id, "event", message)
         await state.emit({"type": "message", "message": {"seq": seq, "run_id": state.id, "role": "event", **message}})
@@ -2841,6 +2866,7 @@ class AssistantService:
         status, stop_reason = "completed", "completed"
         strict = self._knowledge_only(state)
         evidence: dict[str, tuple[str, str]] = {}
+        places: dict[str, str] = {}  # 引用编号 → 位置说明，提醒模型补引用时用
         required_sources: set[str] = set()
         evidence_failed = beyond_knowledge = False
         steps = tool_calls = 0
@@ -2874,8 +2900,9 @@ class AssistantService:
                     await self._deliver(state)
                     if strict:
                         evidence.clear()
+                        places.clear()
                         required_sources.clear()
-                        checks.knowledge = beyond_knowledge = False
+                        checks.knowledge = checks.cite = beyond_knowledge = False
                     # 用户给了新的要求：之前的重复与失败不再累计，附件表重新读取。
                     shared.pop("attachments", None)
                     repeats.clear()
@@ -3055,6 +3082,7 @@ class AssistantService:
                 self._validate(state)
                 calls = _unique_calls(reply.tool_calls) if not forced_final else []
                 retry_evidence = False
+                cite_hint: str | None = None
                 verified_answer = None
                 if strict:
                     # 未验证回复不能流式展示、写入过程说明或通过 Responses 续接重新进入上下文。
@@ -3070,23 +3098,42 @@ class AssistantService:
                         if prompts.BEYOND_MARK in reply.text:
                             beyond_knowledge = True
                             reply.text = re.sub(r"[ \t`*]*" + re.escape(prompts.BEYOND_MARK) + r"[ \t`*]*\n?", "", reply.text).strip()
-                        refs = set(re.findall(r"kb:[a-zA-Z0-9_-]+", reply.text))
-                        valid = bool(refs) and refs <= evidence.keys() and required_sources <= {evidence[r][0] for r in refs}
-                        valid = valid and bool(re.sub(r"kb:[a-zA-Z0-9_-]+", "", reply.text).strip(" []【】(),.。，、`\n"))
+                        reply.text, refs, wrong = _checked_cites(reply.text, evidence)
+                        missing = required_sources - {evidence[r][0] for r in refs}
+                        valid = bool(refs) and not missing and bool(_CITE.sub("", reply.text).strip(" []【】(),.。，、`\n"))
+                        stale = False
                         if valid:
                             for key, etag in set(evidence[r] for r in refs):
                                 try:
-                                    if self.objects.head_object(Scope(state.bucket_id, ""), key).etag != etag:
-                                        valid = False
+                                    stale = stale or self.objects.head_object(Scope(state.bucket_id, ""), key).etag != etag
                                 except (NotFoundError, PermissionError, ValueError):
-                                    valid = False
-                        verified_answer = valid and reply.finish not in ("length", "max_tokens")
-                        if not verified_answer:
-                            retry_evidence = not checks.knowledge and not forced_final and "knowledge_search" in tools
-                            reason = ("资料读取或授权核验未完成，请检查当前选库与访问权限。" if evidence_failed else
-                                      "引用不完整或文件版本已变化，请重新查找。" if evidence else
-                                      "没有查到可引用的正文，请检查分析进度或换一组关键词。")
-                            reply.text = "" if retry_evidence else "本轮没有足够的可核验资料，无法仅依据所选知识库回答。" + reason
+                                    stale = True
+                        cut = reply.finish in ("length", "max_tokens")
+                        verified_answer = valid and not stale and not cut
+                        if verified_answer and wrong:
+                            reply.text += f"\n\n（有 {wrong} 处引用编号不正确，已去掉，相关内容请打开原文核对。）"
+                        elif not verified_answer:
+                            # 已经查到资料、只是引用没写对时说清楚改哪里，不让模型重新查一遍（§58）。
+                            evidence_ready = bool(evidence) and not stale
+                            if evidence_ready and not cut:
+                                cite_hint = None if checks.cite else prompts.cite_hint(
+                                    [(cite, evidence[cite][0], places.get(cite, "")) for cite in evidence], wrong=wrong, missing=sorted(missing))
+                            else:
+                                cite_hint = None
+                            retry_evidence = not forced_final and (cite_hint is not None or not evidence_ready and not checks.knowledge and "knowledge_search" in tools)
+                            files = list(dict.fromkeys(key for key, _ in evidence.values()))
+                            if evidence and stale:
+                                note = "资料在回答期间有改动，这次的回答没有显示。请重新提问。"
+                            elif evidence and cut:
+                                note = "回答超过了模型的输出长度，没有写完，这次没有显示。请把问题问得更具体，或换一个模型。"
+                            elif evidence:
+                                note = ("找到了相关资料，但模型的回答没有正确标注来源，所以没有显示。可以再问一次、换一个模型，或直接打开这些资料：\n\n"
+                                        + "\n".join(f"- `/{key}`" for key in files[:5]))
+                            else:
+                                note = "本轮没有足够的可核验资料，无法仅依据所选知识库回答。" + (
+                                    "资料读取或授权核验未完成，请检查当前选库与访问权限。" if evidence_failed else
+                                    "没有查到可引用的正文，请检查分析进度或换一组关键词。")
+                            reply.text = "" if retry_evidence else note
                             reply.continuation, reply.phase, reply.finish = [], None, "stop"
                 waiting_claim = bool(_REVIEW_PROMISE.search(reply.text))
                 executing_actions = not calls and self.trace.has_open_actions(state.conversation_id) \
@@ -3156,9 +3203,14 @@ class AssistantService:
                         checks.continued = True
                         await self._nudge(state, "continue_check")
                         continue
+                    if check_knowledge and cite_hint:
+                        checks.cite = True
+                        await self._nudge(state, "knowledge_cite", cite_hint)
+                        continue
                     if check_knowledge:
                         checks.knowledge = True
-                        await self._nudge(state, "knowledge_check")
+                        # 严格模式下已经查过一次：说明为什么还要再查。
+                        await self._nudge(state, "knowledge_check", "" if not strict or not tool_calls else prompts.SEARCH_STALE if evidence else prompts.SEARCH_AGAIN)
                         continue
                     if check_plan:
                         checks.plan, checks.plan_progress = True, segment_ok
@@ -3228,6 +3280,7 @@ class AssistantService:
                                     cite = item.get("cite")
                                     if cite in known and item.get("text", "").strip():
                                         evidence[cite] = known[cite]
+                                        places[cite] = _cite_place(item)
                                         if item.get("selected"):
                                             required_sources.add(known[cite][0])
                         if body["name"] == "image_generation":
