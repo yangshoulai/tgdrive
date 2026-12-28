@@ -11,9 +11,13 @@ export type Origin = "local" | "fetch" | "keep";
 export type Base = { id: string; name: string; folders: string[]; exclude: string[]; access: Access; origin: Origin; created: number;
   /** 选择目录前已发生的移动不能套用到同名新目录。旧定义沿用当前同步游标。 */
   boundAfter?: number };
-export type Block = { rect?: Part["rect"]; text: string; page?: number; chapter?: number; line?: number; second?: number };
+export type Block = { rect?: Part["rect"]; text: string; page?: number; chapter?: number; line?: number; second?: number;
+  /** 表格数据行所属的工作表名与表头，单独看这一行时要带上。只由 withHeaders() 设置，不返回给调用方。 */
+  head?: string };
+/** lead 是片段开头补上的表头长度，这部分不是命中处的原文。 */
+export type Chunk = Omit<Block, "head"> & { lead?: number };
 /** index 是 chunks() 里的序号，含义向量按它对应到同一段文字。 */
-export type Passage = Block & { score: number; index: number };
+export type Passage = Chunk & { score: number; index: number };
 export type Unit = { text: string; weight: number };
 
 export const BASE_LIMIT = 32;
@@ -70,21 +74,48 @@ export function mergePages(text: Block[], ocr: Block[]) {
   return [...text, ...ocr].map((b, i) => ({ b, i })).sort((x, y) => (x.b.page ?? 0) - (y.b.page ?? 0) || x.i - y.i).map(x => x.b);
 }
 
-const samePlace = (a: Block, b: Block) => a.page === b.page && a.chapter === b.chapter;
+const samePlace = (a: Chunk, b: Chunk) => a.page === b.page && a.chapter === b.chapter;
+
+/** 表头最多带这么多字，列很多的表只带前面的列。 */
+const HEAD = 240;
+const cells = (row: string) => row.split("\t").slice(1).filter(Boolean);
+const figure = (text: string) => /^[-+]?[\d.,:/\s%-]+$/.test(text);
+/**
+ * 表格切成片段后，只有第一段带表头，后面的数字不知道是哪一列。这里给表头之后的每一行记下工作表名与表头，切分和续读时补在开头。
+ * 前几行可能是标题或说明，取第一个列数接近整张表、并且主要是文字的行；认不出来就不补。
+ * 升级前读出的文字没有行号，空单元格后面的列是错位的，补上列名反而会误导，等重新读取后再补。
+ */
+export function withHeaders(list: Block[]): Block[] {
+  const out: Block[] = [];
+  for (let from = 0, to = 0; from < list.length; from = to) {
+    while (to < list.length && list[to].page === list[from].page) to++;
+    const sheet = list.slice(from, to), title = sheet[0].text.startsWith("工作表：") ? sheet[0].text.slice(0, 80) : "";
+    const rows = sheet.slice(0, 20).map(b => cells(b.text)), widest = Math.max(...rows.map(r => r.length));
+    const at = rows.slice(0, 10).findIndex(r => r.length > 1 && r.length >= widest * 0.6);
+    let head = "";
+    if (at >= 0 && /^\d+\t/.test(sheet[at].text) && rows[at].filter(figure).length * 2 < rows[at].length) {
+      const line = sheet[at].text, cut = line.length > HEAD ? line.lastIndexOf("\t", HEAD) : line.length;
+      head = [title, line.slice(0, cut > 0 ? cut : HEAD)].filter(Boolean).join("\n");
+    }
+    sheet.forEach((block, i) => out.push(head && i > at ? { ...block, head } : block));
+  }
+  return out;
+}
 
 /** 检索用的片段：同一页（章）里连续的行凑到约 size 字，过长的一行再切开。位置取第一行。 */
-export function chunks(list: Block[], size = 480): Block[] {
-  const out: Block[] = [];
-  let open: Block | undefined;
+export function chunks(list: Block[], size = 480): Chunk[] {
+  const out: Chunk[] = [];
+  let open: Chunk | undefined;
+  const start = ({ head, ...block }: Block): Chunk => head ? { ...block, text: head + "\n" + block.text, lead: head.length + 1 } : block;
   for (const block of list) {
     if (open && (!samePlace(open, block) || open.text.length + block.text.length > size)) open = undefined;
     if (block.text.length > size * 1.5) {
       open = undefined;
-      for (let at = 0; at < block.text.length; at += size) out.push({ ...block, text: block.text.slice(Math.max(0, at - 60), at + size) });
+      for (let at = 0; at < block.text.length; at += size) out.push(start({ ...block, text: block.text.slice(Math.max(0, at - 60), at + size) }));
       continue;
     }
     if (open) open.text += "\n" + block.text;
-    else out.push(open = { ...block });
+    else out.push(open = start({ ...block }));
   }
   return out;
 }
@@ -116,18 +147,23 @@ function count(text: string, word: string) {
   for (let at = text.indexOf(word); at >= 0 && n < 8; at = text.indexOf(word, at + word.length)) n++;
   return n;
 }
+const join = (text: string) => text.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, "");
 /** 一个文件里最相关的片段。idf 只按当前检索范围内的独立内容计数。 */
 export function rank(list: Block[], units: (Unit & { idf: number })[], limit = 3): Passage[] {
   const found: Passage[] = [];
   for (const [index, chunk] of chunks(list).entries()) {
     // PDF 按版面换行，词可能断在两行：汉字之间的空白不算。
     const original = normalize(chunk.text);
-    const text = original.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, "");
-    let score = 0;
+    const text = join(original);
+    // 补上的表头每段都有，只作为辅助：正文没有命中的片段不算，命中时表头里的列名加一点分。
+    const own = chunk.lead ? normalize(chunk.text.slice(chunk.lead)) : original, body = chunk.lead ? join(own) : text;
+    let score = 0, extra = 0;
     for (const unit of units) {
-      const n = count(unit.text.includes(" ") ? original : text, unit.text);
+      const spaced = unit.text.includes(" "), n = count(spaced ? own : body, unit.text);
       if (n) score += unit.weight * unit.idf * (n * 2.2 / (n + 1.2));
+      else if (chunk.lead && (spaced ? original : text).includes(unit.text)) extra += unit.weight * unit.idf * 0.5;
     }
+    if (score) score += extra;
     if (score) {
       // 向量仍指向原分段，只校准具体命中行、识别框或时间，不改变分段顺序。
       found.push({ ...chunk, score, index });
@@ -189,7 +225,8 @@ export function read(source: Block[], from: Place & { offset?: number }, limit =
   const segments: Block[] = [];
   let used = 0, i = start;
   for (; i < list.length; i++) {
-    const { more, ...block } = list[i], text = block.text;
+    // 从表格中间接着读时补上表头。
+    const { more, head, ...block } = list[i], text = (i === start && !more && head ? head + "\n" : "") + block.text;
     if (used && used + text.length > limit) break;
     const open = segments.at(-1);
     if (open && samePlace(open, block) && (block.page || block.chapter || open.text.length + text.length < 1200)) open.text += (more ? "" : "\n") + text;

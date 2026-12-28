@@ -128,6 +128,80 @@ async function ordered(entries,read,main,tag,pattern) {
   }
   return out.length ? out : fallback;
 }
+/** 超过这一列的内容不读，与服务端 doctext_worker.py 的 MAX_COLUMNS 相同。 */
+const COLUMNS=200;
+const children=(node,name)=>Array.from(node?.childNodes??[]).filter(n=>n.nodeType===1 && n.localName===name);
+const BUILTIN=new Map([...["14","15","16","17","27","28","29","30","31","36","50","51","52","53","54","57","58"].map(id=>[id,"date"]),
+  ...["18","19","20","21","32","33","45","46","47"].map(id=>[id,"time"]),["22","datetime"],["9","percent:0"],["10","percent:2"]]);
+/** 每个单元格样式对应的显示方式：date、time、datetime、percent:位数 或空。规则与服务端 doctext_worker.py 的 Sheets._formats 一致，改动时两边一起改。 */
+function cellFormats(styles) {
+  const custom=new Map(named(styles,"numFmt").map(n=>[n.getAttribute("numFmtId"),n.getAttribute("formatCode")??""]));
+  const kind=id=>{
+    if (!custom.has(id)) return BUILTIN.get(id)??"";
+    const code=custom.get(id).replace(/"[^"]*"|\\.|_.|\*.|\[(?!h+\]|m+\]|s+\])[^\]]*\]/g,"").split(";")[0].toLowerCase();
+    if (code.includes("%")) return "percent:"+(/\.([0#]+)/.exec(code)?.[1].length??0);
+    if (code.includes("general") || !/[ymdhs]/.test(code)) return "";
+    const clock=/[hs]/.test(code), day=/[yd]/.test(code) || code.includes("m") && !clock;
+    return day&&clock ? "datetime" : day ? "date" : "time";
+  };
+  return children(named(styles,"cellXfs")[0],"xf").map(n=>kind(n.getAttribute("numFmtId")??"0"));
+}
+/** 日期在表格里存成天数。epoch 是第 0 天，多数文件从 1899-12-30 起，旧版 Mac 的文件从 1904 年起。 */
+function cellNumber(text,display,epoch) {
+  const number=Number(text);
+  if (!text.trim() || !Number.isFinite(number)) return text;
+  if (display.startsWith("percent")) return (number*100).toFixed(Math.min(6,Number(display.slice(8))))+"%";
+  if (display==="time" ? number>=0 && number<1 : display && number>=0 && number<2958466) {
+    const iso=new Date(epoch+Math.round(number*86400)*1000).toISOString();
+    return display==="date" ? iso.slice(0,10) : display==="time" ? iso.slice(11,19) : iso.slice(0,10)+" "+iso.slice(11,19);
+  }
+  // 二进制小数的尾数（0.1+0.2）按 15 位有效数字收起来，很大或很小的数保留原样。
+  const short=String(Number(number.toPrecision(15)));
+  return short.includes("e") ? text : short;
+}
+/** 工作表：每行以行号开头，各列从 A 列起用制表符隔开，空单元格保留位置（文件里省略的也补上），后面的列才不会错位。 */
+async function workbook(entries,read) {
+  const shared=entries.has("xl/sharedStrings.xml") ? named(xml(await read("xl/sharedStrings.xml")),"si").map(flow) : [];
+  let formats=[], epoch=Date.UTC(1899,11,30);
+  // 样式或工作簿设置读不出来时只影响日期的显示，正文照常读取。
+  try { if (entries.has("xl/styles.xml")) formats=cellFormats(xml(await read("xl/styles.xml"))); } catch {}
+  try { if (["1","true"].includes(named(xml(await read("xl/workbook.xml")),"workbookPr")[0]?.getAttribute("date1904"))) epoch=Date.UTC(1904,0,1); } catch {}
+  const value=cell=>{
+    const type=cell.getAttribute("t")||"n";
+    if (type==="inlineStr") return flow(cell);
+    const text=children(cell,"v")[0]?.textContent??"";
+    // 程序生成的表格可能只有公式、没有算好的结果。
+    if (!text) { const formula=children(cell,"f")[0]?.textContent; return formula ? "="+formula : ""; }
+    if (type==="s") return shared[Number(text)]??"";
+    if (type==="b") return text==="1" ? "TRUE" : "FALSE";
+    return type==="n" ? cellNumber(text,formats[Number(cell.getAttribute("s")??0)]??"",epoch) : text;
+  };
+  const pages=[];
+  let chars=0;
+  for (const {path,name} of await ordered(entries,read,"xl/workbook.xml","sheet",/^xl\/worksheets\/sheet\d+\.xml$/)) {
+    const lines=[];
+    let number=0;
+    for (const row of path ? named(xml(await read(path)),"row") : []) {
+      number=Number(row.getAttribute("r"))||number+1;
+      const cells=[];
+      for (const cell of children(row,"c")) {
+        const text=value(cell).replace(/\s+/g," ").trim();
+        if (!text) continue;
+        const mark=/^[A-Z]+/.exec(cell.getAttribute("r")??"")?.[0];
+        const column=mark ? [...mark].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1 : cells.length;
+        if (column>=COLUMNS) break;
+        while (cells.length<column) cells.push("");
+        cells[column]=text;
+      }
+      if (cells.length) lines.push(number+"\t"+cells.join("\t"));
+    }
+    if (lines.length && name) lines.unshift("工作表："+name);
+    const text=lines.join("\n");
+    if ((chars+=text.length)>2_000_000) throw Error();
+    pages.push(text);
+  }
+  return pages;
+}
 async function office(kind,entries,read) {
   if (kind==="document") {
     const pages=[flow(xml(await read("word/document.xml"))).trim()];
@@ -142,20 +216,7 @@ async function office(kind,entries,read) {
       pages.push(path ? flow(xml(await read(path))).trim() : "");
     return pages;
   }
-  const shared=entries.has("xl/sharedStrings.xml") ? named(xml(await read("xl/sharedStrings.xml")),"si").map(flow) : [];
-  const pages=[];
-  let chars=0;
-  for (const {path,name} of await ordered(entries,read,"xl/workbook.xml","sheet",/^xl\/worksheets\/sheet\d+\.xml$/)) {
-    const rows=path ? named(xml(await read(path)),"row").map(row=>named(row,"c").map(cell=>{
-      const type=cell.getAttribute("t"), value=named(cell,"v")[0]?.textContent??"";
-      return (type==="s" ? shared[Number(value)] ?? "" : type==="inlineStr" ? flow(cell) : value).replace(/\s+/g," ").trim();
-    }).join("\t").trim()).filter(Boolean) : [];
-    if (rows.length && name) rows.unshift("工作表："+name);
-    const text=rows.join("\n");
-    if ((chars+=text.length)>2_000_000) throw Error();
-    pages.push(text);
-  }
-  return pages;
+  return workbook(entries,read);
 }
 const VOID=/<(title|script|style|iframe|textarea|noscript)\b([^>]*)\/>/gi;
 /** 一章的正文。不少书的章节不是规范的 XML（用了 &nbsp;、标签没闭合），改按网页解析，不整章丢掉。 */

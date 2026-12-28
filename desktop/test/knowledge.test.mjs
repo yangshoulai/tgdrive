@@ -8,7 +8,7 @@ import { Worker } from "node:worker_threads";
 import { setTimeout as wait } from "node:timers/promises";
 import { Catalog, policy, splitText } from "../dist/indexing/catalog.js";
 import { Channel } from "../dist/engine/channel.js";
-import { blocks, chunks, expand, fuse, inside, mask, overview, read, saveBase } from "../dist/indexing/knowledge.js";
+import { blocks, chunks, expand, fuse, inside, mask, overview, rank, read, saveBase, withHeaders } from "../dist/indexing/knowledge.js";
 
 const item = (key,kind="text",size=8)=>({key,kind,etag:"v1-"+key,size,source:key,media:{},assets:[]});
 const base = {name:"合同",folders:["docs/合同/"],exclude:[],access:"always",origin:"local"};
@@ -44,6 +44,38 @@ test("正文还原：切开的长行去掉重叠，分页读取不丢字，指�
   const cues=blocks(splitText("00:00:10,000 --> 00:00:12,000\n甲\n\n00:01:00,000 --> 00:01:05,000\n乙","sub"));
   assert.equal(read(cues,{second:30}).segments[0].text.split("\n")[0],"甲","时间点落在两句之间时取前一句");
   assert(chunks(list).every(c=>c.text.length<=540));
+});
+
+test("表格：表头之后的片段和续读都带上工作表名与列名，只命中表头的片段不算；认不出表头时不补", ()=>{
+  const sheet=(rows,page=1,title="员工")=>splitText(["工作表："+title,...rows].join("\n"),undefined,page);
+  const people=["1\t2026 年员工名单","2\t制表人\t张三","3\t姓名\t部门\t年假天数\t入职日期",...Array.from({length:60},(_,i)=>`${i+4}\t员工${i}\t技术部\t${5+i%10}\t2020-01-05`)];
+  const list=withHeaders(blocks([...sheet(people),...sheet(Array.from({length:40},(_,i)=>`${i+1}\t${i}\t${i*3}\t2024-01-01`),2,"数据")])), parts=chunks(list);
+  const own=parts.filter(c=>c.page===1);
+  assert(own.length>2); assert(own.every(c=>c.text.startsWith("工作表：员工\n") && c.text.includes("年假天数") && c.text.length<=720));
+  assert.equal(own[0].lead,undefined,"第一段本来就有表头"); assert.equal(own[1].text.slice(0,own[1].lead),"工作表：员工\n"+people[2]+"\n");
+  assert(chunks(withHeaders(blocks(sheet(people.map(l=>l.replace(/^\d+\t/,"")))))).every(c=>!c.lead),"升级前读出的文字列是错位的，不补列名");
+  assert(parts.filter(c=>c.page===2).every(c=>!c.lead),"全是数字的行不当作表头"); assert(parts.every(c=>!("head" in c)));
+  const find=(...texts)=>rank(list,texts.map(text=>({text,weight:1,idf:1})),9);
+  assert.deepEqual(find("年假天数").map(x=>x.index),[0],"只有补上的表头命中时不重复列出");
+  assert.match(find("员工50","年假天数")[0].text,/员工50\t技术部/);
+  const later=read(list,{offset:40},300);
+  assert.match(later.segments[0].text,/^工作表：员工\n3\t姓名/); assert.equal(read(list,{offset:0},300).segments[0].text.split("年假天数").length,2);
+  assert.match(withHeaders(blocks(sheet(["1\t"+Array.from({length:90},(_,i)=>"列名"+i).join("\t"),"2\t1\t2"]))).at(-1).head,/\t列名\d+$/,"列很多时按整列截断");
+});
+
+test("升级后只重读表格：读完之前照常能查，含义重新计算", async t=>{
+  const file=path.join(tmp(t),"sheets.db"), key=randomBytes(32), p=policy({roots:["docs/"],exclude:[],kinds:["text","spreadsheet"],cap:512,threads:2});
+  let db=new Catalog(file,key);
+  const xls=item("docs/合同/表.xlsx","spreadsheet"), txt=item("docs/合同/a.txt"), {list}=saveBase([],base);
+  for (const f of [xls,txt]) db.record(p,f,"s",{text:{state:"ready",parts:splitText("年假天数 45292",undefined,1)}});
+  for (const {cid} of db.meaningQueue(p,list)) db.saveMeaning(cid,[new Float32Array(512).fill(0.04)]);
+  assert.equal(db.meaningQueue(p,list).length,0); db.set("versions","x"); db.set("sheets",0); db.close();
+  db=new Catalog(file,key); t.after(()=>db.close());
+  assert.deepEqual([db.plan(p,xls,false),db.plan(p,txt,false)],[["text"],[]]); assert.equal(db.get("versions"),"");
+  assert.equal((await db.passages(p,list,["年假天数"],()=>false)).length,2);
+  assert.deepEqual(db.meaningQueue(p,list).map(x=>x.file.key),[xls.key]);
+  db.record(p,xls,"s",{text:{state:"ready",parts:splitText("年假天数 2024-01-01",undefined,1)}});
+  assert.deepEqual(db.plan(p,xls,false),[]);
 });
 
 test("长篇概览：目录可直接续读，抽样覆盖开头到结局，长度随上限收紧，目录页不当作章节", ()=>{

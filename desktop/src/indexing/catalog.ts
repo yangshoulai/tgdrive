@@ -15,7 +15,7 @@ import { TierKeys } from "../engine/crypto.js";
 import { PictureGroups } from "./collections.js";
 import { normalPath } from "../assistant-access.js";
 import { READ_LIMIT } from "./originals.js";
-import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blocks, chunks, expand, fuse, inside, mergePages, normalize, rank, type Base, type Block, type Passage } from "./knowledge.js";
+import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blocks, chunks, expand, fuse, inside, mergePages, normalize, rank, withHeaders, type Base, type Block, type Passage } from "./knowledge.js";
 
 export type Kind = "image" | "text" | "pdf" | "epub" | "snapshot" | "archive" | "document" | "spreadsheet" | "presentation" | "audio" | "video";
 export type Source = { key: string; etag: string; size: number; kind: Kind; source: string; grid?: string | null;
@@ -55,6 +55,8 @@ const TEXTUAL = new Set<Analyzer>(["text", "ocr", "speech", "assets", "tracks"])
 const DOCUMENTS = new Set<Kind>(["text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation"]);
 /** 解析器支持的范围扩大时加一。 */
 const PARSER = 4;
+/** 表格的提取方式（行号、日期、空单元格）变化时加一，只重读表格。 */
+const SHEETS = 1;
 export const FRAME_SLOTS = 480;
 // 不分页的旧调用仍有结果上限。分页调用保存排序后的行号与位置，翻到该页再还原摘要。
 const RESULT_LIMIT = 2000;
@@ -323,6 +325,20 @@ export class Catalog {
     if (this.get<number>("parser") !== PARSER) this.batch(() => {
       // 解析器能读的文件变多了：只重试以前读不了和没读完的。没读完的留着已有文字，用 more 标记待重读。清掉版本记录会触发一次全量核对。
       this.db.exec("DELETE FROM results WHERE analyzer IN ('text','ocr') AND state='unsupported'; UPDATE results SET more=1 WHERE analyzer='text' AND state='partial'"); this.set("versions", ""); this.set("parser", PARSER);
+    });
+    if (this.get<number>("sheets") !== SHEETS) this.batch(() => {
+      // 旧版读出的表格日期是数字、空单元格后面的列会错位。只重读表格，读完之前照常使用已有文字；分段变了，含义重新计算。
+      const old = new Set<number>();
+      for (const row of this.sql("SELECT id,h,record,cid FROM files").iterate() as Iterable<FileRow>)
+        if (this.header(row).file.kind === "spreadsheet") old.add(row.cid);
+      for (const row of this.sql("SELECT h,record,cid FROM parked").iterate())
+        if (this.parkedHeader(row).file.kind === "spreadsheet") old.add(Number(row.cid));
+      for (const cid of old) {
+        this.sql("UPDATE results SET more=1,retry=0 WHERE cid=? AND analyzer='text' AND state IN ('ready','partial')").run(cid);
+        this.dropMeaning(cid);
+      }
+      if (old.size) this.set("versions", "");
+      this.set("sheets", SHEETS);
     });
     if (this.get<number>("image-limit") !== READ_LIMIT) this.batch(() => {
       // 图片的大小上限放宽了：以前标为过大的重新判断一次，其他结果不动。
@@ -1171,6 +1187,7 @@ export class Catalog {
   document(p: Policy, file: Source): Block[] {
     const visible = visibleAnalyzers(p);
     const get = (a: Analyzer) => visible.has(a) ? blocks(this.stored(file, a)?.parts ?? []) : [];
+    if (file.kind === "spreadsheet") return withHeaders(get("text"));
     return [...mergePages(get("text"), get("ocr")), ...get("speech"), ...get("assets"), ...get("tracks")];
   }
   /**

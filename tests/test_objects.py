@@ -41,7 +41,7 @@ class M3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(first.next_cursor)
         self.assertEqual(len(first.objects) + len(second.objects), 3)
         await self.service.delete_objects(self.scope, ["docs/a.txt"])
-        self.assertEqual(self.service.file_versions(self.scope, ["docs/a.txt", "docs/b.txt"]), {"docs/b.txt": (copied.etag, 5)})
+        self.assertEqual(self.service.file_versions(self.scope, ["docs/a.txt", "docs/b.txt"]), {"docs/b.txt": (copied.etag, 5, copied.modified_at)})
         with self.assertRaises(PermissionError):
             self.service.file_versions(self.scope, ["docs/b.txt", ".tgdrive/private/合同.pdf"])
         _, stream = await self.service.get_object(self.scope, "docs/b.txt")

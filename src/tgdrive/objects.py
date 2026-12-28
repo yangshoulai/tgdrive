@@ -452,8 +452,8 @@ class ObjectService:
     def head_object(self, scope: Scope, key: str) -> ObjectInfo:
         return self._object(self._lookup(scope, key))
 
-    def file_versions(self, scope: Scope, keys: list[str]) -> dict[str, tuple[str, int]]:
-        """按当前桶批量核对一页文件，已移动或删除的键不返回。"""
+    def file_versions(self, scope: Scope, keys: list[str]) -> dict[str, tuple[str, int, float]]:
+        """按当前桶批量核对一页文件，返回版本、大小与修改时间，已移动或删除的键不返回。"""
         if not keys:
             return {}
         if len(keys) > 100:
@@ -462,9 +462,9 @@ class ObjectService:
             self._check_scope(scope, key)
         self._bucket(scope.bucket_id)
         rows = self.metadata.db.execute(
-            f"SELECT key,etag,size FROM objects WHERE bucket_id=? AND key IN ({','.join('?' * len(keys))}) AND blob_uuid IS NOT NULL",
+            f"SELECT key,etag,size,modified_at FROM objects WHERE bucket_id=? AND key IN ({','.join('?' * len(keys))}) AND blob_uuid IS NOT NULL",
             (scope.bucket_id, *keys))
-        return {row["key"]: (row["etag"], row["size"]) for row in rows}
+        return {row["key"]: (row["etag"], row["size"], row["modified_at"]) for row in rows}
 
     def set_public(self, scope: Scope, key: str, public: bool) -> ObjectInfo:
         """开启或关闭对象的公开链接；重复开启返回同一个令牌。"""

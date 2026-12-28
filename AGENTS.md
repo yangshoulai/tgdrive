@@ -48,6 +48,7 @@ zsh bench/test-backend.sh; zsh bench/test-node.sh               # 同样的后�
 .venv-net/bin/python bench/stress.py <目录> <端口>              # 压力与异常：并发读写校验、断开、锁定、强制结束后重启（会写入该目录）
 for f in tests/*.cjs; do node --test "$f"; done              # 前端与抓取脚本的 Node 回归测试
 cd desktop && npm run selftest                                 # 桌面端网关自检（Electron + 本机模拟服务器，记录见 desktop/M0.md）
+cd desktop && node eval/knowledge/run.mjs --models <目录> --label <名称>   # 知识库检索评测（不调用大模型；--compare 对比两次，见 docs/agents/smart-index.md）
 cd desktop && npm test                                         # 桌面端本机文件引擎的行为测试（Node，记录见 desktop/ENGINE.md）
 cd desktop && npm run dist                                     # 桌面端安装包（electron-builder，输出到 desktop/release/；CI 见 .github/workflows/desktop.yml）
 .venv-net/bin/tgdrive --data-dir .local-data --port 8000 --static-dir web/dist --insecure-cookies   # 单进程单端口，同一个应用

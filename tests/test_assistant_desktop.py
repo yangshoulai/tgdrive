@@ -4,6 +4,7 @@
 import asyncio
 import time
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -96,13 +97,14 @@ class DesktopEnvironmentTests(unittest.TestCase):
         self.assertFalse(names & set(service._terminal_tools(
             SimpleNamespace(user_id=1, environment=enabled, channel="web", private=True))), "私密对话不提供")
 
+        stamp = datetime(2026, 3, 1, 9, 30).timestamp()
         etags, scopes, tainted = {"资料/合同.pdf": "e1", "资料/旧.txt": "new"}, [], []
 
         def head(scope, key):
             scopes.append(scope)
             if key not in etags:
                 raise NotFoundError(key)
-            return SimpleNamespace(etag=etags[key])
+            return SimpleNamespace(etag=etags[key], modified_at=stamp)
 
         client = AsyncMock()
         # 对话作用域是另一个文件夹：知识库由用户选定，不受它限制。
@@ -120,6 +122,7 @@ class DesktopEnvironmentTests(unittest.TestCase):
         tainted.pop()
         self.assertEqual((passage["path"], passage["page"]), ("/资料/合同.pdf", 12))
         self.assertNotIn("line", passage)
+        self.assertEqual(passage["modified"], "2026-03-01 09:30", "新旧资料冲突时模型要能比较时间")
         self.assertEqual(output.result["knowledge_bases"], [{"name": "合同", "files": 9, "analyzed": 7}])
         self.assertEqual(output.event, {"type": "citations", "items": [{"id": passage["cite"], "path": "资料/合同.pdf", "etag": "e1", "page": 12}]})
         self.assertRegex(passage["cite"], r"^kb:[0-9a-f]{8}$")
@@ -142,6 +145,7 @@ class DesktopEnvironmentTests(unittest.TestCase):
         self.assertIs(output.event["items"][0]["partial"], True)
         self.assertEqual((output.result["next"], output.result["last_page"]), (30, 20))
         self.assertIn("一部分", output.result["note"])
+        self.assertEqual(output.result["modified"], "2026-03-01 09:30")
         run("knowledge_read", {"path": "/资料/合同.pdf", "page": 12, "offset": 30})
         self.assertEqual(client.await_args.args[1]["offset"], 30)
         self.assertNotIn("page", client.await_args.args[1])
@@ -174,16 +178,16 @@ class DesktopEnvironmentTests(unittest.TestCase):
             run("knowledge_read", {"path": "/资料/合同.pdf"})
 
         ctx.objects.metadata = SimpleNamespace(run_in_thread=AsyncMock(side_effect=lambda f, *args: f(*args)))
-        ctx.objects.file_versions = Mock(return_value={key: (etag, 3) for key, etag in etags.items()})
+        ctx.objects.file_versions = Mock(return_value={key: (etag, 3, stamp) for key, etag in etags.items()})
         entry = {"path": "/资料/合同.pdf", "kind": "pdf", "size": 9, "state": "ready"}
         client.return_value = {"total": 101, "next": 100, "items": [
             {**entry, "etag": "e1"}, {**entry, "path": "/资料/旧.txt", "etag": "old"}, {**entry, "path": "/资料/没了.txt"}]}
         page = run("knowledge_files", {}).result
-        self.assertEqual(page["files"], [{"path": "/资料/合同.pdf", "type": "pdf", "size": 3, "status": "已分析"}])
+        self.assertEqual(page["files"], [{"path": "/资料/合同.pdf", "type": "pdf", "size": 3, "modified": "2026-03-01 09:30", "status": "已分析"}])
         self.assertEqual(page["next"], 100)
         self.assertEqual(ctx.objects.file_versions.call_count, 1)
         client.return_value = {"total": 1, "next": None, "items": [entry]}
-        self.assertEqual(run("knowledge_files", {}).result["files"], [{"path": "/资料/合同.pdf", "type": None, "size": 3, "status": None}])
+        self.assertEqual(run("knowledge_files", {}).result["files"], [{"path": "/资料/合同.pdf", "type": None, "size": 3, "modified": "2026-03-01 09:30", "status": None}])
         client.return_value["items"] = [{**entry, "path": "/.tgdrive/private/合同.pdf"}]
         with self.assertRaises(ToolError):
             run("knowledge_files", {})
@@ -206,7 +210,7 @@ class DesktopEnvironmentTests(unittest.TestCase):
         self.assertEqual(service._local_hint(state(off, True)) + service._local_hint(state(enabled)), [])
 
         objects = Mock()
-        objects.head_object.side_effect = lambda scope, key: SimpleNamespace(etag="e1")
+        objects.head_object.side_effect = lambda scope, key: SimpleNamespace(etag="e1", modified_at=0.0)
         full = [False]
         item = {"path": "/音乐/琴师.mp3", "etag": "e1", "text": "再为你取出这把桐木琴", "second": 31.4, "partial": False}
         client = AsyncMock(return_value={"total": 9, "covered": 7, "items": [item, {**item, "etag": "旧版本"}]})

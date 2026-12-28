@@ -1778,3 +1778,9 @@ D 阶段证据问答（v55 及更早的外壳）：桌面本机索引仍只把�
 - PDF 没有文字的页列在 `pages_without_text`，要求模型如实说明看不到；不做 OCR。填写在表单域里的内容与没有字形的空白文字不会读出。
 - 参数：`max_chars`（默认 6 万字符）、`max_mb`（默认 200）、`max_files_per_run`（默认 100）。读取后标记 `TAINT_TOOLS`，疑似密钥按 `redact_content` 隐藏。提示词版本 `2026.12-p48`。
 - 回归 `tests/test_assistant_documents.py`（样本在测试里拼出，不依赖生成 Office 或 PDF 的库）。
+
+## 53. 知识库资料的时间与表格（2026-12-28）
+
+- `knowledge_search`、`knowledge_read`、`knowledge_files` 与 `local_search` 的结果带 `modified`，由服务端核对版本时一并取得，不依赖桌面版。它是文件在空间里最后更新的时间，不等于签订或生效日期：提示词要求先看正文写明的日期、版本或「作废」，正文没有写时才参考它，说法不同时分别列出。
+- 表格每行以行号开头、列按 A 列对齐，与 `read_document` 相同，读法写进同一段提示词。提示词版本 `2026.12-p49`。
+- 没有用真实模型评测过这段提示词的效果。

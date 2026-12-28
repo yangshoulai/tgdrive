@@ -24,6 +24,8 @@
 - `ask` 的确认按「对话＋知识库」记在内存，`revoke()` 统一清空。
 - 助手不可用时，「问助手」显示服务器返回的 `config.reason`（未启用、未对账号开放、没有可用模型），不要写死成某一种原因；管理员另有「去配置」。不可用期间窗口重新获得焦点会重读助手配置（`shell.tsx`），配好后不用重启。
 - 含义向量的段序号对应 `chunks(document(…))`：改动 `chunks`、`blocks`、`mergePages` 或 `document` 的顺序时提升 `MEANING_SCHEME`，否则向量会指到别的段落。新增会改变文字结果的写入路径要经过 `dropArtifacts`。含义只用于知识库，不要改成对全部索引文件计算。
+- 表格每行以行号开头、各列从 A 列起对齐、日期与百分比按样式显示，规则与服务端 `doctext_worker.py` 的 `Sheets` 一致，两边一起改。桌面端提取方式变化时提升 `catalog.ts` 的 `SHEETS`：只重读表格，不动其他文件。`withHeaders()` 给表头之后的行记下工作表名与列名，切分和续读时补在开头；`Chunk.lead` 是补上的长度，排序时只算辅助分，不要把它当成命中的原文。
+- 改动切分、排序、门槛或换含义模型前后，用 `desktop/eval/knowledge/run.mjs` 各跑一次再 `--compare`，把结果写进设计文档。资料与问题在 `corpus.mjs`、`cases.txt`，全部虚构；改资料要提升 `VERSION`。它只衡量资料有没有找到，不衡量大模型的回答。
 - PPT、Excel 的页号必须对应放映顺序和工作表顺序（`documents.js` 的 `ordered`），空页也要占位，否则引用会指错页。
 
 - `Source.modified` 只用于排序和按时间筛选，不要放进 `revision()`；`record()` 在版本不变时只补写记录。`search()` 的 `sort`、`since` 变化要同时进 `coverage()` 的保存键。

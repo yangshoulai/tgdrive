@@ -639,7 +639,14 @@ test("OOXML 文本层读取 DOCX、XLSX、PPTX", async t=>{
   // 表格按工作表分页，共享文字还原到所在单元格。
   assert.deepEqual(await text("spreadsheet",{"xl/workbook.xml":'<workbook xmlns:r="r"><sheet name="汇总" r:id="r1"/><sheet name="明细" r:id="r2"/></workbook>',"xl/_rels/workbook.xml.rels":rel("worksheets/sheet2.xml","worksheets/sheet1.xml"),
     "xl/sharedStrings.xml":"<sst><si><r><t>收入</t></r><r><t>总额</t></r></si></sst>","xl/worksheets/sheet1.xml":'<worksheet><row><c t="inlineStr"><is><t>备注</t></is></c></row></worksheet>',
-    "xl/worksheets/sheet2.xml":'<worksheet><row><c t="s"><v>0</v></c><c><v>2026</v></c></row></worksheet>'}),["工作表：汇总\n收入总额\t2026","工作表：明细\n备注"]);
+    "xl/worksheets/sheet2.xml":'<worksheet><row><c t="s"><v>0</v></c><c><v>2026</v></c></row></worksheet>'}),["工作表：汇总\n1\t收入总额\t2026","工作表：明细\n1\t备注"]);
+  // 日期存成天数、按样式显示；省略的空单元格补上位置；合成标题、公式、百分比与 1904 起点。规则与服务端 doctext_worker.py 一致。
+  const styles='<styleSheet><numFmts><numFmt numFmtId="170" formatCode="yyyy&quot;年&quot;m&quot;月&quot;"/><numFmt numFmtId="171" formatCode="0&quot;days&quot;"/></numFmts><cellStyleXfs><xf numFmtId="9"/></cellStyleXfs><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="170"/><xf numFmtId="171"/><xf numFmtId="10"/><xf numFmtId="22"/><xf numFmtId="20"/></cellXfs></styleSheet>';
+  const cells='<worksheet><sheetData><row r="3"><c r="B3" s="1"><v>45292</v></c><c r="D3" s="2"><v>45323</v></c><c r="E3" s="3"><v>30</v></c></row>'+
+    '<row r="5"><c r="A5" s="4"><v>0.125</v></c><c r="B5" s="5"><v>45292.5</v></c><c r="C5" s="6"><v>0.75</v></c><c r="D5"><v>0.30000000000000004</v></c><c r="E5" t="b"><v>0</v></c><c r="F5"><f>SUM(A1:A2)</f></c><c r="AA5" t="str"><v>尾</v></c></row></sheetData></worksheet>';
+  const [sheet]=await text("spreadsheet",{"xl/styles.xml":styles,"xl/worksheets/sheet1.xml":cells});
+  assert.deepEqual(sheet.split("\n"),["3\t\t2024-01-01\t\t2024-02-01\t30","5\t12.50%\t2024-01-01 12:00:00\t18:00:00\t0.3\tFALSE\t=SUM(A1:A2)"+"\t".repeat(21)+"尾"]);
+  assert.match((await text("spreadsheet",{"xl/workbook.xml":'<workbook><workbookPr date1904="1"/></workbook>',"xl/styles.xml":styles,"xl/worksheets/sheet1.xml":cells}))[0],/2028-01-02/);
 });
 
 test("转写途中暂停、开始播放不丢已完成的结果；装上模型后补做；试跑后不自动扫描", async t=>{
