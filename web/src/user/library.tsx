@@ -9,6 +9,7 @@ import { rootLabel } from "./root-label";
 import * as api from "../api";
 import { FileThumbnail, FileVisual, baseName, canPreview, getFileKind, kindLabel, parentPath } from "../files";
 import { coverTint, useCoverPalette } from "../cover-tint";
+import { useEscapeSelection } from "../escape-selection";
 import { Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Icon, IconButton, Menu, PageHeader, SearchInput, Segmented, SkeletonCards, SkeletonRows, SkeletonTracks, Tabs, formatBytes, toast, useDocumentTitle, type IconName, type MenuItem } from "../ui";
 import { BRAND } from "../brand";
 import { usePreview } from "./preview-host";
@@ -843,6 +844,7 @@ function useTrackSelection(items: api.LibraryItem[]) {
     if (value) next.add(key); else next.delete(key);
     return next;
   }), []);
+  useEscapeSelection(selected.size > 0, () => setSelected(new Set()));
   return { selected, toggle, setSelected, picked: items.filter(item => selected.has(item.key)) };
 }
 

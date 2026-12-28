@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { getCsrf, getPrivateAccess, getPrivateAccessExpires } from "../api";
 import { getFileKind } from "../files";
+import { useEscapeSelection } from "../escape-selection";
 import { ConfirmDialog, Icon, toast, type IconName } from "../ui";
 import { platform } from "./native";
 
@@ -103,6 +104,8 @@ export function useTaskBatch(rows: { key: string }[], actions: BatchAction[], sc
     }
   }, [scope, access, picked, selected.size]);
   const clear = () => { anchor.current = null; setSelected(new Set()); setRequest(null); };
+  // 任务表、智能索引与知识库文件表共用：Esc 取消选择，正在批量处理时不响应。
+  useEscapeSelection(picked.length > 0 && !busy, clear);
   const selectAll = (checked: boolean) => {
     if (busy) return;
     if (checked) setSelected(new Set(keys)); else clear();
