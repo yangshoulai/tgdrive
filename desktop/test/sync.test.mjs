@@ -497,6 +497,16 @@ test("需要等待文件稳定时，整个文件夹改名仍按移动处理", as
   assert(!cloud.calls.some(call => /PUT|instant|content/.test(call)), cloud.calls.join()); assert.deepEqual(b.tree(), a.tree()); assert.equal(b.engine.activity().filter(item => item.kind === "move").length, 2);
 });
 
+test("电脑很忙时，改名的新旧位置仍在同一轮到时间，不会先删除再上传", async t => {
+  // 第一次看到改名的那一轮很慢，之后恢复：逐个取当前时间时，先记下的位置会先到时间，被单独当成删除。
+  let slow = 0; const busy = () => { const end = Date.now() + (slow-- > 0 ? 25 : 0); while (Date.now() < end); return 80; };
+  const { cloud, a } = pair(t, { quiet: busy }); for (const name of ["一", "二", "三"]) { a.write(`夹/${name}`, "内容" + name); fs.utimesSync(path.join(a.root, "夹", name), 1_700_000_000, 1_700_000_000); }
+  const settle = async () => { for (let i = 0; i < 300; i++) { if ((await a.engine.sync()).status === "synced") return; await new Promise(done => setTimeout(done, 5)); } assert.fail("没有稳定"); };
+  await settle(); await new Promise(done => setTimeout(done, 100)); rename(path.join(a.root, "夹"), path.join(a.root, "新夹")); cloud.calls.length = 0;
+  slow = 7; await settle(); // 三个旧位置、三个新位置和一个文件夹，正好一轮
+  assert(!cloud.calls.some(call => /PUT|instant/.test(call)), cloud.calls.join()); assert.equal(a.engine.activity().filter(item => item.kind === "move").length, 3); assert.deepEqual(cloud.tree("work/"), a.tree());
+});
+
 test("改名认不准时按删除加新增处理，内容不丢", async t => {
   const { cloud, a, b } = pair(t); for (const name of ["x", "y", "z"]) a.write(name, "原" + name); await a.sync(); await b.sync();
   // 改名后又改了内容；改名的同时云端改了原文件；目标在云端已被别人占用。

@@ -337,13 +337,15 @@ export class SyncEngine {
       return true;
     };
 
+    // 这一轮共用一个时刻：改名的旧位置和新位置才会一起到时间。逐个取当前时间时，旧位置可能先到，被单独当成删除。
+    const now = Date.now();
     for (const key of fileKeys) {
       if (!usable(key)) continue;
       signal?.throwIfAborted();
       const entry = scanned.files.get(key), base = state.base.get(key), remote = state.remote.get(key);
       const same = Boolean(entry && base && sameStamp(entry, base));
       if (!same && (entry || base) && started) {
-        const wait = this.settling(key, entry, Boolean(entry && vanished.has(`${entry.size}/${entry.mtime}`)));
+        const wait = this.settling(key, now, entry, Boolean(entry && vanished.has(`${entry.size}/${entry.mtime}`)));
         if (wait) { later(wait); issues.push({ path: key, kind: "changing", message: "文件还在变化" }); continue; }
       }
       let local: LocalState;
@@ -358,7 +360,7 @@ export class SyncEngine {
     for (const key of folderKeys) {
       if (!usable(key)) continue;
       const local = scanned.dirs.has(key), base = state.baseDirs.has(key);
-      if (!local && base && started) { const wait = this.settling(key, undefined); if (wait) { later(wait); continue; } }
+      if (!local && base && started) { const wait = this.settling(key, now); if (wait) { later(wait); continue; } }
       const action = planDir(options.mode, key, local, base, state.remoteDirs.has(key) ? "marker" : implied.has(key) ? "implied" : undefined, options.propagateDeletes);
       if (action) actions.push(action);
     }
@@ -410,8 +412,8 @@ export class SyncEngine {
   }
 
   /** 还要等到什么时候；0 表示已经稳定。消失也要稳定一会儿：很多程序保存时先删除再改名。 */
-  private settling(key: string, entry: LocalEntry | undefined, moved = false): number {
-    const wait = (this.options.quiet ?? QUIET)(moved ? 0 : entry?.size ?? 0), now = Date.now();
+  private settling(key: string, now: number, entry?: LocalEntry, moved = false): number {
+    const wait = (this.options.quiet ?? QUIET)(moved ? 0 : entry?.size ?? 0);
     if (!wait) return 0;
     // 改名：文件夹改名不更新里面文件的时间。新旧位置从同一轮开始等，才能一起处理成移动，而不是先上传再删除。
     if (entry && !moved) { const touched = Math.max(entry.mtime, entry.ctime); if (touched <= now && touched + wait <= now) return 0; }
