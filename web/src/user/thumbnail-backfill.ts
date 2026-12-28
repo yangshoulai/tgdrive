@@ -20,6 +20,8 @@ const failures = new Map<string, number>();
 const FAILED_STEPS = [15 * 60_000, 60 * 60_000, 6 * 60 * 60_000];
 /** 请求出错（网络、保存失败）：30 秒、5 分钟、30 分钟。 */
 const ERROR_STEPS = [30_000, 5 * 60_000, 30 * 60_000];
+/** 别处正在生成时隔多久再看一次：图片一般几秒就好；生成权 90 秒没有续期就会失效，看完这几次足够等到结果或接手。 */
+const BUSY_STEPS = [3_000, 5_000, 10_000, 20_000, 30_000, 30_000];
 const step = (steps: number[], count: number) => steps[Math.min(count, steps.length - 1)];
 if (typeof window !== "undefined") {
   // 清除旧版本写入的路径记录，其中可能包含私密路径。
@@ -80,6 +82,15 @@ async function produce(file: CoverFile, signal: AbortSignal, background = false,
   return createThumbnails({ url, size: file.size, signal, onFailure }, source, "smart");
 }
 
+/** 没有取得生成权时读取服务器上的结果：别的页面、设备或刚中断的上一轮可能已经生成好了，而列表是在那之前读取的。
+ *  返回已有的规格（含 "none"）；还没有结果、文件已变化或读取失败时返回 null。 */
+export async function coverElsewhere(file: Pick<api.FileItem, "key" | "etag">, signal?: AbortSignal): Promise<string[] | null> {
+  const state = await api.thumbnailStatus([file.key], signal).then(result => result.files[file.key], () => undefined);
+  if (!state || state.etag !== file.etag) return null;
+  if (state.thumbnails?.length) return state.thumbnails;
+  return state.thumbnail_status === "unavailable" ? ["none"] : null;
+}
+
 /** 为一个文件生成封面并保存（文件助手的「生成封面」卡片与工具共用）。force 覆盖已有封面。
  *  返回保存的规格（含 "none" 表示确定没有封面）；"busy" 表示别处正在生成或已有封面；"failed" 表示浏览器无法生成。 */
 export async function generateCover(file: CoverFile, force: boolean, signal?: AbortSignal): Promise<string[] | "busy" | "failed"> {
@@ -94,6 +105,8 @@ export async function generateCover(file: CoverFile, force: boolean, signal?: Ab
   return variants ?? (result === undefined ? "busy" : "failed");
 }
 
+const SKIPPED: Record<string, string> = { ready: "已在别处生成，列表已更新", exists: "服务器已有封面，没有读到结果", unsupported: "服务器不支持这种类型", busy: "别处正在生成" };
+
 /** onSaved 收到保存后的规格（含 "none" 表示确定没有封面），由页面原地更新列表项。 */
 export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled: boolean, onSaved: (file: T, variants: string[]) => void, scope?: unknown, priority?: T[] | (() => T[])) {
   const visible = useRef(priority);
@@ -107,7 +120,8 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
     if (!enabled) return;
     const controller = new AbortController();
     const attempted = new Set<string>();
-    let busy = false, timer: number | undefined;
+    const waited = new Map<string, number>();
+    let busy = false, timer: number | undefined, again: number | undefined;
     const canRun = () => !controller.signal.aborted && document.visibilityState === "visible" && navigator.onLine;
     const run = async () => {
       busy = true;
@@ -131,7 +145,7 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
           const failed = failures.get(id) ?? 0;
           let delay = 30_000;
           const started = performance.now();
-          let claimed = false, failure = "", failureDetail = "";
+          let claimed = false, skipped = "", failure = "", failureDetail = "";
           try {
             let result: ThumbnailResult | undefined;
             // 只有明确没有内嵌封面的结果才共享 none。解码能力、网络和画面质量问题只做会话退避。
@@ -140,16 +154,31 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
               claimed = true;
               result = await produce(file, signal, true, (message, value, detail) => { unsupported ||= Boolean(value); failure = message; failureDetail = detail ?? ""; });
               return result;
-            }, false, controller.signal);
+            }, false, controller.signal, false, false, reason => { skipped = reason; });
             if (variants && !controller.signal.aborted) saved.current(file, variants);
+            if (skipped && skipped !== "unsupported" && !controller.signal.aborted) {
+              const ready = await coverElsewhere(file, controller.signal);
+              if (controller.signal.aborted) break;
+              const times = waited.get(id) ?? 0;
+              if (ready) { saved.current(file, ready); skipped = "ready"; delay = 15 * 60_000; }
+              else if (skipped === "busy" && times < BUSY_STEPS.length) {
+                // 不记为处理过：过一会儿再看，对方中途放弃时由这里接手。
+                waited.set(id, times + 1);
+                attempted.delete(id);
+                delay = BUSY_STEPS[times];
+              }
+            }
             // 等服务器列表与其他页面同步；当前浏览也不会重复申请生成权。
             if (variants) { delay = 15 * 60_000; failures.delete(id); }
             else if (result === null && !controller.signal.aborted) {
               delay = step(FAILED_STEPS, unsupported ? FAILED_STEPS.length - 1 : failed);
+              // 刚写入的图片偶尔读取失败，停在当前页面也要再试一次；视频读取代价大，仍等之后的浏览。
+              if (!failed && !unsupported && thumbnailSource(file.key, file.content_type, file.size) === "image") { delay = ERROR_STEPS[0]; attempted.delete(id); }
               failures.set(id, failed + 1);
             }
             if (!controller.signal.aborted) {
-              if (!claimed) reportCover(file, "skipped", "服务器没有发放生成权：已有封面、类型不能生成或别处正在生成", started);
+              // 等待别处生成时只记录第一次。
+              if (!claimed) { if (skipped !== "busy" || waited.get(id) === 1) reportCover(file, "skipped", SKIPPED[skipped] ?? SKIPPED.busy, started); }
               else if (variants?.includes("none")) reportCover(file, "none", failure || "没有可用的封面", started, failureDetail);
               else if (!variants) reportCover(file, "failed", failure || "未能生成封面", started, failureDetail);
             }
@@ -170,11 +199,15 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
         }
       } finally {
         busy = false;
-        // 处理期间可能加载了更多页。
-        if (current.current.some(file => {
+        // 处理期间可能加载了更多页；一分钟内到期的（等待别处、读取失败）到时再看，不用等用户刷新。
+        let next = Infinity;
+        for (const file of current.current) {
           const id = identity(file);
-          return needsCover(file) && !attempted.has(id) && (retryAfter.get(id) ?? 0) <= Date.now();
-        })) schedule();
+          if (needsCover(file) && !attempted.has(id)) next = Math.min(next, (retryAfter.get(id) ?? 0) - Date.now());
+        }
+        window.clearTimeout(again);
+        if (next <= 0) schedule();
+        else if (next <= 60_000) again = window.setTimeout(schedule, next);
       }
     };
     const schedule = () => {
@@ -186,7 +219,7 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
     document.addEventListener("visibilitychange", schedule);
     window.addEventListener("online", schedule);
     return () => {
-      controller.abort(); window.clearTimeout(timer); wake.current = undefined;
+      controller.abort(); window.clearTimeout(timer); window.clearTimeout(again); wake.current = undefined;
       document.removeEventListener("visibilitychange", schedule); window.removeEventListener("online", schedule);
     };
   }, [enabled, scope]);
