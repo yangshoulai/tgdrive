@@ -8,7 +8,7 @@ export const ADMIN_MODULES: { key: AdminModule; label: string; icon: IconName; g
   { key: "users", label: "用户", icon: "users", group: "账号与访问" },
   { key: "clients", label: "全部密钥", icon: "key", group: "账号与访问" },
   { key: "bots", label: "存储通道", icon: "send", group: "存储与服务" },
-  { key: "assistant", label: "文件助手", icon: "sparkle", group: "存储与服务" },
+  { key: "assistant", label: "文件助手", icon: "chat", group: "存储与服务" },
   { key: "maintenance", label: "安全与维护", icon: "shield", group: "安全与运维" },
   { key: "audit", label: "审计日志", icon: "list", group: "安全与运维" },
   { key: "settings", label: "系统设置", icon: "settings", group: "安全与运维" },

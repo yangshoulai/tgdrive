@@ -62,7 +62,7 @@ export function Users() {
                       <Menu label={`${user.username} 的更多操作`} items={[
                         { label: "调整配额", icon: "server", onSelect: () => setQuotaTarget(user) },
                         { label: "重置密码", icon: "key", onSelect: () => setResetTarget(user) },
-                        { label: "文件助手设置", icon: "sparkle", onSelect: () => setAssistantTarget(user) },
+                        { label: "文件助手设置", icon: "chat", onSelect: () => setAssistantTarget(user) },
                         user.status === "active"
                           ? { label: "禁用账号", icon: "lock", danger: true, divider: true, onSelect: () => setDisabling(user) }
                           : { label: "启用账号", icon: "unlock", divider: true, onSelect: () => void setUserStatus(user, "active") },

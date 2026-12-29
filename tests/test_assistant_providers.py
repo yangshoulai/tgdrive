@@ -217,7 +217,7 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual((text, reasoning), ("共 3 个文件", "先看目录\n"))
             self.assertEqual(resets, int(len(pieces) > 1))
         self.assertEqual(run("<think>", "没有写完"), ("", "没有写完", 0))
-        for plain in ("标记写作 `</think>`，放在末尾 <", "```\n<think>\n</think>\n```\n以上是示例", "  <thin 不是标记", "a < b"):
+        for plain in ("标记写作 `</think>`，放在末尾 <", "```\n<think>\n</think>\n```\n以上是示例", "<thin 不是标记", "a < b"):
             self.assertEqual(run(*plain), (plain, "", 0))
 
     def test_responses_reasoning_stream_tools_and_stateless_history(self):
@@ -319,14 +319,16 @@ class ProviderTests(unittest.TestCase):
         self.assertIsNone(caught.exception.retry_after)
 
     def test_rate_limit_carries_retry_after_and_backoff_obeys_it(self):
-        from tgdrive.assistant.service import MODEL_ATTEMPTS, _retry_wait
+        from tgdrive.assistant.service import BUSY_ATTEMPTS, MODEL_ATTEMPTS, _retry_wait
         Upstream.routes["/v1/chat/completions"] = (429, "application/json", {"error": "slow down"}, {"Retry-After": "3"})
         with self.assertRaises(ProviderError) as caught:
             asyncio.run(providers.chat(self.endpoint("openai", "/v1"), "m", "s", [{"role": "user", "content": "x"}], [], max_tokens=None))
         error = caught.exception
         self.assertEqual((error.code, error.retry_after), ("rate_limited", 3.0))
         self.assertEqual(_retry_wait(error, 0), 3.0)
-        self.assertIsNone(_retry_wait(error, MODEL_ATTEMPTS - 1))
+        self.assertEqual(_retry_wait(error, MODEL_ATTEMPTS - 1), 3.0)  # 繁忙时多等几次
+        self.assertIsNone(_retry_wait(error, BUSY_ATTEMPTS - 1))
+        self.assertIsNone(_retry_wait(ProviderError("x", code="stream_error", retryable=True), MODEL_ATTEMPTS - 1))
         error.retry_after = 120
         self.assertIsNone(_retry_wait(error, 0))  # 要求等太久时直接报错
         error.retry_after = None
@@ -334,6 +336,24 @@ class ProviderTests(unittest.TestCase):
         self.assertIsNone(_retry_wait(ProviderError("x", code="unauthorized"), 0))
         self.assertIsNone(providers.retry_after("soon"))
         self.assertGreater(providers.retry_after("Wed, 21 Oct 2099 07:28:00 GMT"), 0)
+
+    def test_native_citation_marks_become_plain_codes(self):
+        source = "年假 5 天\ue200cite\ue202kb:1a2b3c4d\ue202kb:deadbeef\ue201。见\ue200url\ue202官网\ue202https://a.example/x\ue201，另\ue200cite\ue202turn0search1\ue201完"
+        plain = "年假 5 天`kb:1a2b3c4d` `kb:deadbeef`。见[官网](https://a.example/x)，另完"
+        self.assertEqual(providers.plain_marks(source), plain)
+        for size in (1, 2, 7):  # 流式时标记会从任意位置断开
+            marks = providers.Marks()
+            parts = [marks.feed(source[at:at + size]) for at in range(0, len(source), size)]
+            self.assertEqual("".join(parts) + marks.finish(), plain)
+            self.assertFalse(any("\ue200" in part or "cite" in part for part in parts))
+        self.assertEqual(providers.strip_marks({"content": source, "n": 1, "list": ["图标\ue201 \ue200"]}),
+                         {"content": "年假 5 天。见，另完", "n": 1, "list": ["图标\ue201 \ue200"]})
+
+    def test_image_limits_are_recognized(self):
+        for text, expected in (("Too many images: max 4 per request", (True, 4)), ("At most 1 image(s) may be provided in one request.", (True, 1)),
+                               ("This model does not support image input", (True, 0)), ("image size exceeds 5 MB", (False, None)),
+                               ("Invalid image: 2 pixels wide", (False, None)), ("unknown parameter", (False, None))):
+            self.assertEqual(providers._image_limit(text), expected, text)
 
     def test_keepalive_only_stream_is_treated_as_stalled(self):
         class Slow:

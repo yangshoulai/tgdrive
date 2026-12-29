@@ -15,6 +15,7 @@ import difflib
 import mimetypes
 
 from ..filekinds import kind_of
+from .export import file_text
 from .guard import HIDDEN, redact_content, redact_values
 from .tools import PATH, END, ToolContext, ToolError, ToolOutput, _fmt, _str, _thread, tool
 from .write_tools import _check_name, _name_of, _propose
@@ -158,6 +159,7 @@ async def propose_write_text(ctx: ToolContext, args: dict) -> ToolOutput:
             raise ToolError(f"{ctx.display(key)} 是一个文件夹")
         if kind_of(key, None) != "text":
             raise ToolError("只能新建文本类文件，请使用 .txt、.md、.json、.csv、代码等文本扩展名")
+        content = _without_cites(ctx, content)
         data = encode_text(content, bom=False, crlf=False)
         if len(data) > max_bytes:
             raise ToolError(f"内容超过可编辑的上限 {_fmt(max_bytes)}")
@@ -184,7 +186,13 @@ async def propose_write_text(ctx: ToolContext, args: dict) -> ToolOutput:
     # 模型看到的是隐藏密钥后的文本：在同样的文本上改写，再把占位按顺序还原成原文。
     visible, secrets = redact_values(original)
     base = visible.replace("\r\n", "\n")
-    updated = content.replace("\r\n", "\n") if content is not None else apply_edits(base, edits)
+    if content is not None:
+        updated = _without_cites(ctx, content.replace("\r\n", "\n"), base)
+    else:
+        # 局部修改只处理换上去的内容，不动其他位置。
+        updated = apply_edits(base, [{**edit, "replace": _without_cites(ctx, edit["replace"], base)}
+                                     if isinstance(edit, dict) and isinstance(edit.get("replace"), str) else edit
+                                     for edit in edits] if isinstance(edits, list) else edits)
     final = restore_hidden(updated, secrets)
     data = encode_text(final, bom=bom, crlf=crlf)
     if data == raw:
@@ -196,6 +204,12 @@ async def propose_write_text(ctx: ToolContext, args: dict) -> ToolOutput:
             "added": added, "removed": removed, "content_type": row["content_type"], "bom": bom, "summary": note}
     # 冻结的是最终写入的文本（已按原文件换行，不含 BOM）。
     return await _write(ctx, item, data[len(BOM) if bom else 0:].decode("utf-8"), preview, f"修改 {ctx.display(key)}")
+
+
+def _without_cites(ctx: ToolContext, text: str, original: str = "") -> str:
+    if "kb:" not in text or ctx.trace is None or not ctx.conversation_id:
+        return text
+    return file_text(text, ctx.trace.messages(ctx.conversation_id, latest=True), original)
 
 
 async def _write(ctx: ToolContext, item: dict, text: str, preview: str, summary: str) -> ToolOutput:

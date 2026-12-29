@@ -19,7 +19,7 @@ import { diffLines, diffParts } from "../text-diff";
 import { passkeyUnavailable, privatePasskeyAssertion } from "../passkeys";
 import { useCacheQueue } from "./cache";
 import { AssistantClientContext } from "./assistant-client";
-import { TurnSources, CitationChip, CitationContext, citationPlain, citationSource, isCitation, useCitations } from "./assistant-knowledge";
+import { TurnSources, CitationChip, CitationContext, citationPlain, citationSource, isCitation, useCitations, useRepeatedCites } from "./assistant-knowledge";
 import { cacheFileId, cacheStats, cacheSupported } from "../cache-client";
 import { Notice as InlineNotice, ButtonLink, AssistantMark, Badge, shortcutLabel, type AssistantMarkState, Button, Checkbox, Icon, Modal, Progress, SkeletonRows, copyText, formatBytes, formatDateTime, toast, type IconName, type Tone } from "../ui";
 
@@ -40,7 +40,8 @@ const PATH_CODE = /^(?:私密:)?\/(?:[^\s`]{0,300}|[^\n`]{0,300}(?:\/|\.[\p{L}\p
 /** 回复里的路径胶囊（私密为 `私密:/路径`）：类型图标 + 完整路径，操作见 assistant-path.tsx。 */
 function usePathCode() {
   const actions = useContext(PathOpenContext), citations = useContext(CitationContext);
-  return useCallback((code: string) => {
+  return useCallback((raw: string) => {
+    const code = raw.trim();  // 有的模型习惯在反引号里留空格
     if (isCitation(code)) return <CitationChip item={citations.get(code)} />;
     if (!actions || !PATH_CODE.test(code) || code.includes("*")) return null;
     // 模型常把文件夹写成不带结尾 / 的「/音乐」：最后一段没有扩展名时按文件夹处理。
@@ -292,7 +293,7 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
   const streaming = inline ? "" : live?.streaming ?? "";
   const mark = useMarkState(live);
   const decisions = useContext(DecisionContext), citations = useContext(CitationContext);
-  const renderCode = usePathCode();
+  const renderCode = usePathCode(), cites = useRepeatedCites(streaming || answer?.text || "", citations);
   // 等待用户处理（HTTP 审批、操作确认、提问）时，状态写「等待你确认」，不再显示「等待模型响应」。
   const waiting = httpApprovals.some(approval => approval.status === "pending")
     || Boolean(live) && steps.some(step => step.kind === "decision" && decisionState(step, decisions) === "pending");
@@ -324,7 +325,7 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
           <GeneratedImage key={item.id} item={item} operation={operation} location={scope.replace(/^\//, "")} />)}</div>}
         {cards.map(message => message.event?.type === "browser" && <BrowserCard key={`card-${message.seq}`} event={message.event} />)}
         {shared.map(action => <ShareLinks key={action.id} action={action} />)}
-        {(answer || streaming) && <div className="ai-answer">
+        {(answer || streaming) && <div className="ai-answer" ref={cites}>
           <Markdown source={citationSource(streaming || answer?.text || "")} renderCode={renderCode} />{streaming && <i className="ai-caret" aria-hidden="true" />}
         </div>}
         {!live && answer?.text && sourceMessages.length>0 && <TurnSources answer={answer.text} messages={sourceMessages}/>}
@@ -1209,7 +1210,7 @@ function MediaChoices({ action, pending, value, onChange }: {
     {pending && <div className="ai-media-bar">
       <span>已选 <strong>{chosen}</strong> / {items.length} 项</span>
       <span className="ai-media-bar-actions">
-        <Button size="sm" variant="ghost" icon="sparkle" disabled={same(recommended)} onClick={() => onChange(recommended)}>全部用推荐</Button>
+        <Button size="sm" variant="ghost" icon="check" disabled={same(recommended)} onClick={() => onChange(recommended)}>全部用推荐</Button>
         <Button size="sm" variant="ghost" icon="x" disabled={same(keepAll)} onClick={() => onChange(keepAll)}>全部不保存</Button>
       </span>
     </div>}

@@ -389,7 +389,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
   const waits = /^(等待联网|正在播放|使用电池|设备温度|可用内存)/.test(list.message ?? "");
   return <div className="kb-detail">
     {toolsHost && createPortal(<>
-      <button type="button" className="dk-button is-primary" disabled={base.access === "off"} title={base.access === "off" ? "已设为不允许助手使用" : undefined} onClick={()=>onAsk(text ? `请在所选知识库查找「${text}」，根据原文回答并标明出处。` : undefined)}><Icon name="sparkle" size={15} />问助手</button>
+      <button type="button" className="dk-button is-primary" disabled={base.access === "off"} title={base.access === "off" ? "已设为不允许助手使用" : undefined} onClick={()=>onAsk(text ? `请在所选知识库查找「${text}」，根据原文回答并标明出处。` : undefined)}><Icon name="chat" size={15} />问助手</button>
       <Menu label="更多操作" items={[{ label: "编辑", icon: "edit", onSelect: () => onEdit(), restoreFocusOnSelect: true }, { label: "删除知识库", icon: "trash", danger: true, divider: true, onSelect: onRemove, restoreFocusOnSelect: true }]} />
     </>, toolsHost)}
     {base.uncovered.length > 0 && <Notice tone="warning"><p>{base.uncovered.map(folderLabel).join("、")} 已移出智能索引的分析目录，里面的文件现在查不到。</p>
@@ -398,8 +398,8 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
     <div className="kb-summary">
       <p>{folders.map(path => <button key={path} type="button" className="kb-link" title={`在文件页中打开 ${folderLabel(path)}`} onClick={() => onOpenFolder(path)}><Icon name="folder" size={14} /><span>{path ? path.split("/").filter(Boolean).join(" / ") : "全部文件"}</span></button>)}
         {exclude.length > 0 && <span title={exclude.map(folderLabel).join("\n")}>排除 {exclude.length} 个子文件夹</span>}
-        <span title={rerank?.ready && meaning?.ready && !exact ? "结果按相关程度重新排过序" : undefined}><Icon name="search" size={14} />{exact ? "精确匹配" : meaning?.ready ? "按关键词和意思查找" : "按关键词查找"}</span>
-        <span title={access[base.access].hint}><Icon name="sparkle" size={14} />{ASSISTANT[base.access]}</span></p>
+        <span title={rerank?.ready && meaning?.ready && !exact ? "结果按相关程度重新排过序" : undefined}>{exact ? "精确匹配" : meaning?.ready ? "按关键词和意思查找" : "按关键词查找"}</span>
+        <span title={access[base.access].hint}>{ASSISTANT[base.access]}</span></p>
       <div className="kb-summary-state"><Coverage base={base} busy={list.busy} />
         {base.coverage && meaning?.ready && base.coverage.semantic < done && <span title="还没有计算含义的文件只按关键词查找">已计算含义 {base.coverage.semantic.toLocaleString()} / {done.toLocaleString()}</span>}
         {list.busy && <span className="kb-busy"><i className="spinner" aria-hidden="true" />正在分析</span>}</div>
@@ -482,7 +482,6 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
     }}>
       {/* 整张卡片都可点开（按钮铺满卡片），状态、问助手与菜单浮在上面，各自可点。 */}
       <button type="button" className="kb-item" onClick={() => onOpen(item.id)}>
-        <span className="kb-item-icon" aria-hidden="true"><Icon name="graduation" size={20} /></span>
         <span className="kb-item-name"><strong title={item.name}>{item.name}</strong>
           <small title={item.folders.map(folderLabel).join("\n")}>{item.folders.map(path => path.split("/").filter(Boolean).join(" / ") || "全部文件").join("、")}</small></span>
       </button>
@@ -490,15 +489,15 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
         { label: "删除知识库", icon: "trash", danger: true, divider: true, onSelect: () => setRemoving(item), restoreFocusOnSelect: true }]} />
       <ul className="kb-recent" aria-label="最近的资料">{item.recent?.slice(0, 3).map(file => <li key={file.key}>{typeGlyph(indexKind(file.kind, file.key), 18)}<span title={file.key}>{baseName(file.key)}</span>
         {!!file.modified && <time>{formatFileDate(file.modified)}</time>}</li>)}</ul>
-      <div className="kb-item-state"><Coverage base={item} busy={list.busy} />
-        {needsHelp(item) && <div className="kb-issues">
+      {needsHelp(item) && <div className="kb-issues">
           {!!item.uncovered.length && <button type="button" onClick={()=>onOpen(item.id)}><i data-state="partial" aria-hidden="true"/>{item.uncovered.length} 个文件夹未分析</button>}
           {problems(item).map(state=><button type="button" key={state} title={stateHint(state,item,list)}
             onClick={()=>{setJump({id:item.id,state});onOpen(item.id);}}><i data-state={state} aria-hidden="true"/>{FILE_STATES[state][0]}<span>{item.counts[state].toLocaleString()}</span></button>)}
         </div>}
-      </div>
-      <div className="kb-item-foot"><small title={access[item.access].hint}>{ASSISTANT[item.access]}</small>
-        <Button size="sm" variant="ghost" icon="sparkle" disabled={item.access === "off"} onClick={() => onAsk(item.id)}>问助手</Button></div>
+      <div className="kb-item-foot"><Coverage base={item} busy={list.busy} />
+        {/* 只写出和默认不同的授权，每张卡片都一样的话不重复。 */}
+        {item.access !== "always" && <small title={access[item.access].hint}>{item.access === "off" ? "助手不可用" : "使用前确认"}</small>}
+        <Button size="sm" variant="ghost" disabled={item.access === "off"} onClick={() => onAsk(item.id)}>问助手</Button></div>
     </li>)}</ul>
     {menu.popup}
     {dialogs}

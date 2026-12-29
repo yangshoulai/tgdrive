@@ -101,6 +101,7 @@ PROVIDER_FAILURES = {
     "rate_limited": "模型服务现在太忙，请稍等片刻后重试。",
     "not_found": "所选模型暂时不可用，请换一个模型，或联系管理员。",
     "stream_error": "与模型服务的连接中断了，请重试。",
+    "image_limit": "模型服务不接受这次附带的图片。请减少图片数量，或换一个支持识图的模型后再试。",
     "content_rejected": "模型服务拒绝了这次的内容，可能不符合它的使用规范。请修改描述，或换一个模型后再试。",
 }
 
@@ -191,6 +192,8 @@ class RunState:
     environment: dict = field(default_factory=dict)
     # 本轮已读取的图片（对象键 → {"mime","data",…} 或不能发送的原因）。只在内存中，不进入留痕。
     images: dict = field(default_factory=dict)
+    # 一次放不下的图片写成的文字（图片数据的 SHA-256 → 描述），同样只在内存中。
+    image_notes: dict = field(default_factory=dict)
     # 对话是否涉及私密空间（§37.1）；涉及时每一步复核当前登录会话的私密授权。
     private: bool = False
     # 本轮访问私密空间时使用的授权：锁定通知按它找到要停止的运行，续期也只认它。
@@ -242,13 +245,19 @@ CLIENT_RECONNECT_WAIT, CLIENT_CONNECT_WAIT = 8.0, 2.0
 TOOL_RETRY_WAIT = 0.4
 
 MODEL_ATTEMPTS = 3
+# 限流或没有空闲通道通常一分钟内恢复，多等几次（合计约半分钟），不让做到一半的任务整轮作废。
+BUSY_ATTEMPTS = 5
 # 服务端要求等待更久时不再重试，直接报错，避免一轮任务长时间无响应。
 MODEL_RETRY_MAX_WAIT = 20.0
 
 
+def _busy(exc: ProviderError) -> bool:
+    return exc.status in (429, 503, 529) or exc.code == "rate_limited"
+
+
 def _retry_wait(exc: ProviderError, attempt: int) -> float | None:
     """可重试的模型错误要等待的秒数；不可重试或已用完次数时为 None。优先服从 Retry-After，否则指数退避加抖动。"""
-    if not exc.retryable or attempt + 1 >= MODEL_ATTEMPTS:
+    if not exc.retryable or attempt + 1 >= (BUSY_ATTEMPTS if _busy(exc) else MODEL_ATTEMPTS):
         return None
     if exc.retry_after is not None:
         return exc.retry_after if exc.retry_after <= MODEL_RETRY_MAX_WAIT else None
@@ -259,9 +268,11 @@ def _retry_wait(exc: ProviderError, attempt: int) -> float | None:
 # 与确认卡片本身，这里兜底模型只写文字的情况）。改动时同步 tests/test_assistant_planning.py 的 PromisePhraseTests 语料。
 _REVIEW_PROMISE = re.compile(
     r"(?:等待|等候)(?:你|您)(?:的)?(?:确认|审批|批准|同意)"
-    r"|(?:你|您)?(?:确认|批准|审批|同意)(?:后|之后|以后)[^。！？\n]{0,20}(?:我|再|就|会|将|开始|执行|继续)"
+    # 说的是用户同意之后由助手做什么；「拿到房东同意后，再让朋友入住」是在讲资料内容，不能当成请求审批。
+    r"|(?:你|您)(?:确认|批准|审批|同意)(?:后|之后|以后)[^。！？\n]{0,20}(?:我|再|就|会|将|开始|执行|继续)"
+    r"|(?:^|[。！？；，,\n]\s*)请?(?:确认|批准|审批|同意)(?:后|之后|以后)[，, ]?\s*(?:我|就会|会|将|开始|执行|继续)"
     r"|需要(?:你|您)(?:先)?(?:确认|批准|审批|同意)"
-    r"|点(?:击)?[「“\"]?(?:确认|批准|同意|执行)[」”\"]?(?:按钮)?")
+    r"|(?:请|卡片[^。！？\n]{0,12})点(?:击)?[「“\"]?(?:确认|批准|同意|执行)[」”\"]?(?:按钮)?")
 # 结束语里承诺「稍后／自动继续」：本轮结束后不会有人继续，这样的回复不能当作最终回复。「让我继续…」是在邀请用户，不算。
 _CONTINUE_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再|这就|马上|稍后|随后|接着|自动|在后台|之后)+"
                                r"(?:继续)?(?:处理|执行|下载|完成|进行|抓取|保存|整理)")
@@ -313,6 +324,7 @@ class AssistantService:
     # 网络搜索与偏好记忆（__init__ 中创建）；未创建时视为未配置。
     search = None
     memory = None
+    _image_limits: dict[int, int] = {}
 
     def __init__(self, accounts, objects, offline=None, *, user_api=None, settings=None) -> None:
         self.accounts, self.objects, self.offline, self.user_api = accounts, objects, offline, user_api
@@ -327,6 +339,8 @@ class AssistantService:
         self.memory = MemoryStore(self.metadata, self.trace)
         # 私密空间授权（PrivateSpace），由 HTTP 层注入；未注入时助手不能处理私密空间。
         self.private_space = None
+        # 从报错里得知的「一次最多几张图片」：模型编号 → 张数。只在内存里，重启后重新得知。
+        self._image_limits: dict[int, int] = {}
         # 执行中的私密操作：操作编号 → 使用的私密授权（锁定时取消、执行期间续期）。
         self._private_actions: dict[str, str] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -2109,6 +2123,59 @@ class AssistantService:
             if notes:
                 message["content"] += "\n\n[图片] " + "；".join(notes)
 
+    @staticmethod
+    def _keep_images(history: list[dict], limit: int) -> list[tuple[dict, list[dict]]]:
+        """只保留最近的 limit 张图片，返回（消息，从中去掉的图片）。目录不会写一次能看几张，只能在服务拒绝后得知。"""
+        removed = []
+        for message in reversed(history):
+            images = message.get("images") or []
+            if len(images) <= limit:
+                limit -= len(images)
+                continue
+            kept, dropped = images[max(0, len(images) - limit):] if limit > 0 else [], images[:len(images) - max(0, limit)]
+            limit = 0
+            if kept:
+                message["images"] = kept
+            else:
+                message.pop("images")
+            removed.append((message, dropped))
+        return removed[::-1]
+
+    async def _fit_images(self, state: RunState, model: dict, history: list[dict], limit: int) -> None:
+        """图片超过服务的张数时，放不下的先分批请同一个模型写成文字，再把描述接在原来的位置：
+        只丢掉图片会让模型在几批图片之间来回重看，最后仍有几张说不出内容（§59）。每张图片一轮只描述一次。"""
+        removed = self._keep_images(history, limit)
+        if not removed:
+            return
+        mark = lambda image: hashlib.sha256(image["data"]).hexdigest()
+        if limit > 0:
+            fresh = {mark(image): image for _, images in removed for image in images if mark(image) not in state.image_notes}
+            pending = list(fresh.items())
+            endpoint = self.channels.endpoint(model["channel_id"])
+            for at in range(0, len(pending), limit):
+                batch = pending[at:at + limit]
+                try:
+                    reply = await self._model_call(state, model, endpoint, prompts.DESCRIBE_SYSTEM, [{
+                        "role": "user", "content": prompts.describe_prompt([str(image.get("path") or "") for _, image in batch]),
+                        "images": [image for _, image in batch]}], [], max_tokens=1500, stream=False, quiet=True)
+                except ProviderError as exc:
+                    if exc.code == "image_limit":
+                        raise
+                    log.warning("assistant image notes failed code=%s", exc.code)
+                    break
+                for (key, _), note in zip(batch, prompts.split_descriptions(reply.text, len(batch))):
+                    state.image_notes[key] = note
+        for message, images in removed:
+            known = [f"{image.get('path')}：{state.image_notes[mark(image)]}" for image in images if limit > 0 and mark(image) in state.image_notes]
+            rest = "、".join(str(image.get("path") or "") for image in images if limit <= 0 or mark(image) not in state.image_notes)
+            if known:
+                message["content"] += ("\n\n[图片] 一次能附上的图片数有限，下面这些图片你已经看过，这里是当时写下的内容，直接据此回答，不用再调用 view_image："
+                                       + "\n" + self.guard.redact("\n".join(known)))
+            if rest:
+                message["content"] += (f"\n\n[图片] 当前模型的服务不接受图片，这些图片没有附上：{rest}。你看不到画面，如实告诉用户，"
+                                       "建议换一个支持识图的模型，不要描述或猜测内容。" if limit <= 0 else
+                                       f"\n\n[图片] 模型服务限制了一次能看的图片数，这些图片没有附上：{rest}。确实需要时用 view_image 分批查看。")
+
     async def _compact(self, state: RunState, model: dict, endpoint, *, force: bool = False) -> bool:
         """按完整调用批次滚动压缩，保留用户原话、最近执行记录与可找回的原始留痕。"""
         messages = self._stored_history(state.conversation_id, model["context_window"])
@@ -2203,6 +2270,24 @@ class AssistantService:
                           + self.guard.redact(reply.text.strip())}, tool_name="summary")
         return True
 
+    async def _with_images(self, state: RunState, model: dict, history: list[dict], call: Callable):
+        """服务拒绝图片数量时减到它接受的张数再发一次，并记住这个上限，同一模型之后直接按它发送。"""
+        limit = self._image_limits.get(model["id"])
+        while True:
+            try:
+                if limit is not None:
+                    await self._fit_images(state, model, history, limit)
+                return await call()
+            except ProviderError as exc:
+                sent = sum(len(message.get("images") or []) for message in history)
+                if exc.code != "image_limit" or limit is not None and limit <= 0 or limit is None and not sent:
+                    raise
+                # 没有写明上限时逐次减半，直到不带图片。
+                known = sent if limit is None else limit
+                limit = min(known - 1, known // 2 if exc.images is None else exc.images)
+                self._image_limits[model["id"]] = limit
+                await state.emit({"type": "stream_reset"})
+
     async def _model_call(self, state: RunState, model: dict, endpoint, system: str, messages: list[dict], tools: list[ToolDef], *,
                           max_tokens: int | None, stream: bool = True, quiet: bool = False):
         """quiet：与主回复并行的后台调用（生成标题），不改动思考计时，也不向界面发流事件。"""
@@ -2236,7 +2321,7 @@ class AssistantService:
                     return
                 state.thinking = {"start": wrote[0]} if wrote else {}
                 await state.emit({"type": "stream_reset"})
-            for attempt in range(MODEL_ATTEMPTS):
+            for attempt in range(BUSY_ATTEMPTS):
                 try:
                     self._validate(state)
                     wrote.clear()
@@ -2258,7 +2343,7 @@ class AssistantService:
                     if wait is None:
                         raise
                     if not quiet:
-                        notice = "模型服务繁忙" if exc.status in (429, 503) or exc.code == "rate_limited" else "模型服务暂时不可用"
+                        notice = "模型服务繁忙" if _busy(exc) else "模型服务暂时不可用"
                         await state.emit({"type": "stream_reset", "notice": f"{notice}，{max(1, round(wait))} 秒后重试"})
                     await asyncio.sleep(wait)
                     started = time.time()
@@ -2497,7 +2582,7 @@ class AssistantService:
                 raise ToolError("工具参数不是合法的 JSON") from exc
             if not isinstance(parsed, dict):
                 raise ToolError("工具参数必须是对象")
-            arguments = parsed
+            arguments = providers.strip_marks(parsed)
             if call.name in download_progress.STATUS and getattr(state, "download_submitted", False):
                 raise ToolError("下载已交给后台处理，本轮不再查询，请汇报提交结果并结束下载步骤")
             step_id = arguments.pop("plan_step_id", None)
@@ -3058,8 +3143,8 @@ class AssistantService:
                 remaining = max(5.0, deadline + (60 if forced_final else 0) - _run_clock(state))
                 await state.emit({"type": "thinking"})
                 try:
-                    reply = await asyncio.wait_for(self._model_call(state, model, endpoint, system, _clean(history), definitions,
-                                                                    max_tokens=model["max_output"]), remaining)
+                    reply = await asyncio.wait_for(self._with_images(state, model, history, lambda: self._model_call(
+                        state, model, endpoint, system, _clean(history), definitions, max_tokens=model["max_output"])), remaining)
                 except ProviderError as exc:
                     if exc.code != "context_overflow":
                         raise
@@ -3073,8 +3158,8 @@ class AssistantService:
                         await self._attach_images(state, history)
                     history.append(context_block)
                     remaining = max(5.0, deadline + (60 if forced_final else 0) - _run_clock(state))
-                    reply = await asyncio.wait_for(self._model_call(state, model, endpoint, system, _clean(history), definitions,
-                                                                    max_tokens=model["max_output"]), remaining)
+                    reply = await asyncio.wait_for(self._with_images(state, model, history, lambda: self._model_call(
+                        state, model, endpoint, system, _clean(history), definitions, max_tokens=model["max_output"])), remaining)
                 actual = reply.input_tokens if reply.input_tokens * 4 >= estimate else estimate
                 state.context = {"used": actual + reply.output_tokens, "window": window}
                 await state.emit({"type": "context", **state.context})

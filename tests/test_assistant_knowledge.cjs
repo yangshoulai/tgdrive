@@ -29,6 +29,9 @@ test("漏写反引号、加括号或连写的编号都拆成单个", () => {
   for (const text of [`见 \`${a}\` \`${b}\`。`, `见 [${a}, ${b}]。`, `见 ${a}、${b}。`, `见 \`${a}, ${b}\`。`, `见 【${a}】 ${b}。`])
     assert.equal(kit.citationSource(text), `见 \`${a}\` \`${b}\`。`, text);
   assert.equal(kit.citationSource("没有引用 `code`"), "没有引用 `code`");
+  // GPT 自带的引用标记：更新前保存的对话里还有，不能显示成乱码。
+  assert.equal(kit.citationSource("两年\ue200cite\ue202kb:1a2b3c4d\ue202kb:deadbeef\ue201。"), "两年`kb:1a2b3c4d` `kb:deadbeef`。");
+  assert.equal(kit.citationSource("见\ue200cite\ue202turn0search1\ue201此处"), "见此处");
   assert(!kit.isCitation("kb:1a2b3c4d5")); assert(!kit.isCitation("kb:XYZ")); assert(kit.isCitation(a));
 });
 

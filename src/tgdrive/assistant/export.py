@@ -106,6 +106,10 @@ def render_markdown(conversation: dict, messages: list[dict], zone: tzinfo, expo
 
 def _citations(messages: list[dict]) -> dict[str, str]:
     """知识库引用编号（§46）对应的文件名与位置。对话之外没有界面替换编号，导出时直接写出来。"""
+    return {cite: f"（{' '.join(filter(None, source))}）" for cite, source in _sources(messages).items()}
+
+
+def _sources(messages: list[dict]) -> dict[str, tuple[str, str]]:
     names = {}
     for message in messages:
         event = message.get("event")
@@ -115,9 +119,48 @@ def _citations(messages: list[dict]) -> dict[str, str]:
             suffix = item["path"].lower().rsplit(".", 1)[-1]
             # 与界面的说法一致：Word 按段落，Excel 按工作表。
             special = {"line": "第 {} 段"} if suffix.startswith("doc") else {"page": "第 {} 个工作表"} if suffix.startswith("xls") else {}
-            place = next((f" {special.get(key, title).format(item[key])}" for key, title in _PLACES if item.get(key) is not None), "")
-            names[item["id"]] = f"（{_line(item['path'].rsplit('/', 1)[-1])}{place}）"
+            place = next((special.get(key, title).format(item[key]) for key, title in _PLACES if item.get(key) is not None), "")
+            names[item["id"]] = (_line(item["path"].rsplit("/", 1)[-1]), place)
     return names
+
+
+_ONE = r"`?kb:[0-9a-f]{8}`?"
+_MANY = rf"{_ONE}(?:[ \t,，、;；]*{_ONE})*"
+_GROUP = re.compile(rf"([ \t]*)(?:[（(\[【][ \t]*({_MANY})[ \t]*[）)\]】]|({_MANY}))")
+
+
+def file_text(text: str, messages: list[dict], original: str = "") -> str:
+    """写进用户文件的内容：引用编号离开对话就没有意义，换成文件名与位置；查不到来源的去掉。
+    提示词已要求不写编号，但不是每个模型都照做（§59）。文件里原有、又查不到来源的编号（original）不动；没有查过资料的对话也不动。"""
+    if "kb:" not in text or not (sources := _sources(messages)):
+        return text
+    plain = _CITE.sub("", text)
+
+    def line(row: str) -> str:
+        bare_row, written = _CITE.sub("", row), set()
+
+        def swap(match: re.Match) -> str:
+            ids = re.findall(r"kb:[0-9a-f]{8}", match[0])
+            if any(cite in original and cite not in sources for cite in ids):
+                return match[0]
+            # 单独占一个位置（表格单元格、列表项、「来源：」之后）时必须写出名称，不能留空。
+            alone = not (before := row[:match.start()].rstrip()) or before[-1] in "|-*+>:："
+            labels = []
+            for name, place in dict.fromkeys(sources[cite] for cite in ids if cite in sources):
+                if alone:
+                    labels.append(f"{name} {place}".strip())
+                elif (name, place) not in written:
+                    if name in bare_row:
+                        labels.append(place)
+                    elif place or name not in plain:
+                        labels.append(f"{name} {place}".strip())
+                written.add((name, place))
+            label = "；".join(filter(None, labels))
+            return (match[1] + label if alone else f"（{label}）") if label else ""
+
+        return _GROUP.sub(swap, row)
+
+    return "\n".join(line(row) if "kb:" in row else row for row in text.split("\n"))
 
 
 def _fence(text: str, language: str) -> list[str]:

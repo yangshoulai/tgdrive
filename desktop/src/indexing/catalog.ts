@@ -8,7 +8,7 @@
 // - volumes：很长的文档（见 Long）分卷保存的文字，每卷各自压缩、加密，并带一个二元组过滤表。读一批存一批，中断后接着读；查找时只解密可能命中的几卷。
 // - grams：正文的二元组倒排表。键是带密钥的 48 位散列，用来缩小候选，命中后再解密原文逐字核对。
 // - vectors：图像与视频画面的 int8 量化向量，查询时整体常驻在工作线程内存里。
-import { CLEAR, MAYBE, direction } from "./picture-match.js";
+import { ALIKE, CLEAR, LIKELY, MAYBE, TYPICAL, direction, likeness } from "./picture-match.js";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { createCipheriv, createDecipheriv, createHmac, createSecretKey, randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -1811,18 +1811,20 @@ export class Catalog {
 
     if (vector) {
       const best = new Map<number, { score: number; second?: number }>();
-      // 按文字找图片要判断是否相关；找相似图片只排序。
+      // 按文字找和按图片找都要判断是否相关：明显不像的不返回，把握不大的标成「可能相关」。
       const aim = query.similar ? undefined : direction(vector), towards = aim?.vector ?? vector, offset = aim?.offset ?? 0;
+      const alike = query.similar ? likeness(vector) : undefined, floor = alike ? LIKELY : MAYBE, sure = alike ? ALIKE : CLEAR;
       for (const m of this.matrices(false)) {
         await yieldTurn();
         if (cancelled()) throw new Error("搜索已取消");
         for (let i = 0; i < m.n; i++) {
           if (m.cid[i] < 0 || m.frame[i] && (query.similar || !visible.has("frames"))) continue;
-          let dot = 0;
+          let dot = 0, typical = 0;
           const base = i * 512;
           for (let j = 0; j < 512; j++) dot += m.data[base + j] * towards[j];
-          const score = dot * m.scale[i] - offset, prev = best.get(m.cid[i]);
-          if (aim && score < MAYBE) continue;
+          if (alike) for (let j = 0; j < 512; j++) typical += m.data[base + j] * TYPICAL[j];
+          const score = alike ? alike(dot * m.scale[i], typical * m.scale[i]) : dot * m.scale[i] - offset, prev = best.get(m.cid[i]);
+          if (score < floor) continue;
           if (!prev || score > prev.score) best.set(m.cid[i], { score, second: m.frame[i] ? m.second[i] : undefined });
           if (i % 20_000 === 19_999) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
         }
@@ -1837,7 +1839,7 @@ export class Catalog {
           if (!this.matches(p, query, head, root) || !accept(row) || head.file.key === query.similar) continue;
           if (query.similar ? head.file.kind !== "image" : head.file.kind !== "image" && head.file.kind !== "video") continue;
           const text = match.second !== undefined ? "画面采样匹配" : query.similar ? "画面相似" : "画面匹配";
-          results.push(this.hit(row, head, { text, second: match.second }, match.score, match.second !== undefined ? "frames" : "clip", aim && match.score < CLEAR ? { maybe: true } : {}));
+          results.push(this.hit(row, head, { text, second: match.second }, match.score, match.second !== undefined ? "frames" : "clip", match.score < sure ? { maybe: true } : {}));
         }
       }
       return { results, total, covered };

@@ -2,6 +2,14 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.88] - 2026-12-29
+
+适用于 [Tessera 2.41.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.41.0)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。
+
+- 找相似图片只列画面接近的结果，把握不大的标为「可能相关」，没有相近的会直接说明。以前会把不相关的图片也排在后面。
+- 文件助手按画面找图时，也会得到把握不大的结果，并说明只是可能相关。
+- 修复助手按时间读取没有时间的资料（如 PDF、文本）时，跳到最后一行的问题。
+
 ## [1.0.0-beta.87] - 2026-12-29
 
 适用于 [Tessera 2.40.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.40.0)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。

@@ -233,10 +233,17 @@ def _move_item(row) -> dict:
 
 
 async def _propose(ctx: ToolContext, kind: str, items: list[dict], *, skipped: list[dict], summary: str, options: dict | None = None,
-                   danger: bool = False, sample=None, refs: dict | None = None, frozen: object = None) -> ToolOutput:
+                   danger: bool = False, sample=None, refs: dict | None = None, frozen: object = None,
+                   settled: list[str] | None = None) -> ToolOutput:
     if ctx.propose is None:
         raise ToolError("当前无法生成待确认操作")
     if not items:
+        if settled:
+            # 只说「没有条目」时，模型会以为路径写错而反复重试。
+            names = "、".join(settled[:5]) + (f" 等 {len(settled)} 项" if len(settled) > 5 else "")
+            others = "；".join(f"{entry['path']}：{entry['reason']}" for entry in skipped[:5])
+            raise ToolError(f"没有需要执行的条目：{names} 已经{'是这个名称' if kind == 'rename' else '在目标文件夹里'}，不用再处理"
+                            + (f"。其余跳过：{others}" if others else ""))
         reason = "；".join(f"{entry['path']}：{entry['reason']}" for entry in skipped[:5])
         raise ToolError("没有需要执行的条目" + (f"（{reason}{' 等' if len(skipped) > 5 else ''}）" if reason else "，请确认范围是否正确"))
     limit = _item_limit(ctx)
@@ -268,7 +275,7 @@ async def _propose(ctx: ToolContext, kind: str, items: list[dict], *, skipped: l
                 result["result"]["saved_paths"] = outcome["saved_paths"]
         return ToolOutput(result, f"{summary}（已自动执行）", items=len(items), event={**event, "auto": True})
     result["expires_at"] = ctx.moment(created["expires_at"]).isoformat(timespec="seconds")
-    result["status"] = "已生成待确认操作，等待用户在界面卡片上确认；确认前不会执行任何修改"
+    result["status"] = "已生成待确认操作，等待用户在界面卡片上确认；确认前不会执行任何修改。用户这次要求的其他修改（如移到另一个文件夹）现在就继续提交，不用等这一项确认"
     if created.get("confirm_reason"):
         result["status"] += f"（当前为完全访问模式，但{created['confirm_reason']}）"
     return ToolOutput(result, f"{summary}（待确认）", items=len(items), event=event)
@@ -300,7 +307,7 @@ def _arrow(ctx: ToolContext):
        "conflict": CONFLICT}, timeout=180, guide=GUIDE)
 async def propose_rename(ctx: ToolContext, args: dict) -> ToolOutput:
     targets = Targets(ctx, args.get("conflict") or "skip")
-    items, skipped, dates = [], [], {}
+    items, skipped, settled, dates = [], [], [], {}
     mapping, template = args.get("mapping"), _str(args, "template", limit=300)
     if bool(mapping) == bool(template):
         raise ToolError("请在 template（规则模式）与 mapping（映射模式）中二选一")
@@ -364,6 +371,7 @@ async def propose_rename(ctx: ToolContext, args: dict) -> ToolOutput:
             continue
         target = _parent_of(source) + name + ("/" if folder else "")
         if target == source:
+            settled.append(ctx.display(source))
             continue
         ctx.valid_key(target)
         claimed = targets.claim(target)
@@ -373,7 +381,7 @@ async def propose_rename(ctx: ToolContext, args: dict) -> ToolOutput:
         items.append({**_move_item(row), "to": claimed})
     folders_count = sum(1 for item in items if item["folder"])
     noun = "个文件夹" if folders_count == len(items) else "个文件" if not folders_count else "项"
-    output = await _propose(ctx, "rename", items, skipped=skipped, sample=_arrow(ctx),
+    output = await _propose(ctx, "rename", items, skipped=skipped, settled=settled, sample=_arrow(ctx),
                             summary=f"重命名 {len(items)} {noun}" + _date_note(dates) + (f"，{len(skipped)} 项将跳过" if skipped else ""))
     return _explain(output, skipped, dates)
 
@@ -433,13 +441,14 @@ async def propose_move(ctx: ToolContext, args: dict) -> ToolOutput:
         rows, skipped = _source_rows(ctx, args["sources"])
     else:
         rows, skipped = await _rows(ctx, args["match"], _item_limit(ctx)), []
-    items = []
+    items, settled = [], []
     for row in rows:
         source = row["key"]
         if source.endswith("/") and target_dir.startswith(source):
             skipped.append({"path": ctx.display(source), "reason": "不能移入它自己的子目录"})
             continue
         if _parent_of(source) == target_dir:
+            settled.append(ctx.display(source))
             continue
         target = target_dir + _name_of(source) + ("/" if source.endswith("/") else "")
         ctx.valid_key(target)
@@ -449,7 +458,7 @@ async def propose_move(ctx: ToolContext, args: dict) -> ToolOutput:
             continue
         items.append({**_move_item(row), "to": claimed})
     size = sum(item["size"] for item in items)
-    return await _propose(ctx, "move", items, skipped=skipped, sample=_arrow(ctx),
+    return await _propose(ctx, "move", items, skipped=skipped, settled=settled, sample=_arrow(ctx),
                           summary=f"移动 {len(items)} 项（{_fmt(size)}）到 {ctx.display(target_dir)}"
                           + (f"，{len(skipped)} 项将跳过" if skipped else ""))
 
@@ -609,7 +618,7 @@ async def propose_organize(ctx: ToolContext, args: dict) -> ToolOutput:
     rows = await _rows(ctx, {"path": ctx.display(path), "recursive": bool(args.get("recursive")),
                              **({"kind": args["kind"]} if args.get("kind") else {})}, _item_limit(ctx))
     targets = Targets(ctx, args.get("conflict") or "skip")
-    items, skipped, folders = [], [], set()
+    items, skipped, settled, folders = [], [], [], set()
     facts, dates = await load_facts(ctx, rows, used(layout, naming))
     for row in rows:
         name = _name_of(row["key"])
@@ -641,6 +650,7 @@ async def propose_organize(ctx: ToolContext, args: dict) -> ToolOutput:
         folder = base + group + "/"
         target = folder + name
         if target == row["key"]:
+            settled.append(ctx.display(row["key"]))
             continue
         ctx.valid_key(target)
         claimed = targets.claim(target)
@@ -650,7 +660,7 @@ async def propose_organize(ctx: ToolContext, args: dict) -> ToolOutput:
         folders.add(group)
         items.append({**_move_item(row), "to": claimed})
     size = sum(item["size"] for item in items)
-    output = await _propose(ctx, "organize", items, skipped=skipped, sample=_arrow(ctx), options={"by": by, "folders": sorted(folders)[:50]},
+    output = await _propose(ctx, "organize", items, skipped=skipped, settled=settled, sample=_arrow(ctx), options={"by": by, "folders": sorted(folders)[:50]},
                             summary=f"把 {len(items)} 个文件（{_fmt(size)}）归类到 {len(folders)} 个文件夹" + ("并改名" if naming else "")
                             + _date_note(dates) + (f"，{len(skipped)} 项{'重名' if by != 'template' else ''}将跳过" if skipped else ""))
     return _explain(output, skipped, dates)

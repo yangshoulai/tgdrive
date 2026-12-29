@@ -608,13 +608,13 @@ export class IndexController {
       this.approved.add(key);
     }
     const started = performance.now();
-    let items:(Place & {key:string;etag:string;kind:string;state:string;text:string})[];
+    let items:(Place & {key:string;etag:string;kind:string;state:string;text:string;maybe?:boolean})[];
     if (similar || picture) {
       if (similar) {
         const file = (await this.manifest({root,paths:[similar]})).files[0];
         if (!file || !await rpc.call("validSource",[file])) throw new Error("参考图片还没有分析，或者已经变化");
       }
-      const data = await rpc.call<Result>("search",[{q:picture,root,semantic:true,similar,split:true},"assistant"]);
+      const data = await rpc.call<Result>("search",[{q:picture,root,semantic:true,similar,split:true,maybe:true},"assistant"]);
       if (data.offline) throw new Error("助手需要联网核验");
       items = data.hits.slice(0,limit).map(h=>({...h,text:""}));
     } else items = (await rpc.call<{items:typeof items}>("contentSearch",[{root,terms,limit}])).items;
@@ -622,7 +622,7 @@ export class IndexController {
     check();
     if (!this.opt.online()) throw new Error("助手需要联网核验");
     this.queried("助手",items.length,Math.round(performance.now()-started),0);
-    return {covered,total,items:items.map(h=>({path:"/"+h.key,etag:h.etag,kind:h.kind,partial:h.state!=="ready",text:mask(h.text),page:h.page,chapter:h.chapter,line:h.line,second:h.second}))};
+    return {covered,total,items:items.map(h=>({path:"/"+h.key,etag:h.etag,kind:h.kind,partial:h.state!=="ready",text:mask(h.text),page:h.page,chapter:h.chapter,line:h.line,second:h.second,...(h.maybe ? {maybe:true} : {})}))};
   }
   private async assistant(rpc:Channel, value:unknown) {
     if (String((value as {name?:unknown})?.name).startsWith("knowledge_")) return this.knowledge(rpc,value);

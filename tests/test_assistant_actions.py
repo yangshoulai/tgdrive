@@ -128,6 +128,22 @@ class AssistantActionTests(ActionHelpers, AssistantCase):
             self.assertIn("Downloads/a.mp4", self.keys())
         self.run_async(run())
 
+    def test_items_already_in_place_are_named(self):
+        """已经在目标位置的文件要明说，只说「没有条目」会让模型反复换写法重试。"""
+        async def run():
+            await self.setup_assistant()
+            await self.put("Downloads/2025/a.jpg", b"\xff\xd8\xff" + b"a" * 20)
+            user = await self.client.login("user", "alice@example.com", "alice password")
+            conversation = await self.start_conversation(user, "Downloads/")
+            for message in (call("propose_move", sources=["/Downloads/2025/a.jpg"], target="/Downloads/2025/"),
+                            call("propose_rename", mapping=[{"from": "/Downloads/2025/a.jpg", "to": "a.jpg"}])):
+                self.model.replies = [message, answer("好")]
+                await self.send(user, conversation, "整理")
+                error = (await self.tool_results(user, conversation))[-1]["result"]["error"]
+                self.assertIn("/Downloads/2025/a.jpg 已经", error)
+                self.assertIn("不用再处理", error)
+        self.run_async(run())
+
     def test_organize_by_kind_and_conflicts(self):
         async def run():
             await self.setup_assistant()

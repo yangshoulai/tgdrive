@@ -627,8 +627,8 @@ async def get_context(ctx: ToolContext, args: dict) -> ToolOutput:
 
 
 @tool("get_system_help", "系统使用指南", "context", "read",
-      "读取 Tessera 的用户使用说明与公共访问地址：通行密钥、文件与私密空间、分享、HTTP API、S3、离线下载、文件助手。"
-      "回答使用方法与接口问题时参考它；不提供账号凭据、管理员文档或部署信息。",
+      "读取 Tessera 的用户使用说明与公共访问地址：通行密钥、文件与私密空间、桌面版、知识库与智能索引、文件夹同步、分享、HTTP API、S3、离线下载、文件助手。"
+      "回答使用方法与接口问题前先查对应主题，没有查过就不要说某个功能不存在；不提供账号凭据、管理员文档或部署信息。",
       {"topic": {"type": "string", "enum": list(HELP), "description": "要查询的主题，默认 overview"}}, fixed=True)
 async def get_system_help(ctx: ToolContext, args: dict) -> ToolOutput:
     topic = args.get("topic", "overview")

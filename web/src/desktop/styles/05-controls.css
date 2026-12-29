@@ -414,3 +414,9 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 /* 弹窗里相邻的折叠项只靠分隔线区分，不再叠加弹窗的行距，文字上下留白才一致。 */
 :root[data-shell] .modal-body > .settings-disclosure + .settings-disclosure { margin-top: calc(var(--space-lg) * -1); }
 :root[data-shell] .modal-body > .settings-disclosure:last-child { margin-bottom: -8px; }
+
+/* 空状态：只有一枚灰色线形图标、标题和一句说明，不用彩色插画。 */
+:root[data-shell] .empty-art { width: auto; height: auto; margin-bottom: 2px; }
+:root[data-shell] .empty-art > svg { display: none; }
+:root[data-shell] .empty-art-card { width: auto; height: auto; margin: 0; border-radius: 0; background: none; box-shadow: none; color: var(--ink-3); }
+:root[data-shell] .empty-art-card > svg { width: 28px; height: 28px; stroke-width: 1.4; }

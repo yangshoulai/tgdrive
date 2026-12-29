@@ -34,7 +34,7 @@ export function AssistantPolicyDialog({ user, onClose }: { user: api.Account; on
     finally { setBusy(false); }
   }
   return (
-    <Modal title={`${api.displayName(user)} · 文件助手`} icon="sparkle" size="sm" onClose={onClose} dismissible={!busy}
+    <Modal title={`${api.displayName(user)} · 文件助手`} icon="chat" size="sm" onClose={onClose} dismissible={!busy}
       footer={<><Button onClick={onClose} disabled={busy}>取消</Button><Button variant="primary" type="submit" form="policy-form" loading={busy} disabled={!policy}>保存</Button></>}>
       {!policy ? (error ? <Notice tone="danger">{error}</Notice> : <SkeletonRows rows={3} />) : <form id="policy-form" className="form" onSubmit={submit} noValidate>
         <Field label="使用权限"><select className="input" value={form.enabled} onChange={event => setForm({ ...form, enabled: event.target.value })}>

@@ -164,6 +164,19 @@ class DesktopEnvironmentTests(unittest.TestCase):
         run("knowledge_read", {"path": "/资料/合同.pdf"})
         self.assertLess(client.await_args.args[1]["size"] * 3, 9600)
         ctx.limits.clear()
+        # 不少模型把用不到的参数也填上 0、1 或空文字：等于从头读，不能因此报「没有这个位置」。
+        client.reset_mock()
+        run("knowledge_read", {"path": "资料/合同.pdf", "page": 1, "chapter": 0, "line": 1, "second": 0, "offset": 0, "overview": False})
+        sent = client.await_args.args[1]
+        self.assertEqual({key: sent.get(key) for key in ("key", "page", "chapter", "line", "second")},
+                         {"key": "资料/合同.pdf", "page": None, "chapter": None, "line": None, "second": None})
+        with self.assertRaisesRegex(ToolError, "knowledge_files"):
+            run("knowledge_read", {"path": ""})
+        head, ctx.objects.head_object = ctx.objects.head_object, Mock(side_effect=NotFoundError("对象不存在"))
+        for name, args in (("knowledge_search", {"terms": ["违约金"], "path": "/资料/家庭"}), ("knowledge_read", {"path": "/资料/家庭"})):
+            with self.assertRaisesRegex(ToolError, "只能是一个文件"):
+                run(name, args)
+        ctx.objects.head_object = head
         # 只查一个文件：旧外壳返回的其他文件片段去掉。
         client.return_value = {"items": [hit("/资料/合同.pdf", "e1", page=12), hit("/资料/旧.txt", "new")]}
         output = run("knowledge_search", {"terms": ["违约金"], "path": "/资料/合同.pdf"})
@@ -225,6 +238,17 @@ class DesktopEnvironmentTests(unittest.TestCase):
         full[0] = True
         run("local_search", {"picture": "海边的日落"})
         self.assertIs(client.await_args.args[1]["full"], True, "完全访问不再询问")
+        both = run("local_search", {"picture": "海边的日落", "terms": ["桐木琴"]})
+        self.assertEqual([m.get("note") for m in both.result["matches"]], [None, None])
+        self.assertEqual((len(both.event["items"]), client.await_args_list[-2].args[1].get("picture")), (2, "海边的日落"), "两种条件都查")
+        shot = {"path": "/音乐/封面.png", "etag": "e1", "text": ""}
+        client.return_value = {"total": 9, "covered": 7, "items": [shot, {**shot, "path": "/音乐/另一张.png", "maybe": True}]}
+        alike = run("local_similar", {"path": "/音乐/封面.png"}).result
+        self.assertEqual([m["note"] for m in alike["matches"]], ["画面相似", "可能相关，把握不大"])
+        self.assertNotIn("maybe", alike["matches"][1])
+        self.assertIn("把握不大", alike["note"])
+        client.return_value = {"total": 9, "covered": 7, "items": []}
+        self.assertIn("没有画面相近的图片", run("local_similar", {"path": "/音乐/封面.png"}).result["note"])
         client.return_value = {"total": 9, "covered": 7, "items": [{**item, "path": "/其他/a.mp3"}]}
         with self.assertRaises(ToolError):
             run("local_search", {"terms": ["桐木琴"]})

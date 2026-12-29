@@ -3,14 +3,13 @@
 .kb-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
 .kb-list:focus { outline: none; }
 /* 知识库卡片：名称与文件夹、最近的资料、能查到多少正文、助手授权与提问。打开按钮铺满整张卡片，其余按钮浮在上面。 */
-.kb-list > li { position: relative; display: grid; grid-template-rows: auto 1fr auto auto; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-raised); transition: border-color var(--duration-fast), box-shadow var(--duration-base); }
+.kb-list > li { position: relative; display: grid; grid-template-rows: auto 1fr; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-raised); transition: border-color var(--duration-fast), box-shadow var(--duration-base); }
 .kb-list > li:is(:hover, [data-target]) { border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
-.kb-item { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 12px; min-width: 0; padding: 16px 48px 0 16px; border: 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.kb-item { display: grid; min-width: 0; padding: 16px 48px 0 16px; border: 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
 .kb-item::after { position: absolute; inset: 0; border-radius: calc(var(--r-lg) - 1px); content: ""; }
 .kb-item:focus-visible { outline: none; }
 .kb-item:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 1px; }
 .kb-list > li > .icon-btn { position: absolute; z-index: 1; top: 14px; right: 10px; }
-.kb-item-icon { display: grid; width: 40px; height: 40px; place-items: center; border-radius: var(--r-md); background: var(--accent-soft); color: var(--accent-text); }
 .kb-item-name { display: grid; gap: 2px; min-width: 0; }
 .kb-item-name strong { overflow: hidden; font-size: var(--t-lg); font-weight: 600; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .kb-list small { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; white-space: nowrap; }
@@ -18,8 +17,7 @@
 .kb-recent li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; min-height: 26px; color: var(--ink-2); font-size: var(--t-sm); }
 .kb-recent li > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kb-recent time { color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.kb-item-state { display: grid; align-content: end; gap: 8px; min-width: 0; padding: 14px 16px; }
-.kb-item-foot { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 44px; padding: 0 8px 0 16px; border-top: 1px solid var(--rule-soft); }
+.kb-item-foot { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 44px; margin-top: 8px; padding: 0 8px 6px 16px; }
 .kb-item-foot > :first-child { flex: 1; min-width: 0; }
 .kb-item-foot .btn, .kb-issues button { position: relative; z-index: 1; }
 /* 能查到多少正文：全部可查时只有一句，否则是份数加进度条。 */
@@ -29,7 +27,7 @@
 .kb-coverage strong { color: var(--ink); font-size: var(--t-md); font-weight: 600; }
 .kb-coverage .ix-meter { height: 5px; gap: 1px; background: var(--line); }
 /* 需要处理的状态：圆点说明轻重，文字保持中性，指向时才显出可点。 */
-.kb-issues { display: flex; flex-wrap: wrap; gap: 2px; margin: -2px -7px -4px; }
+.kb-issues { display: flex; flex-wrap: wrap; gap: 2px; margin: 10px 9px 0; }
 .kb-issues button { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 7px; border: 0; border-radius: var(--r-xs); background: none; color: var(--ink-2); font: inherit; font-size: var(--t-sm); cursor: pointer; }
 .kb-issues button:hover { background: var(--bg-hover); color: var(--ink); }
 .kb-issues button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -60,14 +58,14 @@
 :is(.kb-filters, .kb-file-name, .kb-issues) i[data-state="partial"] { background: var(--warning); }
 :is(.kb-filters, .kb-file-name, .kb-issues) i[data-state="failed"] { background: var(--danger); }
 .kb-files:focus { outline: none; }
-/* 清单收在一个边框里，左右与查找框对齐，勾选列的留白因此有了归属。 */
-.kb-table { --kb-cols: minmax(0, 1fr) 84px; width: 100%; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); }
+/* 清单与文件列表同一规格：不加外框和表头底色，只用细线。 */
+.kb-table { --kb-cols: minmax(0, 1fr) 84px; width: 100%; min-width: 0; overflow: hidden; }
 .kb-table[data-placed] { --kb-cols: minmax(0, 1fr) minmax(0, 30%) 84px; }
 .kb-table[data-local] .kb-file { grid-template-columns: var(--kb-cols) 22px; }
 .kb-table .kb-files-head .dk-col-local { justify-items: center; }
 .kb-table ul { margin: 0; padding: 0; list-style: none; }
 .kb-file { position: relative; display: grid; grid-template-columns: var(--kb-cols); align-items: center; gap: var(--space-lg); width: 100%; min-height: var(--file-row); padding: 0 10px 0 6px; border: 0; background: none; color: var(--ink-3); font: inherit; font-size: var(--t-sm); text-align: start; }
-.kb-files-head { min-height: 34px; font-weight: 550; }
+.kb-files-head { min-height: 34px; border-bottom: 1px solid var(--line); font-weight: 550; }
 /* 与文件列表一样，分隔线从文件名下方起。 */
 .kb-table li + li .kb-file::before { position: absolute; top: 0; inset-inline: calc(30px + var(--space-md)) -44px; border-top: 1px solid var(--rule-soft); content: ""; }
 .kb-table li:hover .kb-file::before, .kb-table li:hover + li .kb-file::before { border-top-color: transparent; }

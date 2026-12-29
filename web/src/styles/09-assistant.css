@@ -1037,6 +1037,7 @@
 .ai-cite > svg, .ai-cite > .file-glyph { flex: none; }
 .ai-cite > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-cite > em { flex: none; font-style: normal; font-variant-numeric: tabular-nums; opacity: .8; }
+.ai-cite[data-repeat] > span { display: none; }
 .ai-cite:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .ai-cite:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 /* 引用的原文卡片：悬停或键盘聚焦时显示，可以移上去选择文字。 */
@@ -1082,8 +1083,8 @@ button:is(.md-mention, .ai-generated-saved):focus-visible { outline: 2px solid v
 
 /* 历史回答只展示本轮工具保存的资料，展开时才挂载来源按钮。 */
 .ai-sources-used { margin-top: 10px; min-width: 0; color: var(--ink-2); font-size: var(--text-sm); padding-block: 4px; border-top: 1px solid var(--line-soft); }
-.ai-sources-used summary { width: fit-content; max-width: 100%; padding: 4px 0; color: var(--accent-ink); cursor: pointer; border-radius: var(--radius-xs); font-weight: var(--control-weight); }
-.ai-sources-used summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ai-sources-used summary { width: fit-content; max-width: 100%; padding: 4px 0; color: var(--ink-3); cursor: pointer; border-radius: var(--radius-xs); }
+.ai-sources-used summary:hover { color: var(--ink); }
 .ai-sources-used > div { padding: 6px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .ai-sources-used > div > small { width: 100%; overflow-wrap: anywhere; }
 .ai-sources-used > div > span { display: inline-flex; align-items: center; max-width: 100%; }

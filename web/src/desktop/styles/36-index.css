@@ -99,7 +99,9 @@
 .ix-info-dialog .dk-ins-row .ix-labels { margin-top: 8px; }
 .ix-index-state { display: inline-flex; align-items: center; gap: 6px; }
 .ix-index-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
-.ix-index-state[data-state="ready"]::before { background: var(--success); }
+/* 正常完成不加圆点：满屏绿点反而盖过真正需要处理的那几个。 */
+.ix-index-state[data-state="ready"] { color: var(--ink-3); }
+.ix-index-state[data-state="ready"]::before { content: none; }
 .ix-index-state[data-state="partial"]::before { background: var(--warning); }
 .ix-index-state[data-state="failed"]::before { background: var(--danger); }
 .ix-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

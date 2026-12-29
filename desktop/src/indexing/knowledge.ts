@@ -335,7 +335,8 @@ export function read(input: Block[] | Volumes, from: Place & { offset?: number }
     while (at < 0 && volume + 1 < count && ranges?.[volume]?.[seek as "page"] && ranges[volume]![seek as "page"]![1] >= from[seek]!) {
       list = pieces(source.load(++volume)); at = list.length ? 0 : -1;
     }
-    if (seek === "second") { const next = list.findIndex(b => (b.second ?? 0) > from.second!); at = next < 0 ? list.length - 1 : Math.max(0, next - 1); }
+    // 没有时间的资料（文本、PDF）不能按秒定位，否则会落到最后一行。
+    if (seek === "second" && list.some(b => b.second !== undefined)) { const next = list.findIndex(b => (b.second ?? 0) > from.second!); at = next < 0 ? list.length - 1 : Math.max(0, next - 1); }
     if (at < 0) throw new Error("没有这个位置，请核对页码或章节");
   }
   if (at < 0 || at > list.length) throw new Error("读取位置不正确");

@@ -534,6 +534,10 @@ class ChannelStore:
                                          **({"effort": effort} if effort else {}))
         except ProviderError as exc:
             note = str(exc)
+            if exc.code == "not_found" and endpoint.kind == "openai":
+                # 有的模型只开放其中一种接口，另一种统一返回 404，看起来像模型不存在。
+                other = "Chat Completions" if endpoint.protocol == "responses" else "Responses"
+                note += f"。模型名称无误时，它可能只支持 {other}：可以另建一个渠道，把「接口方式」选为 {other} 再测试"
             self.log_call(kind="test", channel_id=model["channel_id"], model_id=model_id, actor=actor, started_at=started,
                           status="error", http_status=exc.status, error_code=exc.code, error=note,
                           duration_ms=int((time.time() - started) * 1000))

@@ -4,7 +4,8 @@ import unittest
 from urllib.parse import quote
 
 from tests.test_assistant import AssistantCase, answer, call
-from tgdrive.assistant import providers
+from tgdrive.assistant import prompts, providers
+from tgdrive.assistant.providers import ProviderError
 from tgdrive.assistant.tools import ToolContext, ToolError
 from tgdrive.objects import Scope
 
@@ -143,6 +144,39 @@ class VisionTests(AssistantCase):
         with self.assertRaises(ToolError):
             writer.resolve("附件:" + SHOT)
         self.assertEqual(writer.scope_for(key).prefix, "文档/")
+
+    def test_image_limit_is_learned_and_the_run_continues(self):
+        """模型服务限制一次能看的图片数时减到它接受的张数再发，不让整轮失败；同一模型之后直接按上限发送。"""
+        async def scenario():
+            _, user, model = await self.prepare(can_see=True)
+            conversation = await self.start_conversation(user)
+            real, limit = self.service.chat, 1
+
+            async def limited(endpoint, name, system, messages, tools, **options):
+                if sum(len(m.get("images") or []) for m in messages) > limit:
+                    raise ProviderError("Too many images: max 1 per request", status=400, code="image_limit", images=1)
+                if system == prompts.DESCRIBE_SYSTEM:
+                    described.append(messages[0]["images"][0]["path"])
+                    return answer(f"1. 描述{len(described)}：金额 1,899")
+                return await real(endpoint, name, system, messages, tools, **options)
+
+            described = []
+            self.service.chat = limited
+            shots = iter(range(1, 9))
+            self.model.replies = [answer("看到两张。"), answer("两张都看过。")]
+            for turn in range(2):
+                pair = [(await upload(self, user, f"第 {turn}{n} 张.png", PNG + bytes([next(shots)]), "image/png"))["id"] for n in range(2)]
+                status, data = await self.send(user, conversation, "描述这两张", attachments=pair)
+                self.assertEqual(status, 201, data)
+                last = [m for record in self.model.calls for m in self.user_messages(record) if m.get("images")][-1]
+                self.assertEqual(len(last["images"]), 1)
+                self.assertIn("第 11 张" if turn else "第 01 张", last["images"][0]["path"], "保留最近的一张")
+                self.assertIn(f"第 {turn}0 张.png：描述{turn + 1}：金额 1,899", last["content"], "放不下的先写成文字")
+            self.assertEqual(len(described), 2, "每张只描述一次")
+            self.assertEqual(prompts.split_descriptions("1. 甲\n补充\n2、乙", 2), ["甲 补充", "乙"])
+            self.assertEqual(prompts.split_descriptions("只有一段", 2), ["只有一段"] * 2)
+            self.assertEqual(self.service._image_limits, {model["id"]: 1})
+        self.run_async(scenario())
 
 
 class ProviderImageFormatTests(unittest.TestCase):

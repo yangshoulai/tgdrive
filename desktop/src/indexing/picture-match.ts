@@ -17,3 +17,13 @@ export function direction(query: Float32Array) {
   const vector = query.map((v, i) => v - GENERIC[i]);
   return { vector, offset: BIAS * vector.reduce((sum, v, i) => sum + v * TYPICAL[i], 0) };
 }
+
+/** 两张图片的相似程度：扣掉「普通照片」的共同部分后再比较。直接比较时发票和风景照也有五成相似，扣掉后只有两三成。 */
+export const ALIKE = 0.6, LIKELY = 0.5;
+const TYPICAL_SIZE = TYPICAL.reduce((sum, v) => sum + v * v, 0);
+/** 返回 (与参考图的点积, 与 TYPICAL 的点积) → 相似程度；传入的都是单位向量的点积。 */
+export function likeness(reference: Float32Array) {
+  const shared = reference.reduce((sum, v, i) => sum + v * TYPICAL[i], 0), size = Math.sqrt(Math.max(1e-6, 1 - 2 * shared + TYPICAL_SIZE));
+  return (dot: number, typical: number) => (dot - shared - typical + TYPICAL_SIZE) / (size * Math.sqrt(Math.max(1e-6, 1 - 2 * typical + TYPICAL_SIZE)));
+}
+export { TYPICAL };

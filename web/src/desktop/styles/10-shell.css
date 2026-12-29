@@ -64,10 +64,13 @@ html[data-shell] #root { height: 100%; }
 .dk-offline button { flex: none; height: 22px; padding: 0 8px; border: 0; border-radius: var(--r-xs); background: var(--bg); color: var(--ink); font: inherit; font-weight: 500; box-shadow: var(--shadow-sm); cursor: default; }
 .dk-offline button:hover { color: var(--accent); }
 .dk-status button.is-offline { color: var(--warning); font-weight: 500; }
-.dk-nav { flex: 1; min-height: 0; overflow-y: auto; scroll-padding-block: 12px; padding: 0 1px 12px 12px; scrollbar-gutter: stable; }
-html[data-shell] .dk-nav { scrollbar-color: transparent transparent; }
-/* 滚动条占位不变，指向侧栏时才显出来；选中项与搜索框左右对齐。 */
-html[data-shell] .dk-nav:hover { scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; }
+.dk-nav { flex: 1; min-height: 0; overflow-y: auto; scroll-padding-block: 12px; padding: 0 1px 12px 12px; }
+/* 滚动条固定占 11px，指向侧栏时才显出来；选中项与搜索框左右对齐。
+   自己画：系统设为「自动显示滚动条」时系统滚动条不占位，选中项会顶到内容面板。 */
+html[data-shell] .dk-nav { overflow-y: scroll; scrollbar-width: auto; scrollbar-color: auto; }
+html[data-shell] .dk-nav::-webkit-scrollbar { width: 11px; }
+html[data-shell] .dk-nav::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 6px; background: transparent content-box; }
+html[data-shell] .dk-nav:hover::-webkit-scrollbar-thumb { background-color: color-mix(in srgb, var(--ink) 18%, transparent); }
 /* 矮窗口里导航放不下时，在可继续滚动的一侧渐隐，提示上下还有项目（滚动驱动动画；不能滚动时时间轴无效、不渐隐）。 */
 @property --nav-fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --nav-fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
@@ -166,8 +169,8 @@ html[data-shell] .dk-nav:hover { scrollbar-color: color-mix(in srgb, var(--ink) 
 .dk-space-message .link-button { font-size: inherit; }
 
 .is-sidebar-collapsed .dk-sidebar :is(.dk-offline, .dk-nav-group h2, .dk-side-item > span, .dk-account-text, .dk-account > svg) { display: none; }
-.is-sidebar-collapsed .dk-nav { padding-inline: 8px; scrollbar-gutter: auto; }
-html[data-shell] .is-sidebar-collapsed .dk-nav { scrollbar-width: none; }
+.is-sidebar-collapsed .dk-nav { padding-inline: 8px; }
+html[data-shell] .is-sidebar-collapsed .dk-nav { overflow-y: auto; scrollbar-width: none; }
 .is-sidebar-collapsed .dk-nav-group + .dk-nav-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .is-sidebar-collapsed .dk-side-item { position: relative; justify-content: center; padding: 0; }
 .is-sidebar-collapsed .dk-side-item :is(em, .dk-live) {
@@ -219,8 +222,8 @@ html[data-shell] .is-sidebar-collapsed .dk-nav { scrollbar-width: none; }
 .is-sidebar-collapsed .dk-toolbar-search > :is(span, kbd) { display: none; }
 .dk-toolbar-assistant { position: relative; flex: none; margin-block: calc((var(--toolbar-height) - var(--h-md)) / 2); margin-inline: auto 0; }
 .dk-workspace-header:has(+ .dk-toolbar-assistant) { padding-inline-end: 6px; }
-.dk-toolbar-assistant > svg { color: var(--accent); }
 .dk-toolbar-assistant[aria-pressed="true"] { background: var(--sel); }
+.dk-toolbar-assistant[aria-pressed="true"] > svg { color: var(--accent-text); }
 .dk-toolbar-assistant > .dk-count { position: absolute; inset: -1px -4px auto auto; min-width: 14px; height: 14px; padding-inline: 3px; }
 .dk-toolbar-assistant > .dk-live { position: absolute; inset: 4px 4px auto auto; }
 

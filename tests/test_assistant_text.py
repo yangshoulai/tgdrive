@@ -6,9 +6,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from tgdrive.app import create_app
 from tgdrive.assistant.actions import Progress
+from tgdrive.assistant.export import file_text
 from tgdrive.assistant.guard import HIDDEN
 from tgdrive.assistant.text_tools import propose_write_text
 from tgdrive.assistant.tools import ToolContext, ToolError, read_text_file
@@ -81,6 +83,37 @@ class TextToolTests(unittest.TestCase):
         self.assertEqual((progress.ok, progress.skipped), (0, 1))
         with self.assertRaises(ToolError):
             self.tool(path="/图片.png", content="x")
+
+    def test_citation_ids_become_file_names(self):
+        """引用编号只在对话里有意义，写进文件时换成文件名与位置。"""
+        cite = lambda ident, path, **place: {"id": ident, "path": path, "etag": "e", **place}
+        messages = [{"role": "tool", "event": {"type": "citations", "items": [
+            cite("kb:00000001", "a/合同.pdf", page=3), cite("kb:00000002", "a/手册.txt", line=2), cite("kb:00000003", "a/图.png")]}}]
+        for source, expected in (
+                ("违约金两个月 `kb:00000001`。", "违约金两个月（合同.pdf 第 3 页）。"),
+                ("甲 `kb:00000001` `kb:00000002`", "甲（合同.pdf 第 3 页；手册.txt 第 2 行）"),
+                ("甲（kb:00000001、kb:00000001）", "甲（合同.pdf 第 3 页）"),
+                ("1. 见 `/a/合同.pdf`。`kb:00000001`", "1. 见 `/a/合同.pdf`。（第 3 页）"),
+                ("| 5 天 | `kb:00000001` |", "| 5 天 | 合同.pdf 第 3 页 |"),
+                ("- `kb:00000003`", "- 图.png"), ("来源：`kb:00000002`", "来源：手册.txt 第 2 行"),
+                ("乙 `kb:0000000f`。", "乙。"), ("甲 `kb:00000001`，乙 `kb:00000001`", "甲（合同.pdf 第 3 页），乙"),
+                ("没有编号\n\n", "没有编号\n\n")):
+            self.assertEqual(file_text(source, messages), expected)
+        self.assertEqual(file_text("甲 `kb:0000000f`", messages, "甲 `kb:0000000f`"), "甲 `kb:0000000f`", "文件里原有、查不到来源的不动")
+        self.assertEqual(file_text("甲 `kb:00000001`", messages, "甲 `kb:00000001`"), "甲（合同.pdf 第 3 页）", "以前写进去的编号一起换掉")
+        self.assertEqual(file_text("甲 `kb:00000001`", []), "甲 `kb:00000001`", "没有查过资料的对话不动")
+
+        def context(create=self.context):
+            made = create()
+            made.trace, made.conversation_id = SimpleNamespace(messages=lambda *_args, **_options: messages), "c"
+            return made
+        self.context = context
+        self.tool(path="/笔记/出处.md", content="押金一个月 `kb:00000001`\n")
+        self.execute(self.proposed[-1])
+        self.assertEqual(self.read("笔记/出处.md").decode(), "押金一个月（合同.pdf 第 3 页）\n")
+        self.tool(path="/笔记/出处.md", edits=[{"find": "押金一个月", "replace": "年假五天 `kb:00000002`\n押金一个月"}])
+        self.execute(self.proposed[-1])
+        self.assertEqual(self.read("笔记/出处.md").decode(), "年假五天（手册.txt 第 2 行）\n押金一个月（合同.pdf 第 3 页）\n")
 
     def test_overwrite_requires_full_read_and_keeps_bom_and_crlf(self):
         self.put("说明.md", b"\xef\xbb\xbf#  Title\r\n*  a\r\n*  b\r\n")

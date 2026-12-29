@@ -332,7 +332,7 @@ export const ADMIN_DOC_PAGES: DocPage[] = [
     summary: "用 BotFather 创建 Bot、准备私有频道、获取频道 ID 并在控制台添加存储通道。", keywords: "telegram bot botfather token 频道 channel id -100 存储通道 管理员 权限 userinfobot" },
   { slug: "deploy", group: "部署与管理", title: "部署与运维", icon: "server", Content: AdminDeploy,
     summary: "启动参数、反向代理、锁定与解锁、维护任务和备份。", keywords: "部署 nginx 反向代理 https 参数 环境变量 解锁 垃圾回收 校验 备份" },
-  { slug: "admin-assistant", group: "部署与管理", title: "文件助手", icon: "sparkle", Content: AdminAssistant,
+  { slug: "admin-assistant", group: "部署与管理", title: "文件助手", icon: "chat", Content: AdminAssistant,
     summary: "接入模型渠道、启用助手，配置工具、上限与用户额度，了解对话记录的隐私边界。", keywords: "ai 助手 文件助手 模型 渠道 openai anthropic api key 工具 上限 额度 token 调用日志 对话记录 清理 模型目录 models.dev 价格 完全访问 审批 识图 图片输入 vision 附件 view_image 私密对话 私密空间 private_ok 思考程度 reasoning effort" },
   { slug: "faq", group: "部署与管理", title: "常见问题", icon: "info", Content: Faq,
     summary: "登录、S3 签名、配额、分享链接等常见问题的排查方法。", keywords: "问题 排错 锁定 口令 签名 配额 失效 视频" },

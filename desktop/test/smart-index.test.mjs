@@ -151,7 +151,6 @@ test("中文搜图：不相关的不返回，把握不大的分开翻页，旧�
   db.finish("s");
   const found=(await db.search(p,{q:"狗"},query,()=>false)).results;
   assert.equal(found.length,33); assert.deepEqual(found.filter(x=>x.maybe).map(x=>x.key),["docs/也许.png"]); assert.equal(found.at(-1).key,"docs/也许.png");
-  assert.equal((await db.search(p,{similar:"docs/像00.png"},undefined,()=>false)).results.length,34,"找相似图片只排序，不设门槛");
   db.set("policy",p); db.close();
   const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key,file}});
   const rpc=new Channel(w,(op,[arg])=>{
@@ -841,9 +840,23 @@ test("空格隔开的几个词分别匹配：可以在文件名和正文的不�
   assert.deepEqual([all.total,all.items.map(x=>x.line)],[2,[2,3]]); assert.equal(db.places(p,db.lookup("docs/租房合同.txt"),"违约",1).items.length,1);
 });
 
+test("找相似图片：扣掉普通照片的共同部分再比较，不像的不返回", async t=>{
+  const {TYPICAL,ALIKE,LIKELY}=await import("../dist/indexing/picture-match.js");
+  const db=new Catalog(path.join(tmp(t),"alike.db"),randomBytes(32)); t.after(()=>db.close());
+  // 与「普通照片」的偏离方向：参考图沿 a，其余按给定的相似程度混入与它正交的方向，再加回共同部分并归一。
+  const unit=v=>{const n=Math.hypot(...v);return v.map(x=>x/n);}, base=Array.from(TYPICAL);
+  const across=(v,...others)=>unit(others.reduce((r,o)=>{const d=r.reduce((n,x,i)=>n+x*o[i],0);return r.map((x,i)=>x-d*o[i]);},v));
+  const seed=n=>Array.from({length:512},(_,i)=>Math.sin((i+1)*(n+1))), axis=unit(base), a=across(seed(1),axis), b=across(seed(2),axis,a);
+  const vec=at=>{const side=a.map((x,i)=>x*at+b[i]*Math.sqrt(1-at*at)), size=Math.sqrt(1-Math.hypot(...base)**2); return Float32Array.from(side,(x,i)=>x*size+base[i]);};
+  for (const [name,at] of [["参考",1],["同一处",.95],["同类",ALIKE+.05],["也许",(ALIKE+LIKELY)/2],["发票",LIKELY-.1],["无关",.1]])
+    db.record(p,item(`docs/${name}.png`,"image"),"s",{clip:{state:"ready",vec:vec(at)}});
+  const found=(await db.search(p,{similar:"docs/参考.png"},undefined,()=>false)).results;
+  assert.deepEqual(found.map(x=>[x.key.slice(5,-4),!!x.maybe]),[["同一处",false],["同类",false],["也许",true]]);
+});
+
 test("删除文件不丢掉内存里的其他向量，重新分析只清失败和读不了的结果", async t=>{
   const db=new Catalog(path.join(tmp(t),"bury.db"),randomBytes(32)); t.after(()=>db.close());
-  const vec=i=>{const v=new Float32Array(512);v[0]=1;v[i+1]=.1*i;return v;};
+  const vec=i=>{const v=new Float32Array(512),n=Math.hypot(1,.1*i);v[0]=1/n;v[i+1]=.1*i/n;return v;};
   for (let i=0;i<4;i++) db.record(p,item(`docs/${i}.png`,"image"),"s",{clip:{state:"ready",vec:vec(i)}});
   const near=async()=>(await db.search(p,{similar:"docs/0.png"},undefined,()=>false)).results.map(h=>h.key);
   assert.deepEqual(await near(),["docs/1.png","docs/2.png","docs/3.png"]);

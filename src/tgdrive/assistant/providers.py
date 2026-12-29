@@ -30,9 +30,11 @@ class ProviderError(Exception):
     """模型服务返回错误或无法连接。message 已脱敏，可以展示与写入调用日志。"""
 
     def __init__(self, message: str, *, status: int | None = None, code: str = "upstream_error", retryable: bool = False,
-                 retry_after: float | None = None, upstream: str | None = None):
+                 retry_after: float | None = None, upstream: str | None = None, images: int | None = None):
         super().__init__(message)
         self.status, self.code, self.retryable = status, code, retryable
+        # code 为 image_limit 时，这个服务一次最多接受的图片数；没有写明时为 None，完全不接受图片时为 0。
+        self.images = images
         # 上游自己的错误代码（如 invalid_prompt），只接受标识符形式，可以写进调用日志。
         self.upstream = upstream
         # 服务端要求的等待秒数（Retry-After），没有给出时为 None，由调用方按退避计算。
@@ -211,6 +213,23 @@ def is_overflow(*texts: object) -> bool:
     return any(isinstance(text, str) and _OVERFLOW.search(text) for text in texts)
 
 
+# 图片数量超过服务的上限，或者服务根本不接受图片。目录里的「支持识图」不说明一次能看几张，只能从报错里得知。
+_IMAGE_COUNT = re.compile(r"too many images|(?:max(?:imum)?(?: of)?|at most|up to|limit(?: of| is)?)[ :]*\d+ images?|"
+                          r"images?[^.]{0,40}(?:exceed|limit)[^.]{0,30}\d|图片(?:数量|张数)?.{0,8}(?:过多|最多|超过|上限)", re.I)
+_IMAGE_NONE = re.compile(r"(?:does ?n[o']t|do(?:es)? not|not|un)[ -]?support\w*[^.]{0,40}\b(?:image|vision|multi-?modal)|"
+                         r"\b(?:image|vision|multi-?modal)\w*(?: input| url)?s?[^.]{0,20}(?:(?:is|are) not (?:supported|allowed|enabled)|unsupported)|不支持.{0,6}(?:图片|图像|识图)", re.I)
+
+
+def _image_limit(message: str) -> tuple[bool, int | None]:
+    """（是不是图片数量或能力的限制，最多几张）。"""
+    # 单张图片太大、像素太高是另一回事，减少张数没有用。
+    if _IMAGE_COUNT.search(message) and not re.search(r"\b(?:bytes|[kmg]b|pixels?|dimensions?|size)\b|大小|像素|\d\s*[KMG]B", message, re.I):
+        numbers = [int(value) for value in re.findall(r"(?<![\d.])\d{1,3}(?![\d.])", message)]
+        # 说明里常同时写出这次的张数和上限，取较小的一个。
+        return True, min((value for value in numbers if value > 0), default=None)
+    return (True, 0) if _IMAGE_NONE.search(message) else (False, None)
+
+
 def _error_detail(error: object) -> tuple[str, bool]:
     """错误对象 → (脱敏前的说明, 是否上下文超长)。"""
     if isinstance(error, dict):
@@ -263,8 +282,8 @@ def stream_error(error: object) -> "ProviderError":
 
 _CALL_LABELS = {
     "content_rejected": "内容被模型服务拒绝", "rate_limited": "请求过于频繁或额度不足", "unauthorized": "API Key 无效或未授权",
-    "forbidden": "没有权限访问该模型", "not_found": "接口地址或模型不存在", "stream_error": "响应在完成前中断",
-    "connect_error": "无法连接模型服务", "tls_error": "无法与模型服务建立安全连接", "context_overflow": "对话内容超出模型的上下文长度",
+    "forbidden": "没有权限访问该模型", "not_found": "接口地址、模型不存在，或这个模型不支持渠道所选的接口方式", "stream_error": "响应在完成前中断",
+    "image_limit": "图片数量超过模型服务的上限，或模型不接受图片", "connect_error": "无法连接模型服务", "tls_error": "无法与模型服务建立安全连接", "context_overflow": "对话内容超出模型的上下文长度",
 }
 _CALL_NOTE = re.compile(r"模型请求失败（([a-z_]{1,32})）(?:：([A-Za-z0-9_.\-]{1,48}))?")
 
@@ -299,6 +318,10 @@ def _status_error(status: int, raw: bytes) -> ProviderError:
     upstream = _upstream_code(error)
     if status in (400, 413, 422) and (is_overflow(message) or is_overflow(raw[:2000].decode("utf-8", "replace"))):
         return ProviderError(f"对话内容超出模型的上下文长度：{scrub(message)}", status=status, code="context_overflow", upstream=upstream)
+    if status in (400, 413, 422):
+        limited, images = _image_limit(str(message))
+        if limited:
+            return ProviderError(f"模型服务限制了图片数量：{scrub(message)}", status=status, code="image_limit", upstream=upstream, images=images)
     if status not in (401, 404, 429) and _rejected(error, str(message)):
         return ProviderError(f"模型服务拒绝了内容（HTTP {status}）：{scrub(message)}", status=status, code="content_rejected", upstream=upstream)
     labels = {401: "API Key 无效或未授权", 403: "没有权限访问该模型", 404: "接口地址或模型不存在", 429: "请求过于频繁或额度不足"}
@@ -543,6 +566,59 @@ def _cache_points(messages: list[dict]) -> None:
             block.pop("_dynamic", None)
 
 
+# GPT 系列训练时用的引用写法：U+E200 cite U+E202 编号 U+E202 编号 U+E201。这些私有区字符没有字形，原样显示是乱码，编号也认不出来。
+_MARK_OPEN, _MARK_SEP, _MARK_CLOSE = "\ue200", "\ue202", "\ue201"
+_MARK_ANY = re.compile("[\ue200-\ue20f]")
+_MARK = re.compile("\ue200([^\ue200\ue201]*)\ue201?")
+_MARK_LIMIT = 2000
+
+
+def _plain_mark(match: re.Match) -> str:
+    kind, *items = (part.strip() for part in match[1].split(_MARK_SEP))
+    if cites := [item for item in items if re.fullmatch(r"kb:[0-9a-f]{8}", item)]:
+        return " ".join(f"`{item}`" for item in cites)
+    if kind == "url" and len(items) > 1 and re.match(r"https?://[^\s()<>]+$", items[1]):
+        return f"[{items[0]}]({items[1]})"
+    return ""
+
+
+def plain_marks(text: str) -> str:
+    """把模型自带的引用标记换成普通写法：知识库编号写成行内代码，其余没有对应来源的去掉。"""
+    return _MARK_ANY.sub("", _MARK.sub(_plain_mark, text)) if _MARK_ANY.search(text) else text
+
+
+_MARK_ARGUMENT = re.compile("\ue200[a-z_]{1,24}\ue202[^\ue200\ue201]{0,2000}\ue201")
+
+
+def strip_marks(value: object) -> object:
+    """工具参数里的引用标记（如写进文件的正文）直接去掉：离开对话后编号没有意义。只认完整的标记，不动用户文件里本来就有的图标字符。"""
+    if isinstance(value, str):
+        return _MARK_ARGUMENT.sub("", value) if _MARK_OPEN in value else value
+    if isinstance(value, list):
+        return [strip_marks(item) for item in value]
+    if isinstance(value, dict):
+        return {key: strip_marks(item) for key, item in value.items()}
+    return value
+
+
+class Marks:
+    """流式输出里的 plain_marks：标记没有写完之前先留着，避免把半个标记显示出来。"""
+
+    def __init__(self) -> None:
+        self.held = ""
+
+    def feed(self, text: str) -> str:
+        text, self.held = self.held + text, ""
+        start = text.rfind(_MARK_OPEN)
+        if start >= 0 and _MARK_CLOSE not in text[start:] and len(text) - start < _MARK_LIMIT:
+            text, self.held = text[:start], text[start:]
+        return plain_marks(text)
+
+    def finish(self) -> str:
+        text, self.held = self.held, ""
+        return plain_marks(text)
+
+
 class ThinkTags:
     """把写在正文里的思考分出来（设计 §57）。有的服务不分离思考，正文以 <think>…</think> 开头；
     也有的模板已经写好开头的标记，正文里只剩单独一行 </think>，这时前面已显示的文字要改算思考。
@@ -636,19 +712,30 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
         if on_reasoning is not None:
             await on_reasoning(text)
 
+    marks = Marks()
+
     async def emit(text: str) -> None:
         if not text:
             return
         if reply.ttfb_ms is None:
             reply.ttfb_ms = int((time.monotonic() - started) * 1000)
+        await show(marks.feed(text))
+
+    async def show(text: str) -> None:
+        if not reply.text:
+            text = text.lstrip()  # 有的模型习惯先输出一个空格或换行
+        if not text:
+            return
         reply.text += text
         if on_text is not None:
             await on_text(text)
 
     if endpoint.kind == "openai" and endpoint.protocol == "responses":
         from .responses import chat_responses
-        return await chat_responses(endpoint, model, system, messages, tools, max_tokens=max_tokens,
-                                    reply=reply, started=started, emit=emit, think=think, effort=effort)
+        await chat_responses(endpoint, model, system, messages, tools, max_tokens=max_tokens,
+                             reply=reply, started=started, emit=emit, think=think, effort=effort)
+        await show(marks.finish())
+        return reply
 
     if endpoint.kind == "openai":
         body: dict = {"model": model, "messages": _openai_messages(system, messages), "stream": True,
@@ -734,6 +821,7 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
                 # 连接提前断开：不能把半截回复或不完整的工具参数当成正常结束。
                 raise ProviderError("模型服务响应在完成前中断", code="stream_error", retryable=True)
             await tags.finish()
+            await show(marks.finish())
         except ProviderError as exc:
             exc.status = exc.status or reply.status
             raise
@@ -808,6 +896,7 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
                 break
         if not done and not reply.finish:
             raise ProviderError("模型服务响应在完成前中断", code="stream_error", retryable=True)
+        await show(marks.finish())
     except ProviderError as exc:
         exc.status = exc.status or reply.status
         raise

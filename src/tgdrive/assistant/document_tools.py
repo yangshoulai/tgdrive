@@ -5,10 +5,16 @@ from __future__ import annotations
 from ..doctext import SUFFIXES, DocumentError, extract
 from ..errors import NotFoundError
 from .guard import redact_content
-from .tools import PATH, ToolContext, ToolError, ToolOutput, _int, _str, _thread, content_budget, tool
+from .tools import PATH, ToolContext, ToolError, ToolOutput, _int, _str, _thread, content_budget, kind_clause, read_text_file, tool
 
 UNITS = {"page": ("第 {} 页", "页"), "slide": ("第 {} 张幻灯片", "张"), "sheet": ("工作表 {}", "个工作表")}
 MIB = 1024 * 1024
+
+
+async def _is_text(ctx: ToolContext, key: str) -> bool:
+    clause, args = kind_clause("text")
+    return await _thread(ctx, lambda: ctx.db.execute(f"SELECT 1 FROM objects o WHERE bucket_id=? AND key=? AND ({clause})",
+                                                     (ctx.bucket_id, key, *args)).fetchone()) is not None
 
 
 def _ranges(numbers: list[int]) -> str:
@@ -49,6 +55,10 @@ async def read_document(ctx: ToolContext, args: dict) -> ToolOutput:
     name = ctx.display(key).lower()
     if not name.endswith(tuple("." + suffix for suffix in SUFFIXES)) and kind != "application/pdf" and "officedocument" not in kind \
             and not name.endswith((".doc", ".xls", ".ppt")):
+        # 模型常把文本文件也交给这里：从头读，或在小文件里查一个词时，直接给出正文，不多走一轮。
+        if (ctx.download_allowed is None or ctx.download_allowed("read_text_file")) and (not query or int(row["size"]) <= 16384) and start == 1 \
+                and not offset and await _is_text(ctx, key):
+            return await read_text_file(ctx, {"path": args["path"]})
         raise ToolError("只能读取 PDF、Word（.docx）、Excel（.xlsx）与 PowerPoint（.pptx）；文本文件用 read_text_file，图片用 view_image")
     size, most = int(row["size"]), int(ctx.params.get("max_mb", 200))
     if size > most * MIB:

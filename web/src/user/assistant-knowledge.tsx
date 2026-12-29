@@ -24,12 +24,17 @@ const CITE = "kb:[0-9a-f]{8}";
 const GROUP = new RegExp("`?[\\[（(【]?(" + CITE + "(?:[\\s,，、;；`]+" + CITE + ")*)[\\]）)】]?`?", "g");
 const EACH = new RegExp(CITE, "g");
 export const isCitation = (code: string) => new RegExp(`^${CITE}$`).test(code);
+/** GPT 自带的引用标记（不可见字符包着 cite 与编号）。服务端已在接收时换成普通写法，这里处理更新前保存的对话。 */
+const MARK = /\ue200([^\ue200\ue201]*)\ue201?/g;
+const plainMarks = (text: string) => /[\ue200-\ue20f]/.test(text)
+  ? text.replace(MARK, (_all, body: string) => (body.match(EACH) ?? []).map(id => `\`${id}\``).join(" ")).replace(/[\ue200-\ue20f]/g, "") : text;
 /** 模型偶尔漏写反引号或把几个编号写在一起，统一成逐个的行内代码。 */
-export const citationSource = (text: string) => text.includes("kb:") ? text.replace(GROUP, (_all, ids: string) => ids.match(EACH)!.map(id => `\`${id}\``).join(" ")) : text;
+export const citationSource = (raw: string) => citationJoin(plainMarks(raw));
+const citationJoin = (text: string) => text.includes("kb:") ? text.replace(GROUP, (_all, ids: string) => ids.match(EACH)!.map(id => `\`${id}\``).join(" ")) : text;
 export const citationLabel = (item: Citation) => [item.path.split("/").pop()!, placeLabel(item.path, item)].filter(Boolean).join(" ");
 /** 复制回复时把编号换成文件名和位置，粘贴到别处仍能看懂。 */
-export const citationPlain = (text: string, known: Map<string, Citation>) => text.includes("kb:")
-  ? text.replace(GROUP, (_all, ids: string) => { const names = [...new Set(ids.match(EACH)!.flatMap(id => known.has(id) ? [citationLabel(known.get(id)!)] : []))]; return names.length ? `（${names.join("；")}）` : ""; }) : text;
+export const citationPlain = (raw: string, known: Map<string, Citation>) => { const text = plainMarks(raw); return text.includes("kb:")
+  ? text.replace(GROUP, (_all, ids: string) => { const names = [...new Set(ids.match(EACH)!.flatMap(id => known.has(id) ? [citationLabel(known.get(id)!)] : []))]; return names.length ? `（${names.join("；")}）` : ""; }) : text; };
 
 export const CitationContext = createContext<Map<string, Citation>>(new Map());
 export function useCitations(messages: ChatMessage[]) {
@@ -98,7 +103,7 @@ export function CitationChip({ item }: { item?: Citation }) {
   const title = ["打开原文", "/"+item.path, place, item.libraries?.join("、"), item.near ? "意思相近" : ""].filter(Boolean).join("\n");
   // 旧对话的引用没有保存原文，仍用普通提示。
   const quoted = !!item.quote;
-  return <><button ref={chip} type="button" className="ai-cite" disabled={busy} title={quoted ? undefined : title} aria-describedby={shown ? id : undefined}
+  return <><button ref={chip} type="button" className="ai-cite" data-cite={place ? item.id : undefined} disabled={busy} title={quoted ? undefined : title} aria-describedby={shown ? id : undefined}
     onPointerEnter={quoted ? event => { if (event.pointerType !== "touch") turn(true, SHOW_MS); } : undefined} onPointerLeave={quoted ? () => turn(false, HIDE_MS) : undefined}
     onFocus={quoted ? event => { if (event.currentTarget.matches(":focus-visible")) turn(true, 0); } : undefined} onBlur={quoted ? () => turn(false, 0) : undefined}
     onClick={() => { close(); void open(); }}>
@@ -106,9 +111,23 @@ export function CitationChip({ item }: { item?: Citation }) {
     {shown && chip.current && <QuoteCard item={item} anchor={chip.current} id={id} onEnter={() => window.clearTimeout(timer.current)} onLeave={() => turn(false, HIDE_MS)} />}</>;
 }
 
+/** 同一回复里再次出现的同一处引用只显示位置，不重复写文件名（在页面上标记，流式输出时跟着更新）。 */
+export function useRepeatedCites(text: string, known: Map<string, Citation>) {
+  const node = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const seen = new Set<string>();
+    for (const chip of node.current?.querySelectorAll<HTMLElement>("[data-cite]") ?? []) {
+      const id = chip.dataset.cite!;
+      chip.toggleAttribute("data-repeat", seen.has(id));
+      seen.add(id);
+    }
+  }, [text, known]);
+  return node;
+}
+
 /** 只归纳本轮工具实际给出的引用，不能从当前选库或会话其他轮次推断。 */
 export function turnSources(messages:ChatMessage[],answer:string) {
-  const ids = new Set(answer.match(/\bkb:[0-9a-f]{8}\b/g) ?? []);
+  const ids = new Set(plainMarks(answer).match(/\bkb:[0-9a-f]{8}\b/g) ?? []);
   const files = new Map<string,Map<string,Citation>>();
   for (const message of messages) {
     if (message.role!=="tool" || message.status && message.status!=="ok" || message.event?.type!=="citations") continue;
@@ -152,7 +171,7 @@ export function KnowledgeBar({ items, selected, onChange, onManage, suggestions 
       ...items.map((item, index) => ({ label: item.name, description: item.blocked ?? item.detail, icon: "graduation" as const, checked: selected.includes(item.id), disabled: !!item.blocked,
         heading: index ? undefined : "新增选择从下一轮生效，取消立即生效。查到的原文会发送给模型",
         onSelect: () => onChange(selected.includes(item.id) ? selected.filter(id => id !== item.id) : [...selected, item.id]) })),
-      ...(chosen.length && suggestions?.length ? [{label:"根据所选资料提问",icon:"sparkle" as const,divider:true,
+      ...(chosen.length && suggestions?.length ? [{label:"根据所选资料提问",icon:"chat" as const,divider:true,
         children:suggestions,onSelect:()=>undefined}] : []),
       ...(onManage ? [{ label: "管理知识库", icon: "settings" as const, divider: true, onSelect: onManage }] : []),
     ]}>

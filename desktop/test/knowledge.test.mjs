@@ -43,6 +43,7 @@ test("正文还原：切开的长行去掉重叠，分页读取不丢字，指�
   assert.throws(()=>read(list,{page:9}),/没有这个位置/);
   const cues=blocks(splitText("00:00:10,000 --> 00:00:12,000\n甲\n\n00:01:00,000 --> 00:01:05,000\n乙","sub"));
   assert.equal(read(cues,{second:30}).segments[0].text.split("\n")[0],"甲","时间点落在两句之间时取前一句");
+  assert.throws(()=>read(list,{second:30}),/没有这个位置/,"没有时间的文件按时间定位时报错，不落到最后一段");
   assert(chunks(list).every(c=>c.text.length<=540));
 });
 

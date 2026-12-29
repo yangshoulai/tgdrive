@@ -10,7 +10,7 @@ const fileMenuIcons: Record<string, IconName> = {
   "local:keep": "hardDrive", "local:release": "pin", "local:remove": "cloud", rename: "edit", move: "move",
   "edit-info": "image", "edit-image": "crop", compress: "archive", extract: "box", info: "info", star: "star",
   unstar: "star", pin: "pin", unpin: "pin", playlist: "playlist", library: "book", share: "globe", public: "globe",
-  unpublic: "lock", "copy-link": "link", private: "lock", ask: "sparkle", trash: "trash", "new-folder": "folderPlus", refresh: "refresh",
+  unpublic: "lock", "copy-link": "link", private: "lock", ask: "chat", trash: "trash", "new-folder": "folderPlus", refresh: "refresh",
   where: "folder", manage: "settings", copy: "link", direct: "copy", browser: "external", revoke: "x",
   show: "folder", app: "folder", reveal: "folder", toggle: "hardDrive", remove: "x", cancel: "x", pause: "pause",
   resume: "play", retry: "refresh", discard: "trash", close: "x", upload: "upload", detail: "info", preview: "eye",

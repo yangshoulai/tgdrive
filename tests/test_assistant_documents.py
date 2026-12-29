@@ -253,6 +253,19 @@ class ToolTests(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "达到上限"):
             self.read(limited, path="/c.pdf")
 
+    def test_text_files_are_read_directly(self):
+        self.put("说明.md", "# 标题\n正文".encode())
+        self.assertIn("正文", self.read(path="/说明.md")["content"])
+        context = self.context()
+        context.download_allowed = lambda name: name != "read_text_file"  # 管理员关闭了读取文本文件
+        self.assertIn("正文", self.read(path="/说明.md", query="正文")["content"])
+        self.put("长.md", b"x\n" * 9000)
+        for args in ({"path": "/长.md", "query": "正文"}, {"path": "/说明.md", "start": 2}):
+            with self.assertRaisesRegex(ToolError, "read_text_file"):
+                self.read(**args)
+        with self.assertRaisesRegex(ToolError, "read_text_file"):
+            self.read(context, path="/说明.md")
+
     def test_text_files_continue_without_gaps(self):
         """超过模型窗口的文本以前会被直接砍短，续读位置却跳到原来的末尾，中间的内容读不到。"""
         original = "".join(f"第 {i} 行 emoji😀 \"引号\"\n" for i in range(2500))

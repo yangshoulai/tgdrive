@@ -123,7 +123,7 @@ function IndexDetails({hit,query,matchSource,context,icon,local,invoke,onOpen,on
       {onOpen && <InsTool icon="eye" label="打开原件" onClick={()=>onOpen()}/>}
       <InsTool icon="folder" label="所在文件夹" onClick={onFolder}/>
       {onSimilar && <InsTool icon="image" label="找相似图片" onClick={onSimilar}/>}
-      {onAsk && <InsTool icon="sparkle" label="问助手" onClick={onAsk}/>}
+      {onAsk && <InsTool icon="chat" label="问助手" onClick={onAsk}/>}
     </div>
     {quoted && <section className="dk-ins-section">
       <h3>匹配内容<span>{origin}</span></h3>
@@ -398,7 +398,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
       {maybe>0 && result.next==null && !result.expanded && <div className="ix-maybe">
         <span>{sure.length ? `另有 ${maybe} 项可能相关，把握不大` : `没有找到明确符合的图片，有 ${maybe} 项可能相关`}</span>
         <Button size="sm" icon="chevronDown" disabled={loading} onClick={()=>void search(Math.floor((result.clear ?? 0)/pageSize)+1,result,true)}>显示</Button></div>}
-      {unsure.length>0 && <div className="dk-transfer-section"><h3 className="ix-maybe-title">可能相关<small>画面与描述不完全相符，按接近程度排列</small></h3>{results(unsure,"可能相关的图片","maybe")}</div>}
+      {unsure.length>0 && <div className="dk-transfer-section"><h3 className="ix-maybe-title">可能相关<small>画面不完全相符，按接近程度排列</small></h3>{results(unsure,"可能相关的图片","maybe")}</div>}
     </div>}
     {imageReady && result && (()=>{
       const total = countOf(result), turn = (number:number)=>void search(number,result);

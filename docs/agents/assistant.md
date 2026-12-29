@@ -9,7 +9,7 @@
 
 - 桌面助手的自动操作和历史卡片共用 preload v35 的 `assistantLocal`，仅在主进程白名单内调用。会话和桶来自桌面工作区，不能取自模型参数。客户端事件只下发给发起会话的有效等待者，传输控制与定位须核对服务器提供的对话作用域。回归见 `tests/test_assistant_desktop.py` 和 `desktop/test/assistant-access.test.mjs`。
 
-- `AssistantMark` 与品牌共用底座和三片轮廓，右上角用杏色星芒。桌面顶栏使用主题色线框星芒图标，运行和待处理状态使用独立角标。修改造型时保留思考、工具和书写状态以及减少动画偏好。
+- `AssistantMark` 与品牌共用底座和三片轮廓，右上角用杏色星芒。桌面端不显示这个标识（顶栏用中性的对话图标 `chat`，回复不带头像），运行和待处理状态使用独立角标。修改造型时保留思考、工具和书写状态以及减少动画偏好。
 
 桌面文件助手的输入工具行使用网格分配位置、模型、审批与操作按钮，避免长名称把发送按钮挤到下一行。紧凑欢迎页打开历史后聚焦搜索，返回时保留草稿并恢复输入焦点。历史中锁定对话始终隐藏真实标题，包含悬停提示。
 
@@ -46,7 +46,7 @@ Electron 桌面浮层经 `AssistantDrawer.portal` 挂进工作区，各状态共
 - 桌面端下载任务（能力 `fetch`，外壳 v29 的 `transfers.fetch`）：`local_parse_download`（界面操作 `local_fetch_parse`，300 秒桥接超时）把票据存为 `rule.type=local` 的结果集，`get_collection` 可分页查看候选，票据不进模型。`local_propose_downloads` 用卡片 `local_fetch` 或 `client_op=local_fetch_add` 入队，完全访问下普通目标自动执行，私密目标需解锁后点击卡片。两工具可用时，直接保存链接的系统提示优先指向本机。网页相册与直链通过 `propose_downloads` 自动选路，支持 `fetch_batch` 时优先在本机解析，全部就绪后才入队。明确要求服务器、需要服务器专有能力或入队前本机不可用时可转交服务器，完全访问允许自动执行。本机提交部分成功或回执不确定时不得整批切换。`local_fetch_status` 只回传作用域及区域内的近期任务，与服务器任务 `list_downloads` 和网盘文件传输 `transfer_status` 区分。「助手能做什么」也按 `clients`／`requires` 展示。回归：`tests/test_assistant_desktop.py`。
 - 服务器下载任务：`list_downloads`／`get_download` 确认私密会话授权后可显示私密文件路径。历史 M3U8／YouTube 任务用 `requires_desktop_download` 标记只能在本机新建，`propose_download_control` 在提议继续或重试时跳过这些任务，保留删除记录的操作。
 
-compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与说明，展示六个草稿入口。前四项随页面改变，另两项为最近更新和批量改名。私密空间保留锁定说明。
+compactWelcome（桌面端）是一行小标题加一列左对齐的草稿入口，不放标志和问候语。前四项随页面改变，另两项为最近更新和批量改名。私密空间保留锁定说明。
 
 新绘图以 UUID 命名。旧图导出先核对工具消息，不能只凭名称重命名用户上传的附件。卡片、下载响应头与默认保存目标使用同一名称。
 
@@ -95,6 +95,8 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 - 严格模式最终消息的订阅事件可带 knowledge_verified 布尔值，仅本机统计使用。补查不重复计数，历史消息不回填。按运行编号和消息序号在当前会话去重，只把布尔值交给 v61 外壳。
 
 - 文件助手的历史搜索、输入、选库、回复来源和操作反馈使用共享控件与主题。短窗口优先保留编辑区，窄屏欢迎页隐藏重复的标题说明。桌面复用 37-assistant.css，确认、引用和消息发送沿用原逻辑。
+
+- 换模型时最容易出问题的几处见设计 §59：GPT 自带引用标记（`providers.Marks`／`strip_marks`）、一次能看的图片数（`_image_limits`、`_fit_images`）、把可选参数全部填上默认值（`client_tools._start`、`_knowledge_target`）、审批提醒的误报（`_REVIEW_PROMISE`，改动时补 `PromisePhraseTests` 语料）。新增桌面端功能时同步 `knowledge.py` 的帮助主题，否则助手会说没有这个功能。
 
 ## 时间
 
