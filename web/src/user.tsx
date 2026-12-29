@@ -437,7 +437,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
         if (section !== "files" && !(section === "inbox" && document.querySelector(trigger))) navigate("files", location.prefix);
         window.setTimeout(() => document.querySelector<HTMLButtonElement>(trigger)?.click(), 120);
       } },
-    ...(assistantAvailable && !assistantPage ? [{ id: "act:assistant", label: "打开文件助手", group: "操作", icon: "chat" as IconName, hint: "⌘J", run: toggleAssistant }] : []),
+    ...(assistantAvailable && !assistantPage ? [{ id: "act:assistant", label: "打开文件助手", group: "操作", icon: "sparkle" as IconName, hint: "⌘J", run: toggleAssistant }] : []),
     { id: "act:account", label: "账号设置", group: "操作", icon: "user", run: () => navigate("account") },
     { id: "act:keys", label: "访问密钥", group: "操作", icon: "key", run: () => navigate("account", "keys") },
     { id: "act:cache-settings", label: "缓存设置", group: "操作", icon: "monitor", run: () => navigate("account", "cache") },

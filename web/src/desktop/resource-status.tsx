@@ -142,7 +142,7 @@ const USES: Record<TrafficUse, { label: string; icon: IconName }> = {
   upload: { label: "上传", icon: "upload" },
   download: { label: "下载到本机", icon: "download" },
   fetch: { label: "下载任务", icon: "link" },
-  assistant: { label: "文件助手", icon: "chat" },
+  assistant: { label: "文件助手", icon: "sparkle" },
   index: { label: "智能索引与知识库", icon: "search" },
   model: { label: "下载识别模型", icon: "download" },
   other: { label: "其他请求", icon: "globe" },

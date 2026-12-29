@@ -29,7 +29,7 @@ export function Inspector({ selection, local, privateSpace, current = false, ind
         <p className="dk-ins-kind">{files} 个文件，{selection.length - files} 个文件夹</p>
       </div>
       <dl className="dk-ins-list"><dt>合计大小</dt><dd>{formatBytes(bytes)}</dd></dl>
-      {onAsk && <div className="dk-ins-actions"><Button icon="chat" onClick={() => onAsk(selection)}>问助手</Button></div>}
+      {onAsk && <div className="dk-ins-actions"><Button icon="sparkle" onClick={() => onAsk(selection)}>问助手</Button></div>}
     </Modal>;
   }
   const entry = selection[0];
@@ -60,7 +60,7 @@ export function Inspector({ selection, local, privateSpace, current = false, ind
         {!root && <div className="dk-folder-tools">
           {!current && <IconButton icon="folder" label="打开" onClick={() => onOpen(entry)} />}
           <IconButton icon="download" label="下载" onClick={() => void downloadEntries([entry])} />
-          {onAsk && <IconButton icon="chat" label="问助手" onClick={() => onAsk([entry])} />}
+          {onAsk && <IconButton icon="sparkle" label="问助手" onClick={() => onAsk([entry])} />}
         </div>}
       </div>
       <FolderSummary stats={stats} error={error} onRetry={retry} />
@@ -94,7 +94,7 @@ export function Inspector({ selection, local, privateSpace, current = false, ind
       <InsTool icon="eye" label="预览" onClick={() => onOpen(entry)} />
       <InsTool icon="download" label="下载" onClick={() => void downloadEntries([entry])} />
       {transfersAvailable && !api.isPrivatePath(file.key) && <InsTool icon="external" label="本机打开" title="用本机应用打开" onClick={() => void openWithApp(file)} />}
-      {onAsk && <InsTool icon="chat" label="问助手" onClick={() => onAsk([entry])} />}
+      {onAsk && <InsTool icon="sparkle" label="问助手" onClick={() => onAsk([entry])} />}
     </div>
     <dl className="dk-ins-card dk-ins-list">{rows.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>
     <div className="dk-ins-card">

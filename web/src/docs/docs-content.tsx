@@ -1184,7 +1184,7 @@ export const DOC_PAGES: DocPage[] = [
     summary: "设置：个人资料、登录方式、通行密钥、私密空间锁定时间、外观与本机缓存。", keywords: "设置 用户设置 头像 昵称 邮箱 密码 通行密钥 指纹 面容 外观 深色 本机缓存 缓存 离线 信任设备 重置" },
   { slug: "downloads", group: "使用指南", title: "离线下载", icon: "download", Content: DownloadsGuide,
     summary: "提交文件直链、curl／wget 与 X 帖子，管理服务器下载任务；用资源抓取脚本从网页发送文件或保存网页快照。", keywords: "离线 下载 curl wget cookie http https m3u8 推特 twitter x youtube 浏览器 上传 cloudflare 停止 继续 续传 进度 网页快照 网页时光机 历史版本" },
-  { slug: "assistant", group: "使用指南", title: "文件助手", icon: "chat", Content: AssistantGuide,
+  { slug: "assistant", group: "使用指南", title: "文件助手", icon: "sparkle", Content: AssistantGuide,
     summary: "用对话统计、整理和分享自己的文件，以任务计划跟进复杂工作，看图与上传附件，解锁后处理私密文件，了解访问范围、审批模式、隐私与用量限制。", keywords: "ai 助手 文件助手 对话 模型 统计 重复 大文件 计划 进度 继续任务 作用域 额度 token 隐私 识图 图片 截图 附件 粘贴 拖入 私密对话 私密空间 移出 移入" },
   { slug: "desktop", group: "使用指南", title: "桌面版", icon: "monitor", Content: DesktopGuide,
     summary: "macOS 与 Windows 应用：本机存储、下载到文件夹、后台上传、文件夹同步、用本机应用打开、播放条、Touch ID 与 Windows Hello。", keywords: "windows hello 指纹登录 面容 pin 免密码 桌面 客户端 应用 mac windows 安装 文件夹同步 双向 仅上传 冲突 本机存储 始终保留 离线 下载 上传 续传 本机应用 office 播放条 菜单栏 托盘 touch id 指纹 设置 更新 诊断 重置" },

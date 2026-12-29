@@ -389,7 +389,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
   const waits = /^(等待联网|正在播放|使用电池|设备温度|可用内存)/.test(list.message ?? "");
   return <div className="kb-detail">
     {toolsHost && createPortal(<>
-      <button type="button" className="dk-button is-primary" disabled={base.access === "off"} title={base.access === "off" ? "已设为不允许助手使用" : undefined} onClick={()=>onAsk(text ? `请在所选知识库查找「${text}」，根据原文回答并标明出处。` : undefined)}><Icon name="chat" size={15} />问助手</button>
+      <button type="button" className="dk-button is-primary" disabled={base.access === "off"} title={base.access === "off" ? "已设为不允许助手使用" : undefined} onClick={()=>onAsk(text ? `请在所选知识库查找「${text}」，根据原文回答并标明出处。` : undefined)}><Icon name="sparkle" size={15} />问助手</button>
       <Menu label="更多操作" items={[{ label: "编辑", icon: "edit", onSelect: () => onEdit(), restoreFocusOnSelect: true }, { label: "删除知识库", icon: "trash", danger: true, divider: true, onSelect: onRemove, restoreFocusOnSelect: true }]} />
     </>, toolsHost)}
     {base.uncovered.length > 0 && <Notice tone="warning"><p>{base.uncovered.map(folderLabel).join("、")} 已移出智能索引的分析目录，里面的文件现在查不到。</p>
@@ -497,7 +497,7 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
       <div className="kb-item-foot"><Coverage base={item} busy={list.busy} />
         {/* 只写出和默认不同的授权，每张卡片都一样的话不重复。 */}
         {item.access !== "always" && <small title={access[item.access].hint}>{item.access === "off" ? "助手不可用" : "使用前确认"}</small>}
-        <Button size="sm" variant="ghost" disabled={item.access === "off"} onClick={() => onAsk(item.id)}>问助手</Button></div>
+        <Button size="sm" variant="ghost" icon="sparkle" disabled={item.access === "off"} onClick={() => onAsk(item.id)}>问助手</Button></div>
     </li>)}</ul>
     {menu.popup}
     {dialogs}

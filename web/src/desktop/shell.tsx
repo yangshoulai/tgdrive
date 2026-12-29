@@ -488,7 +488,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     ...favorites.map(item => ({ id: `fav:${item.path}`, label: folderName(item.path), group: "常用文件夹", icon: favoriteIcon(item),
       hint: item.private ? "私密空间" : `/${item.path}`, run: () => navigate(item.private ? "private" : "files", item.path) })),
     ...(canDropFiles ? [{ id: "act:upload", label: "上传文件", group: "操作", icon: "upload" as const, run: () => chooseUpload(uploadTarget) }] : []),
-    ...(assistantAvailable ? [{ id: "act:assistant", label: "文件助手", group: "操作", icon: "chat" as IconName, hint: keyHint("J"), run: toggleAssistant }] : []),
+    ...(assistantAvailable ? [{ id: "act:assistant", label: "文件助手", group: "操作", icon: "sparkle" as IconName, hint: keyHint("J"), run: toggleAssistant }] : []),
     // 关闭时侧栏没有入口，从命令面板也能找到开关。
     ...(appSettings && folderSync && syncSetting === false ? [{ id: "act:sync", label: "文件夹同步", group: "操作", icon: "refresh" as const, hint: "在设置里启用", run: () => void appSettings?.open("sync") }] : []),
     ...(appSettings ? [
@@ -670,7 +670,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         {assistantAvailable && <button type="button" className="dk-toolbar-assistant dk-tool" aria-label="文件助手"
           aria-description={assistantStatus.pending ? `${assistantStatus.pending} 项等待处理` : assistantStatus.running ? "正在处理" : undefined}
           aria-pressed={assistantOpen} aria-keyshortcuts={isMac ? "Meta+J" : "Control+J"} title={`文件助手（${keyHint("J")}）`} onClick={toggleAssistant}>
-          <Icon name="chat" size={16} />
+          <Icon name="sparkle" size={16} />
           {!!assistantStatus.pending ? <span className="dk-count is-muted" aria-hidden="true">{assistantStatus.pending}</span>
             : assistantStatus.running ? <i className="dk-live" aria-hidden="true" /> : null}
         </button>}

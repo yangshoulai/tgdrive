@@ -1188,7 +1188,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
             onSelect: () => setModelId(model.id) }))}>
             <Icon name={selectedModel?.capabilities?.reasoning ? "brain" : "server"} size={14} /><span title={selectedModel?.label}>{selectedModel?.label ?? "选择模型"}</span><Icon name="chevronDown" size={12} />
           </Menu>
-          <button type="button" className="assistant-capability-button" onClick={() => setCapabilities(true)} aria-label="能力" title="查看助手能力"><Icon name="info" size={14} /><span aria-hidden="true">能力</span></button>
+          <button type="button" className="assistant-capability-button" onClick={() => setCapabilities(true)} aria-label="能力" title="查看助手能力"><Icon name="sparkle" size={14} /><span aria-hidden="true">能力</span></button>
           {canAttach && <button type="button" className="assistant-attach-button" onClick={() => filePicker.current?.click()} aria-label="添加附件"
             title={`添加附件（也可以粘贴或拖入），随对话保存${canSee ? "；图片会发给模型识别" : ""}`}><Icon name="paperclip" size={15} /></button>}
           <input ref={filePicker} type="file" multiple hidden onChange={event => { addFiles([...(event.target.files ?? [])]); event.target.value = ""; input.current?.focus(); }} />
@@ -1461,7 +1461,7 @@ function CapabilitiesDialog({ config, environment, privateSpace, onClose, onPick
     : ["统计当前目录的空间占用，按类型分组", "找出最大的 10 个文件", "找出重复文件，看看能省多少空间", "最近 7 天新增了哪些文件？", "回收站里有什么，什么时候会被清除？", "读一下 README.md，帮我总结要点"];
   return (
     <Modal title="助手能做什么" description={`你的账号权限：${config.max_level === "read" ? "只读" : config.max_level === "danger" ? "可提议包括不可恢复的操作" : "可提议普通写入"}。审批模式下，修改需要你确认。${config.full_access ? "完全访问模式下，普通操作可自动执行。" : ""}${config.private_available ? "私密空间解锁后，助手也能处理私密文件（路径以「私密:/」开头）。" : ""}`}
-      icon="chat" className="assistant-dialog" onClose={onClose} footer={<Button onClick={onClose}>关闭</Button>}>
+      icon="sparkle" className="assistant-dialog" onClose={onClose} footer={<Button onClick={onClose}>关闭</Button>}>
       <div className="assistant-capabilities">
         {[...groups.entries()].map(([group, tools]) => <section key={group}>
           <h3>{group}</h3>
@@ -1514,6 +1514,15 @@ const PAGE_STARTERS: Record<string, { title: string; description: string; text: 
   ],
 };
 
+function welcomeGreeting() {
+  const hour = new Date().getHours();
+  if (hour < 5) return "你好";
+  if (hour < 11) return "早上好";
+  if (hour < 14) return "中午好";
+  if (hour < 18) return "下午好";
+  return "晚上好";
+}
+
 function knowledgeStarters(knowledge:KnowledgePicker):typeof PAGE_STARTERS[string] {
   const chosen = knowledge.items.filter(item=>!item.blocked && knowledge.selected.includes(item.id));
   const scope = chosen.length<=3 ? chosen.map(item=>"「"+item.name+"」").join("、") : "所选的 "+chosen.length+" 个知识库";
@@ -1551,14 +1560,16 @@ function Welcome({ location, view, privateSpace, compact, onPick, knowledge }: {
       { title: "批量改名", description: "预览新旧文件名对照", icon: "edit", text: `查看「${scope}」中的文件，建议一种统一的命名规则，列出新旧文件名对照并标注重名冲突。保留扩展名，暂不执行改名。` },
     ];
     return <div className={`assistant-welcome${privateSpace ? " is-private" : ""}`}>
-      <div className="assistant-start-intro">
-        <h3>可以这样问</h3>
-        {(privateSpace || chosen.length > 0) && <p>{privateSpace ? <><Icon name="lock" size={14} />私密对话，空间锁定后需解锁才能继续。</> : chosen.length===1
-          ? `已选「${chosen[0].name}」 · ${chosen[0].detail}` : `已选 ${chosen.length} 个知识库，可对比资料并核对出处`}</p>}
+      <div className={`assistant-start-intro${privateSpace || chosen.length ? " has-context" : ""}`}>
+        <AssistantMark size={40} />
+        <h3>{welcomeGreeting()}，有什么可以帮你？</h3>
+        <p>{privateSpace ? <><Icon name="lock" size={14} />私密对话，空间锁定后需解锁才能继续。</> : chosen.length ? chosen.length===1
+          ? `已选「${chosen[0].name}」 · ${chosen[0].detail}` : `已选 ${chosen.length} 个知识库，可对比资料并核对出处`
+          : "查找、理解、整理你的文件"}</p>
       </div>
       <div className="assistant-starters" role="group" aria-label="常用操作">{examples.map(example =>
         <button type="button" key={example.title} onClick={() => onPick(example.text)}>
-          <strong>{example.title}</strong><small>{example.description}</small>
+          <Icon name={example.icon} size={18} /><strong>{example.title}</strong><small>{example.description}</small>
         </button>)}</div>
     </div>;
   }

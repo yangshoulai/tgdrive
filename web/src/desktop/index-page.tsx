@@ -123,7 +123,7 @@ function IndexDetails({hit,query,matchSource,context,icon,local,invoke,onOpen,on
       {onOpen && <InsTool icon="eye" label="打开原件" onClick={()=>onOpen()}/>}
       <InsTool icon="folder" label="所在文件夹" onClick={onFolder}/>
       {onSimilar && <InsTool icon="image" label="找相似图片" onClick={onSimilar}/>}
-      {onAsk && <InsTool icon="chat" label="问助手" onClick={onAsk}/>}
+      {onAsk && <InsTool icon="sparkle" label="问助手" onClick={onAsk}/>}
     </div>
     {quoted && <section className="dk-ins-section">
       <h3>匹配内容<span>{origin}</span></h3>

@@ -171,7 +171,7 @@ export function KnowledgeBar({ items, selected, onChange, onManage, suggestions 
       ...items.map((item, index) => ({ label: item.name, description: item.blocked ?? item.detail, icon: "graduation" as const, checked: selected.includes(item.id), disabled: !!item.blocked,
         heading: index ? undefined : "新增选择从下一轮生效，取消立即生效。查到的原文会发送给模型",
         onSelect: () => onChange(selected.includes(item.id) ? selected.filter(id => id !== item.id) : [...selected, item.id]) })),
-      ...(chosen.length && suggestions?.length ? [{label:"根据所选资料提问",icon:"chat" as const,divider:true,
+      ...(chosen.length && suggestions?.length ? [{label:"根据所选资料提问",icon:"sparkle" as const,divider:true,
         children:suggestions,onSelect:()=>undefined}] : []),
       ...(onManage ? [{ label: "管理知识库", icon: "settings" as const, divider: true, onSelect: onManage }] : []),
     ]}>

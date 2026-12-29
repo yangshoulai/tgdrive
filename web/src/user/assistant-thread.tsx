@@ -1210,7 +1210,7 @@ function MediaChoices({ action, pending, value, onChange }: {
     {pending && <div className="ai-media-bar">
       <span>已选 <strong>{chosen}</strong> / {items.length} 项</span>
       <span className="ai-media-bar-actions">
-        <Button size="sm" variant="ghost" icon="check" disabled={same(recommended)} onClick={() => onChange(recommended)}>全部用推荐</Button>
+        <Button size="sm" variant="ghost" icon="sparkle" disabled={same(recommended)} onClick={() => onChange(recommended)}>全部用推荐</Button>
         <Button size="sm" variant="ghost" icon="x" disabled={same(keepAll)} onClick={() => onChange(keepAll)}>全部不保存</Button>
       </span>
     </div>}
