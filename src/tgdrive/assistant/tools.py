@@ -585,9 +585,9 @@ def _cover_condition(args: dict) -> str:
         return "1"
     if not isinstance(present, bool):
         raise ToolError("参数 has_cover 不正确：必须是布尔值")
-    # 与 thumbnail_fields 一致：实际规格与旧版封面算有图，none 只是生成失败的标记。
+    # 与 thumbnail_versions 一致：有小图或旧版封面才算有图（网页最后写小图），none 只是生成失败的标记。
     exists = ("(EXISTS(SELECT 1 FROM thumbnails t WHERE t.blob_uuid=objects.blob_uuid "
-              "AND t.variant IN ('thumb','grid','poster')) OR "
+              "AND t.variant='thumb') OR "
               "EXISTS(SELECT 1 FROM thumbnail_legacy t WHERE t.blob_uuid=objects.blob_uuid) OR "
               "EXISTS(SELECT 1 FROM file_media_assets a WHERE a.metadata_id=objects.metadata_id AND a.kind='cover'))")
     return exists if present else f"NOT {exists}"

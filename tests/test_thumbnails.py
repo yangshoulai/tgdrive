@@ -333,6 +333,18 @@ class ThumbnailTests(unittest.TestCase):
             self.assertEqual(self.call("POST", "/api/user/v1/thumbnail/status", {"paths": paths})[0], 400, paths)
         self.assertIn(self.call("POST", "/api/user/v1/thumbnail/status", {"paths": [".tgdrive/private/x.jpg"]})[0], (400, 403))
 
+    def test_partial_set_is_not_ready_until_list_thumbnail_is_saved(self):
+        info = self.put("photo.jpg")
+        self.assertEqual(self.set_thumb("photo.jpg", JPEG, "grid"), 204)
+        self.assertEqual(self.set_thumb("photo.jpg", JPEG, "poster"), 204)
+        state = self.call("POST", "/api/user/v1/thumbnail/status", {"paths": ["photo.jpg"]})[1]["files"]["photo.jpg"]
+        self.assertEqual((state["thumbnails"], state["thumbnail_status"]), ([], "missing"))
+        self.assertEqual((self.listed("photo.jpg")["thumbnails"], self.listed("photo.jpg")["thumbnail_status"]), ([], "missing"))
+        # 保存中断后，下次浏览可以重新取得生成权。
+        self.assertTrue(self.call("POST", "/api/user/v1/thumbnail/claim", {"path": info.key, "etag": info.etag})[1]["token"])
+        self.assertEqual(self.set_thumb("photo.jpg", WEBP), 204)
+        self.assertEqual(sorted(self.listed("photo.jpg")["thumbnails"]), ["grid", "poster", "thumb"])
+
     def test_server_generation_routes_are_gone(self):
         # 2.0 起服务端不生成封面：生成、进度、取消与维护页的封面队列都已移除，只保留生成权与保存。
         info = self.put("photo.jpg")

@@ -76,7 +76,8 @@ class FileInfoTests(AssistantCase):
         for name in ("a", "b", "c", "d"):
             await self.put(f"照片/{name}.jpg", name.encode())
         scope = Scope(self.alice.bucket_id)
-        await self.app.objects.set_thumbnail(scope, "照片/a.jpg", PNG, "grid")
+        await self.app.objects.set_thumbnail(scope, "照片/a.jpg", PNG, "thumb")
+        await self.app.objects.set_thumbnail(scope, "照片/d.jpg", PNG, "grid")
         await self.app.objects.set_thumbnail(scope, "照片/b.jpg", None, "none")
         self.app.objects.set_media_size(scope, "照片/a.jpg", self.app.objects.head_object(scope, "照片/a.jpg").etag, 320, 240)
 
@@ -86,8 +87,10 @@ class FileInfoTests(AssistantCase):
             ctx = self.context("照片/")
             with mock.patch.object(self.app.engine, "stream", side_effect=AssertionError("索引查询不应读取内容")):
                 detail = (await get_file_info(ctx, {"path": "a.jpg", "include_media": False})).result
-                self.assertTrue(detail["has_cover"], "只有网格图也算真实封面")
-                self.assertFalse(detail["has_thumbnail"])
+                self.assertTrue(detail["has_cover"])
+                self.assertTrue(detail["has_thumbnail"])
+                partial = (await get_file_info(ctx, {"path": "d.jpg", "include_media": False})).result
+                self.assertFalse(partial["has_cover"], "小图最后写，只有网格图说明没有保存完")
                 self.assertEqual(detail["dimensions"], {"width": 320, "height": 240})
                 self.assertEqual(detail["media"]["status"], "not_requested")
                 first = (await search_files(ctx, {"kind": "image", "has_cover": False, "limit": 1})).result

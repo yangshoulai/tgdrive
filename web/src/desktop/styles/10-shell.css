@@ -82,9 +82,7 @@ html[data-shell] .dk-nav:hover::-webkit-scrollbar-thumb { background-color: colo
 .dk-nav-group + .dk-nav-group { margin-top: var(--space-md); }
 .dk-nav-group h2 { margin: 0 0 4px; padding: 0 10px; color: var(--ink-3); font-size: var(--t-xs); font-weight: 500; line-height: 20px; }
 .dk-side-item { width: 100%; }
-.dk-side-item:hover:not([aria-current="page"], .is-drop-target) { background: var(--sidebar-hover); }
-.dk-side-item:hover:not([aria-current="page"], .is-drop-target) > svg { color: var(--ink); }
-.dk-side-item + .dk-side-item { margin-top: 1px; }
+.dk-side-item + .dk-side-item { margin-top: 2px; }
 .dk-side-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-side-item.is-muted { opacity: .55; }
 .dk-side-item em { min-width: 18px; padding: 0 6px; border-radius: var(--r-pill); background: var(--bg-muted); color: var(--ink-2); font-size: var(--t-xs); font-style: normal; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -110,7 +108,7 @@ html[data-shell] .dk-nav:hover::-webkit-scrollbar-thumb { background-color: colo
 /* 新版本提示点：在头像右上角，描边与侧栏底色相同，收起侧栏时同样可见。 */
 .dk-update-dot { position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; border: 2px solid var(--bg-side); border-radius: 50%; background: var(--accent-fill); }
 .dk-account-text { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.dk-account:hover, .dk-capacity:hover { background: var(--sidebar-hover); color: var(--ink); }
+.dk-account:hover, .dk-capacity:hover { background: var(--nav-hover); color: var(--ink); }
 .dk-capacity[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .dk-capacity[aria-expanded="true"] > svg { color: currentColor; }
 

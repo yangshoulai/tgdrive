@@ -910,7 +910,8 @@ class ObjectService:
                 (*unique, self.THUMBNAIL_NONE_MIME, *unique)):
             variants = result.setdefault(row["blob_uuid"], {})
             variants.setdefault(row["variant"], self._thumbnail_revision(row["created_at"]))
-        return result
+        # 网页最后才写小图：只有网格图或预览图说明还在保存，或保存中断了，按没有封面处理。
+        return {uuid: variants for uuid, variants in result.items() if "thumb" in variants or "none" in variants}
 
     async def adopt_legacy_thumbnails(self, limit: int = 100, *, seconds: float | None = None) -> int:
         """维护任务：把旧版明文缩略图直接转存为列表小图对象并删除明文，需要系统已解锁。"""

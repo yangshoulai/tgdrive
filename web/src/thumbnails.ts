@@ -649,14 +649,17 @@ export async function readImageSize(file: Blob): Promise<api.MediaSize | null> {
 export async function saveThumbnails(path: string, result: ThumbnailResult, claim: api.ThumbnailClaim = {}): Promise<string[] | null> {
   if (!result) return null;
   if (result === "none") { await api.markNoThumbnail(path, claim); return ["none"]; }
-  await api.setThumbnail(path, result.thumb, "thumb", claim);
-  // 网格图与封面写入系统区（计入空间）；失败（如空间不足）时界面退回小图，不影响列表。
-  const saved = ["thumb"];
-  for (const variant of ["grid", "poster"] as const) {
+  // 小图最后写：有小图才算有封面，别的页面不会在中途读到缺网格图的结果，一直用小图放大显示。
+  // 网格图与预览图写入系统区（计入空间）；网络或服务器出错时再试一次，仍失败（如空间不足）时界面退回小图。
+  const store = async (variant: "grid" | "poster") => {
     const data = result[variant];
-    if (data && await api.setThumbnail(path, data, variant, claim).then(() => true, () => false)) saved.push(variant);
-  }
-  return saved;
+    if (!data) return false;
+    const write = () => api.setThumbnail(path, data, variant, claim);
+    return write().catch(reason => { if (reason instanceof api.ApiError && reason.status < 500) throw reason; return write(); }).then(() => true, () => false);
+  };
+  const [grid, poster] = await Promise.all([store("grid"), store("poster")]);
+  await api.setThumbnail(path, result.thumb, "thumb", claim);
+  return ["thumb", ...(grid ? ["grid"] : []), ...(poster ? ["poster"] : [])];
 }
 
 /** 长处理与慢速保存期间续期；页面关闭后不再续期，由服务器回收票据。 */

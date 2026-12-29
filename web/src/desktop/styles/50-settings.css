@@ -14,7 +14,6 @@
 .dk-settings-nav-group + .dk-settings-nav-group { margin-top: 20px; }
 .dk-settings-nav-group h2 { margin: 0 8px 6px; color: var(--ink-3); font: 600 var(--t-xs)/1.5 var(--font); }
 .dk-settings-nav-group .dk-nav-item + .dk-nav-item { margin-top: 2px; }
-.dk-settings-nav .dk-nav-item:not(.is-active):hover { background: color-mix(in srgb, var(--ink) 6%, var(--bg-side)); }
 .dk-settings-nav .dk-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .dk-settings-main {
   --settings-inset: clamp(18px, 5cqw, 56px);

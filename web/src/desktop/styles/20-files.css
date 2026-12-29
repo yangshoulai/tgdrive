@@ -227,7 +227,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 
 /* ---------- 拖动 ---------- */
 .dk-row.is-drop-target, .dk-tile.is-drop-target { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
-.dk-side-item.is-drop-target, .dk-crumb button.is-drop-target { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--ink); }
+.dk-side-item.is-drop-target, .dk-crumb button.is-drop-target { border-color: transparent; background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--ink); }
 
 /* 平铺的「最近」「收藏」：「位置」列是所在文件夹，点击打开。 */
 .dk-col-where { min-width: 0; }
