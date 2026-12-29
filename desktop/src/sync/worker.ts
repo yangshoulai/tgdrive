@@ -1,5 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { Channel } from "../engine/channel.js";
+import { borrow } from "../engine/copies.js";
 import type { SyncWorkerConfig } from "./client.js";
 import { SyncHost } from "./host.js";
 
@@ -10,7 +11,7 @@ const METHODS = new Set(["list", "add", "taken", "update", "pause", "remove", "n
 const rpc: Channel = new Channel(parentPort!, (method, args, signal) => {
   if (method === "open") {
     host = new SyncHost({ ...config, limits: () => limits, changed: views => rpc.notify("changed", views), log: (...detail) => rpc.notify("log", ...detail),
-      trash: file => rpc.call("trash", [file]),
+      trash: file => rpc.call("trash", [file]), localCopy: etag => borrow(rpc, etag),
       upstream: (route, { signal, ...init } = {}) => rpc.call("upstream", [route, init], signal, init.body instanceof ReadableStream ? [init.body as never] : []) });
     return;
   }

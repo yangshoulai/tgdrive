@@ -15,10 +15,11 @@ import { checkAssistantOpen, normalPath, verifiedFiles } from "./assistant-acces
 import { OpenManager } from "./open.js";
 import type { Protection } from "./open-storage.js";
 import type { LocalStore } from "./store.js";
-import { DownloadQueue, safeName, subfolderOf, type DownloadSummary } from "./transfer/downloads.js";
+import { DownloadQueue, type LocalCopy, safeName, subfolderOf, type DownloadSummary } from "./transfer/downloads.js";
 import { prepareBrowserDownload, privateDownload } from "./transfer/browser-download.js";
 import { UploadQueue, type UploadSummary, type UploadOptions } from "./transfer/uploads.js";
 import { netFetch } from "./gateway.js";
+import type { Wanted } from "./sync/host.js";
 import { legacyUses, traffic } from "./traffic.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
 import type { DownloadType, Logins } from "./fetcher/probe.js";
@@ -40,6 +41,8 @@ type Options = {
   window: () => BrowserWindow | null; showWindow: () => void; fromDesktop: (event: IpcMainInvokeEvent) => boolean;
   /** 通知设置（§6）：transfers 完成、failures 失败、changes 本机修改待上传、offline 下载任务完成。 */
   notifyAllowed?: (kind: "transfers" | "failures" | "changes" | "offline") => boolean;
+  /** 同步文件夹里同一版本的原件，没有加密副本时使用。 */
+  original?: (file: Wanted) => Promise<LocalCopy | null>;
   /** 本机下载任务封装 M3U8 用的 FFmpeg（随应用附带）；没有时为 null。 */
   ffmpeg?: () => string | null;
   /** 本机下载平台视频（YouTube、X 视频）用的 yt-dlp。 */
@@ -96,7 +99,7 @@ export class Transfers {
     this.downloads = new DownloadQueue({
       db: path.join(options.profile, "transfers.sqlite"), upstream: options.upstream,
       settings: () => ({ connections: options.connections(), limit: options.config().downloadLimitKiB * 1024, filesAtOnce: 3 }),
-      localCopy: etag => options.store()?.localCopy(etag) ?? Promise.resolve(null),
+      localCopy: async (etag, key) => await options.store()?.localCopy(etag) ?? await options.original?.({ key, etag }) ?? null,
       onDone: job => { if (job.purpose === "open") this.opens.downloaded(job); },
       onFinished: summary => this.finished(summary),
       onChange: () => this.changed(),

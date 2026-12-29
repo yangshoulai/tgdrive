@@ -1,7 +1,7 @@
 /** 智能索引与知识库共用的文件行部件：封面、关键词高亮、右键菜单。 */
 import { useEffect, useState, type ReactNode } from "react";
 import * as api from "../api";
-import { parentPath, type FileKind } from "../files";
+import { getFileKind, parentPath, type FileKind } from "../files";
 import { coverFields, needsCover, useThumbnailBackfill, type BackfillFile } from "../user/thumbnail-backfill";
 import { TypeIcon, rowCover } from "./file-icon";
 import type { Entry } from "./file-entries";
@@ -18,6 +18,9 @@ const iconKinds: Record<string,FileKind> = {
   image:"image", text:"text", pdf:"pdf", document:"document", spreadsheet:"spreadsheet",
   presentation:"presentation", epub:"document", snapshot:"archive", archive:"archive", audio:"audio", video:"video",
 };
+
+/** 索引只分到「文字」，代码与配置再按扩展名区分，与文件列表用同一种图标。 */
+export const indexKind = (kind:string,path:string):FileKind => kind==="text" && getFileKind(null,path)==="code" ? "code" : iconKinds[kind] ?? "other";
 
 // 虚拟行卸载后移除排队任务。原件只在本机提取器中处理，一次只让一项占用解码资源。
 export function indexCovers(invoke?:(op:string,value?:unknown)=>Promise<unknown>) {
@@ -119,7 +122,7 @@ export function IndexIcon({hit,snapshot,covers,offline,size="medium"}:{hit:Cover
     return ()=>{ cancel(); if (url) URL.revokeObjectURL(url); };
   },[covers,snapshot,hit,offline,info,saved,kind]);
   const temporary = !saved && preview;
-  return <TypeIcon kind={iconKinds[kind] ?? "other"} size={size} reuse={!large && !temporary} cover={temporary || cover}/>;
+  return <TypeIcon kind={indexKind(kind,path)} size={size} reuse={!large && !temporary} cover={temporary || cover}/>;
 }
 
 /** 按索引的 NFKC 和大小写规则匹配，显示时保留原有字形及换行。 */

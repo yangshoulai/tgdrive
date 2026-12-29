@@ -440,10 +440,18 @@ test("仅上传的随机操作：任何时候都不改动本地，云端最终�
 /** 可重复的伪随机数。 */
 function random(seed) { let state = seed >>> 0; const next = () => { state = state + 0x6d2b79f5 >>> 0; let t = state; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; }; return n => Math.floor(next() * n); }
 
+/** 本机存储里的副本：按版本号固定分成四种情况——没有、完整、读到一半失效、内容损坏。 */
+function localCopy(cloud, etag) {
+  const data = [...cloud.objects.values()].find(item => item.etag === etag)?.data, kind = parseInt(etag.slice(0, 2), 16) % 4;
+  if (!data || !kind) return null;
+  return { size: data.length, blocks: data.length, release: () => undefined,
+    read: async index => kind === 2 && index >= data.length / 2 ? null : Buffer.from([data[index] ^ (kind === 3 ? 1 : 0)]) };
+}
+
 test("随机操作两台电脑与云端：最终一致，同步从不丢内容", async t => {
   const seeds = process.env.SYNC_SEEDS ? process.env.SYNC_SEEDS.split(",").map(Number) : Array.from({ length: 40 }, (_, i) => i + 1);
   for (const seed of seeds) {
-    const pick = random(seed), cloud = new MockCloud(), dir = temp(t), machines = ["a", "b"].map(name => new Machine(path.join(dir, name), cloud, { parallel: 1 + pick(3) }));
+    const pick = random(seed), cloud = new MockCloud(), dir = temp(t), machines = ["a", "b"].map(name => new Machine(path.join(dir, name), cloud, { parallel: 1 + pick(3), localCopy: async etag => localCopy(cloud, etag) }));
     const names = ["1", "2", "d/1", "d/2", "d/e/1", "f/1"], folders = ["d", "d/e", "f"]; let serial = 0; const log = [];
     const everything = () => new Set([...cloud.contents(), ...cloud.skipped, ...machines.flatMap(machine => machine.contents())]);
     const sync = async machine => { const before = everything(); const outcome = await machine.engine.sync(); const after = everything(); for (const text of before) assert(after.has(text), `种子 ${seed}：丢失了「${text}」\n${log.join("\n")}`); return outcome; };

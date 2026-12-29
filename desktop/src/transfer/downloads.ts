@@ -23,7 +23,7 @@ export type DownloadOptions = {
   upstream: Upstream;
   settings: () => DownloadSettings;
   /** 本机文件引擎的完整副本（没有时返回 null）。 */
-  localCopy?: (etag: string) => Promise<LocalCopy | null>;
+  localCopy?: (etag: string, key: string) => Promise<LocalCopy | null>;
   /** 文件下载完成（purpose 为 open 的任务交给「用本机应用打开」）。 */
   onDone?: (job: DownloadJob) => void;
   /** 一次下载（单个文件或整个文件夹）全部完成，用于系统通知。 */
@@ -344,9 +344,9 @@ export class DownloadQueue {
     }
   }
 
-  /** 本机文件引擎有完整副本：逐块解密写出，不走网络。 */
+  /** 本机有同一版本（加密副本，或同步文件夹里的原件）：逐块写出，不走网络。 */
   private async fromLocal(job: DownloadJob, file: fs.promises.FileHandle, signal: AbortSignal) {
-    const copy = await this.options.localCopy?.(job.etag!);
+    const copy = await this.options.localCopy?.(job.etag!, job.path);
     if (!copy) return false;
     try {
       if (signal.aborted) return true;

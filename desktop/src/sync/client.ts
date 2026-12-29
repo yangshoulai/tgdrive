@@ -1,12 +1,13 @@
 // 主进程一侧：同步在工作线程里运行，这里只提供网络与系统废纸篓。
 import { Worker } from "node:worker_threads";
 import { Channel } from "../engine/channel.js";
+import { Copies } from "../engine/copies.js";
 import type { Upstream } from "../engine/keys.js";
 import type { Comparison, Preview, Side } from "./engine.js";
 import type { Draft, HostOptions, Located, PairDetail, PairView, Patch, Taken, Wanted } from "./host.js";
 
 export type SyncWorkerConfig = Pick<HostOptions, "dir" | "protectedPaths" | "home" | "accounts"> & { limits: { upload: number; download: number; yielding?: boolean } };
-export type SyncClientOptions = SyncWorkerConfig & Pick<HostOptions, "trash" | "log"> & { upstream: Upstream; changed: (views: PairView[]) => void };
+export type SyncClientOptions = SyncWorkerConfig & Pick<HostOptions, "trash" | "log" | "localCopy"> & { upstream: Upstream; changed: (views: PairView[]) => void };
 
 export class SyncClient {
   views: PairView[] = [];
@@ -14,6 +15,7 @@ export class SyncClient {
   private readonly rpc: Channel;
   private readonly ready: Promise<unknown>;
   private closing: Promise<void> | null = null;
+  private readonly copies = new Copies();
 
   constructor(options: SyncClientOptions) {
     const { dir, protectedPaths, home, accounts, limits } = options, config: SyncWorkerConfig = { dir, protectedPaths, home, accounts, limits };
@@ -23,13 +25,16 @@ export class SyncClient {
     this.rpc = new Channel(this.worker, (method, args, signal) => {
       switch (method) {
         case "upstream": if (this.closing) throw new Error("同步已停止"); return options.upstream(args[0] as string, { ...args[1] as Parameters<Upstream>[1], signal });
+        case "copy": return this.closing ? null : Promise.resolve(options.localCopy?.(args[0] as string)).then(copy => this.copies.lend(copy));
+        case "read": return this.copies.read(args[0] as number, args[1] as number);
+        case "releaseCopy": return this.copies.release(args[0] as number);
         case "trash": return options.trash(args[0] as string);
         case "changed": if (!this.closing) { this.views = args[0] as PairView[]; options.changed(this.views); } return;
         case "log": options.log?.(...args as Parameters<NonNullable<HostOptions["log"]>>); return;
         default: throw new Error("不支持的同步请求");
       }
     });
-    const failed = (error?: unknown) => { this.rpc.close(); if (!this.closing && error instanceof Error) options.log?.("warn", "同步工作线程已退出", { error: error.name }); };
+    const failed = (error?: unknown) => { this.rpc.close(); this.copies.close(); if (!this.closing && error instanceof Error) options.log?.("warn", "同步工作线程已退出", { error: error.name }); };
     this.worker.on("error", failed); this.worker.on("exit", failed);
     this.ready = this.rpc.call("open");
     this.ready.catch(error => { if (!this.closing) options.log?.("warn", "同步没能启动", { error: (error as Error).name }); });
@@ -57,7 +62,7 @@ export class SyncClient {
   close(): Promise<void> {
     return this.closing ??= (async () => {
       await Promise.race([this.ready.then(() => this.rpc.call("close")).catch(() => undefined), new Promise(resolve => setTimeout(resolve, 5000).unref())]);
-      await this.worker.terminate(); this.rpc.close();
+      await this.worker.terminate(); this.rpc.close(); this.copies.close();
     })();
   }
 }

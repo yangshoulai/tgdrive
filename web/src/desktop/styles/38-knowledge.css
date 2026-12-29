@@ -1,61 +1,79 @@
 /* 个人知识库。进度条、图例、路径行沿用智能索引（36-index.css）的样式。 */
 .kb-page, .kb-detail { display: grid; gap: 16px; min-width: 0; align-content: start; }
-.kb-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.kb-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
 .kb-list:focus { outline: none; }
-/* 知识库卡片：图标、名称与文件夹，下面是文件数与更新时间，底部是助手权限与操作。 */
-.kb-list > li { display: grid; grid-template-rows: 1fr auto auto; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-raised); transition: border-color var(--duration-fast), box-shadow var(--duration-base); }
+/* 知识库卡片：名称与文件夹、最近的资料、能查到多少正文、助手授权与提问。打开按钮铺满整张卡片，其余按钮浮在上面。 */
+.kb-list > li { position: relative; display: grid; grid-template-rows: auto 1fr auto auto; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-raised); transition: border-color var(--duration-fast), box-shadow var(--duration-base); }
 .kb-list > li:is(:hover, [data-target]) { border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
-.kb-item { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-content: start; align-items: center; gap: 16px 12px; min-width: 0; padding: 16px; border: 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
-.kb-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px) 0 0; }
+.kb-item { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 12px; min-width: 0; padding: 16px 48px 0 16px; border: 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.kb-item::after { position: absolute; inset: 0; border-radius: calc(var(--r-lg) - 1px); content: ""; }
+.kb-item:focus-visible { outline: none; }
+.kb-item:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 1px; }
+.kb-list > li > .icon-btn { position: absolute; z-index: 1; top: 14px; right: 10px; }
 .kb-item-icon { display: grid; width: 40px; height: 40px; place-items: center; border-radius: var(--r-md); background: var(--accent-soft); color: var(--accent-text); }
 .kb-item-name { display: grid; gap: 2px; min-width: 0; }
 .kb-item-name strong { overflow: hidden; font-size: var(--t-lg); font-weight: 600; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .kb-list small { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; white-space: nowrap; }
-.kb-item-meta { position: relative; grid-column: 1 / -1; min-width: 0; }
-.kb-item-meta .kb-progress { gap: 8px; }
+.kb-recent { display: grid; align-content: start; gap: 2px; min-width: 0; margin: 14px 0 0; padding: 0 16px; list-style: none; }
+.kb-recent li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; min-height: 26px; color: var(--ink-2); font-size: var(--t-sm); }
+.kb-recent li > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-recent time { color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kb-item-state { display: grid; align-content: end; gap: 8px; min-width: 0; padding: 14px 16px; }
 .kb-item-foot { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 44px; padding: 0 8px 0 16px; border-top: 1px solid var(--rule-soft); }
 .kb-item-foot > :first-child { flex: 1; min-width: 0; }
-.kb-progress { display: grid; gap: 5px; }
-.kb-progress .ix-meter span { min-width: 0; }
-.kb-progress .ix-meter { height: 5px; background: var(--line); }
-.kb-count { color: var(--ink-2); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
-.kb-warning { display: inline-flex; align-items: center; gap: 5px; color: var(--warning); font-size: var(--t-sm); }
+.kb-item-foot .btn, .kb-issues button { position: relative; z-index: 1; }
+/* 能查到多少正文：全部可查时只有一句，否则是份数加进度条。 */
+.kb-coverage { display: grid; gap: 7px; min-width: 0; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.kb-coverage:has(> svg) { display: flex; align-items: center; gap: 6px; }
+.kb-coverage > svg { flex: none; color: var(--success); }
+.kb-coverage strong { color: var(--ink); font-size: var(--t-md); font-weight: 600; }
+.kb-coverage .ix-meter { height: 5px; gap: 1px; background: var(--line); }
+/* 需要处理的状态：圆点说明轻重，文字保持中性，指向时才显出可点。 */
+.kb-issues { display: flex; flex-wrap: wrap; gap: 2px; margin: -2px -7px -4px; }
+.kb-issues button { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 7px; border: 0; border-radius: var(--r-xs); background: none; color: var(--ink-2); font: inherit; font-size: var(--t-sm); cursor: pointer; }
+.kb-issues button:hover { background: var(--bg-hover); color: var(--ink); }
+.kb-issues button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.kb-issues span { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 
 .kb-detail > .search-input { width: 100%; max-width: none; }
 .kb-detail .notice-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .kb-detail .notice-body p { flex: 1 1 240px; margin: 0; }
-/* 标题下的一行概要：不加底色，紧跟标题。 */
-.kb-summary { display: grid; gap: 6px; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.5; font-variant-numeric: tabular-nums; }
+/* 标题下的概要：第一行是范围与查找方式，第二行是能查到多少，有事可做时才有第三行。 */
+.kb-summary { display: grid; gap: 8px; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.5; font-variant-numeric: tabular-nums; }
 .kb-summary p { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-width: 0; margin: 0; }
-.kb-summary .kb-link:has(svg) { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
-.kb-summary .kb-link svg { flex: none; }
+.kb-summary p :is(.kb-link, span):has(> svg) { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.kb-summary p svg { flex: none; }
 .kb-summary .kb-link span { overflow: hidden; text-overflow: ellipsis; }
+.kb-summary-state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; }
+.kb-summary-state .kb-coverage { display: flex; align-items: center; gap: 12px; }
+.kb-summary-state .kb-coverage:has(> svg) { gap: 6px; }
+.kb-summary-state .ix-meter { width: 160px; }
 .kb-files { display: grid; justify-items: start; gap: 10px; min-width: 0; transition: opacity var(--duration-fast); }
 .kb-files[aria-busy="true"] { opacity: .6; }
 .kb-filters { display: flex; flex-wrap: wrap; gap: 4px; }
-.kb-filters button { display: inline-flex; height: var(--h-sm); align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); font: inherit; font-size: var(--t-sm); cursor: pointer; }
-.kb-filters button:hover { background: var(--bg-hover); color: var(--ink); }
-.kb-filters button[aria-pressed="true"] { background: var(--sel); color: var(--accent-text); font-weight: 600; }
-.kb-filters button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.kb-filters button, .kb-toggle { display: inline-flex; height: var(--h-sm); align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); font: inherit; font-size: var(--t-sm); cursor: pointer; }
+.kb-filters button:hover, .kb-toggle:hover { background: var(--bg-hover); color: var(--ink); }
+.kb-filters button[aria-pressed="true"], .kb-toggle[aria-pressed="true"] { background: var(--sel); color: var(--accent-text); font-weight: 600; }
+.kb-filters button:focus-visible, .kb-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .kb-filters span { color: var(--ink-3); font-weight: 400; font-variant-numeric: tabular-nums; }
-:is(.kb-filters, .kb-file-name) i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--ink-3); }
-:is(.kb-filters, .kb-file-name) i[data-state="partial"] { background: var(--warning); }
-:is(.kb-filters, .kb-file-name) i[data-state="failed"] { background: var(--danger); }
+:is(.kb-filters, .kb-file-name, .kb-issues) i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--ink-3); }
+:is(.kb-filters, .kb-file-name, .kb-issues) i[data-state="partial"] { background: var(--warning); }
+:is(.kb-filters, .kb-file-name, .kb-issues) i[data-state="failed"] { background: var(--danger); }
 .kb-files:focus { outline: none; }
-.kb-table { --kb-cols: minmax(0, 1fr) 84px; width: 100%; min-width: 0; }
+/* 清单收在一个边框里，左右与查找框对齐，勾选列的留白因此有了归属。 */
+.kb-table { --kb-cols: minmax(0, 1fr) 84px; width: 100%; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); }
 .kb-table[data-placed] { --kb-cols: minmax(0, 1fr) minmax(0, 30%) 84px; }
 .kb-table[data-local] .kb-file { grid-template-columns: var(--kb-cols) 22px; }
 .kb-table .kb-files-head .dk-col-local { justify-items: center; }
 .kb-table ul { margin: 0; padding: 0; list-style: none; }
-.kb-file { position: relative; display: grid; grid-template-columns: var(--kb-cols); align-items: center; gap: var(--space-lg); width: 100%; min-height: var(--file-row); padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-3); font: inherit; font-size: var(--t-sm); text-align: start; }
-.kb-files-head { min-height: 34px; margin-bottom: 4px; border-bottom: 1px solid var(--rule-soft); border-radius: var(--r-sm) var(--r-sm) 0 0; background: var(--table-head-bg, var(--bg-sub)); font-weight: 550; }
+.kb-file { position: relative; display: grid; grid-template-columns: var(--kb-cols); align-items: center; gap: var(--space-lg); width: 100%; min-height: var(--file-row); padding: 0 10px 0 6px; border: 0; background: none; color: var(--ink-3); font: inherit; font-size: var(--t-sm); text-align: start; }
+.kb-files-head { min-height: 34px; font-weight: 550; }
 /* 与文件列表一样，分隔线从文件名下方起。 */
-.kb-table li + li .kb-file::before { position: absolute; top: 0; inset-inline: calc(34px + var(--space-md)) 10px; border-top: 1px solid var(--rule-soft); content: ""; }
+.kb-table li + li .kb-file::before { position: absolute; top: 0; inset-inline: calc(30px + var(--space-md)) -44px; border-top: 1px solid var(--rule-soft); content: ""; }
 .kb-table li:hover .kb-file::before, .kb-table li:hover + li .kb-file::before { border-top-color: transparent; }
 button.kb-file { cursor: pointer; }
 /* 断网时按钮禁用，右键仍由所在行处理。 */
 button.kb-file:disabled { pointer-events: none; }
-:is(button.kb-file:hover:not(:disabled), li[data-target] > button.kb-file) { background: var(--bg-hover); }
 button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .kb-file-name { display: flex; align-items: center; gap: var(--space-md); min-width: 0; }
 .kb-file-name strong { overflow: hidden; color: var(--ink); font-size: var(--t-md); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
@@ -126,12 +144,13 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 /* 助手输入框上方的知识库选择。 */
 .dk-assistant-panel :is(.assistant-knowledge .assistant-knowledge-trigger, .assistant-local-search) { height: var(--h-sm); min-height: var(--h-sm); border-radius: var(--r-sm); }
 
-.kb-coverage b { color: var(--ink); font-weight: 550; font-variant-numeric: tabular-nums; }
 .kb-query-actions, .kb-quote-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; font-size: var(--t-sm); color: var(--ink-3); }
-.kb-quote-actions { padding: 0 8px 8px 44px; }
-.kb-results .kb-quote-actions .kb-link { width: auto; padding: 2px 5px; color: var(--accent-text); }
+.kb-quote-actions { gap: 2px; padding: 0 8px 8px 37px; }
+/* 每段原文下的两个操作平时用次要色，指向这一段时才用强调色，不与原文抢。 */
+.kb-results .kb-quote-actions .kb-link { width: auto; padding: 2px 7px; border-radius: var(--r-xs); color: var(--ink-3); text-decoration: none; }
+.kb-results li li:is(:hover, :focus-within) .kb-quote-actions .kb-link, .kb-results .kb-quote-actions .kb-link[aria-pressed="true"] { color: var(--accent-text); }
 .kb-results .kb-quote-actions .kb-link[aria-pressed="true"] { background: var(--accent-soft); }
-.kb-results li li + li .kb-quote-actions { padding-inline-start: 0; }
+.kb-results li li + li .kb-quote-actions { padding-inline-start: 0; margin-inline-start: -7px; }
 .kb-query-actions [aria-pressed="true"], .kb-quote-actions [aria-pressed="true"] { font-weight: 600; }
 .ix-context.modal { --dialog-width: 700px; }
 .ix-context .modal-body { display: grid; gap: 10px; }
@@ -142,27 +161,18 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .ix-context-block p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0 0; color: var(--ink); line-height: 1.75; tab-size: 4; }
 .ix-context-block mark { background: color-mix(in srgb, var(--star) 32%, transparent); color: inherit; }
 
-.kb-browse, .kb-metrics, .kb-issues, .kb-issues span, .kb-advice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
-.kb-browse .search-input { width: min(360px, 100%); max-width: none; }
-.kb-count { display: flex; align-items: baseline; gap: 4px; }
-.kb-count strong { font-size: var(--t-xl); font-weight: 600; color: var(--ink); }
-.kb-count b { margin-inline-start: auto; color: var(--accent-text); font-weight: 600; }
-.kb-metrics { justify-content: space-between; }
-.kb-issues { padding: 0 16px 12px; min-height: 24px; gap: 4px 12px; font-size: var(--t-sm); color: var(--ink-3); }
-.kb-issues span { gap: 5px; }
-.kb-issues span svg { color: var(--success); }
-.kb-issues button { padding: 4px 0; border: none; color: var(--accent-text); cursor: pointer; background: none; font: inherit; }
-.kb-issues button:hover { text-decoration: underline; }
-.kb-issues button[data-state="failed"] { color: var(--danger); }
-.kb-issues button.kb-warning { color: var(--warning); }
-.kb-file-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) 32px; align-items: center; border-radius: var(--r-sm); }
+.kb-browse, .kb-advice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.kb-browse .search-input { width: min(320px, 100%); max-width: none; }
+.kb-file-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) 40px; align-items: center; }
 .kb-file-row .kb-file { grid-column: 2; min-width: 0; }
 .kb-file-row .checkbox { justify-self: center; transition: opacity var(--duration-fast); }
 .kb-table:not(:has(.kb-file-row[data-selected])) .kb-file-row:not(:hover, :focus-within, [data-target]) .checkbox { opacity: 0; }
+/* 诊断按钮平时只留在有问题的行上，其余行指向或键盘定位时出现，位置不变。 */
+.kb-file-row > .icon-btn { justify-self: center; transition: opacity var(--duration-fast); }
+@media (hover: hover) { .kb-file-row:not([data-issue], :hover, :focus-within, [data-target]) > .icon-btn { opacity: 0; } }
 .kb-file-row[data-selected] { background: var(--sel); }
 .kb-file-row:hover, .kb-file-row[data-target] { background: var(--bg-hover); }
-.kb-header { background: var(--table-head-bg); border-bottom: 1px solid var(--rule-soft); margin-bottom: 4px; }
-.kb-header .kb-files-head { background: transparent; border: 0; margin: 0; }
+.kb-header, .kb-header:hover { border-bottom: 1px solid var(--rule-soft); background: var(--bg-sub); }
 .kb-files .dk-task-bulk { width: 100%; font-size: var(--t-sm); }
 .kb-diagnostic-path { overflow-wrap: anywhere; font-size: var(--t-sm); color: var(--ink-2); }
 .kb-advice { margin: 0; }

@@ -68,7 +68,7 @@ export function createStatusItem(ctx: StatusItemContext) {
   }
   const playbackByWindow: Record<PlaybackOwner, NowPlaying | null> = { workspace: null, music: null };
   let playbackOwner: PlaybackOwner | null = null;
-  /** 正在看视频时智能索引让路；只听音乐不影响。旧界面不说明类型，工作区里的播放按视频处理。 */
+  /** 正在看视频（是否让智能索引让路还要看是否联网，见 indexing/video-reads.ts）；只听音乐不算。旧界面不说明类型，工作区里的播放按视频处理。 */
   const watching = () => ctx.videoWindow.active() || !!playbackByWindow.workspace?.playing && !playbackByWindow.workspace.audio;
   const nowPlaying = () => playbackOwner && playbackByWindow[playbackOwner];
   // 菜单由最近开始播放的窗口接管。私密音乐仍在工作区内播放，切换来源时暂停另一处。

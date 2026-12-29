@@ -12,6 +12,7 @@ import { CAPTION_STEP } from "./preview-keys";
 import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem, type WindowMaximize } from "./ui";
 import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
 import { usePreviewCoverTint } from "./cover-tint";
+import { reportPlayback } from "./playback-report";
 
 
 /** 播放与暂停使用圆角实心轮廓，其余控制保留线性图标。 */
@@ -614,6 +615,7 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
           onVideoSize: (width: number, height: number, from: VideoSizeSource) => callbacks.current.onVideoSize?.(width, height, from),
           onVideoFrame: (video: HTMLVideoElement) => callbacks.current.onVideoFrame?.(video),
           onRotate: (degrees: number) => (callbacks.current.onRotate ?? setLocalRotation)(degrees),
+          onStall: (report: { action: string; detail: string }) => reportPlayback(source.current.name, report),
           onCaptionOffset: setCaptionOffset };
         const initial = source.current;
         const video = engine.createVideoPlayer(host.current, initial.url, notify, initial.cover, events, () => navRef.current, initial.videoSize, initial.rotation, videoIcons(), videoWindowMaximize);

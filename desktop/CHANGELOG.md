@@ -2,6 +2,15 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.87] - 2026-12-29
+
+适用于 [Tessera 2.40.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.40.0)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。
+
+- 已经保存到本机的文件，同步到文件夹时直接写出，不再从服务器下载。
+- 已经同步的文件，点「始终保留」、下载到别处或用本机应用打开时，直接用电脑上的这一份，不再下载。
+- 播放本机已有的视频时，智能索引和知识库照常分析；只有播放需要联网的视频时才暂停。
+- 视频画面停住时会记入诊断日志，方便查找原因。
+
 ## [1.0.0-beta.86] - 2026-12-29
 
 适用于 [Tessera 2.39.8](https://github.com/yangshoulai/tgdrive/releases/tag/v2.39.8)，服务器 2.20.0 及以上也可以使用，服务器不需要更新。这一版还没有在 Windows 实机上操作验证。

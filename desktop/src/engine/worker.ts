@@ -2,13 +2,12 @@ import { parentPort, workerData } from "node:worker_threads";
 import type { WorkerConfig } from "./client.js";
 import { Channel, Owned } from "./channel.js";
 import { FileEngine, type Capture, type EngineSettings } from "./engine.js";
-import type { LocalCopy } from "../transfer/downloads.js";
+import { Copies, borrow } from "./copies.js";
 
 const config: WorkerConfig = workerData;
 const epoch = (index: number) => Atomics.load(config.generation, index);
 const captures = new Map<number, Capture>();
-const copies = new Map<number, LocalCopy>();
-let nextCopy = 0;
+const copies = new Copies();
 let engine: FileEngine;
 let settings = config.settings;
 // 消息类型由存储客户端固定，不允许用参数或文件名作诊断标签。
@@ -21,6 +20,7 @@ const rpc: Channel = new Channel(parentPort!, async (method, args, signal) => {
         root: config.root, device: config.device, settings: () => settings,
         vault: { load: () => rpc.call("load"), save: data => rpc.call("save", [data]) },
         upstream: (path, { signal, ...init } = {}) => rpc.call("upstream", [path, init], signal),
+        original: file => borrow(rpc, file),
         metric: (phase, ms, items, changed) => {
           if (ms >= 200 || (phase.startsWith("private-") && items > 0)) rpc.notify("metric", phase, ms, items, changed);
         },
@@ -48,19 +48,12 @@ const rpc: Channel = new Channel(parentPort!, async (method, args, signal) => {
       captures.delete(id);
       return sink?.close();
     }
-    case "copy": {
-      const copy = await engine.localCopy(args[0] as string);
-      if (!copy) return null;
-      const id = ++nextCopy;
-      copies.set(id, copy);
-      return { id, size: copy.size, blocks: copy.blocks };
-    }
-    case "read": return copies.get(args[0] as number)?.read(args[1] as number) ?? null;
-    case "releaseCopy": copies.get(args[0] as number)?.release(); copies.delete(args[0] as number); return;
+    case "copy": return copies.lend(await engine.localCopy(args[0] as string));
+    case "read": return copies.read(args[0] as number, args[1] as number);
+    case "releaseCopy": return copies.release(args[0] as number);
     case "close": case "logout":
       for (const sink of captures.values()) void sink.close();
       captures.clear();
-      for (const copy of copies.values()) copy.release();
       copies.clear();
       return engine[method]();
     case "keep": case "removeLocal": case "reclaim": {

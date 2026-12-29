@@ -39,6 +39,7 @@ export type Located = Stamp & { file: string };
 export type HostOptions = {
   /** 各账号数据目录的上级（<root>/<账号>/sync）与账号的邮箱：同一个本机文件夹只能属于一个账号。 */ accounts?: { root: string; names: Record<string, string> };
   dir: string; upstream: Upstream; trash: (file: string) => Promise<void>;
+  /** 本机存储里同一版本的完整副本，有时不必下载。 */ localCopy?: EngineOptions["localCopy"];
   protectedPaths: string[]; home: string;
   /** 字节/秒，0 不限；yielding 表示正在手动传输，同步只用一路。 */ limits?: () => { upload: number; download: number; yielding?: boolean };
   changed?: (views: PairView[]) => void;
@@ -77,7 +78,7 @@ class Runner {
   constructor(readonly pair: Saved, private readonly host: HostOptions, db: string, private readonly notify: () => void, sharing: () => number, private readonly live: () => boolean) {
     this.engine = new SyncEngine({
       id: pair.id, local: pair.local, remote: pair.remote, mode: pair.mode, propagateDeletes: pair.propagateDeletes, rules: pair.rules, gitignore: pair.gitignore,
-      db, upstream: host.upstream, trash: host.trash,
+      db, upstream: host.upstream, trash: host.trash, localCopy: host.localCopy,
       progress: value => { this.progress = value; this.sample(value); this.notify(); },
       ...host.engine,
       // 限速由正在同步的文件夹平分。

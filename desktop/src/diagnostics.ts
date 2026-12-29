@@ -234,3 +234,18 @@ export function parseCoverReport(message: string): { title: string; detail: Reco
   const detail = text(raw.detail, 400).replace(/\w+:\/\/\S+/g, "<地址>").replace(/[^\w\u4e00-\u9fff =.,:()+…-]/g, "");
   return { title, detail: { reason, kind: text(raw.kind, 10).replace(/[^a-z]/g, ""), ext, type, sizeMiB: number(raw.sizeMiB), elapsedMs: number(raw.elapsedMs), ...(detail ? { detail } : {}) } };
 }
+
+const VIDEO_PREFIX = "[tessera:video] ";
+const VIDEO_ACTIONS: Record<string, string> = { seek: "视频画面停住，已原地恢复解码", reload: "视频画面停住，已从当前位置重新加载", failed: "视频画面停住，多次恢复无效", recovered: "视频画面已恢复" };
+
+/** 页面的播放异常记录（web/src/video-stall.ts）：只保留扩展名与播放器状态数字；不是这种消息时返回 null。 */
+export function parseVideoReport(message: string): { title: string; detail: Record<string, string> } | null {
+  if (!message.startsWith(VIDEO_PREFIX) || message.length > 2000) return null;
+  let raw: Record<string, unknown>;
+  try { raw = JSON.parse(message.slice(VIDEO_PREFIX.length)) as Record<string, unknown>; } catch { return null; }
+  const title = raw && typeof raw === "object" && Object.hasOwn(VIDEO_ACTIONS, String(raw.action)) ? VIDEO_ACTIONS[String(raw.action)] : undefined;
+  if (!title) return null;
+  const ext = typeof raw.ext === "string" && /^[a-z0-9]{1,6}$/.test(raw.ext) ? raw.ext : "";
+  const detail = typeof raw.detail === "string" ? raw.detail.split(" ").filter(part => /^[a-z]{1,10}=-?[\dx.]{1,16}$/.test(part)).join(" ") : "";
+  return { title, detail: { ext, detail } };
+}

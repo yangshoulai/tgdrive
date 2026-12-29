@@ -10,7 +10,8 @@ import { usePreview } from "../user/preview-host";
 import { openSource, placeLabel, type Place } from "../user/source-link";
 import { useFileMenu } from "./file-menu";
 import type { Entry } from "./file-entries";
-import { Highlight, IndexIcon, entryOf, fileActions, indexCovers, matched, useIndexBackfill, type IndexCovers } from "./index-files";
+import { Highlight, IndexIcon, entryOf, fileActions, indexCovers, indexKind, matched, useIndexBackfill, type IndexCovers } from "./index-files";
+import { typeGlyph } from "./file-icon";
 import { LocalBadge, localAvailable, useLocalStates } from "./local";
 import { appSettings, folderSync, indexesSynced, localStore, transfers, useOnline } from "./native";
 import { explain } from "./smart-index";
@@ -162,17 +163,15 @@ function excerpt(source: string, query: string) {
 
 const issueOrder = ["failed","model","waiting","partial","large","unsupported"];
 const problems = (base:Base)=>issueOrder.filter(state=>base.counts[state]);
-function Progress({ base, busy }: { base: Base; busy: boolean }) {
-  const total = count(base), done = covered(base);
-  if (!total) return <span className="kb-count">{busy ? "正在核对文件" : "还没有文件"}</span>;
-  const rate = done===total ? 100 : Math.floor(done/total*100);
-  return <span className="kb-progress">
-    <span className="kb-count"><strong>{done.toLocaleString()}</strong> / {total.toLocaleString()} 份{base.coverage ? "有正文" : "已分析或部分完成"}<b>{rate}%</b></span>
-    <span className="ix-meter" aria-hidden="true"><span data-state="ready" style={{width:rate+"%"}}/></span>
-    <span className="kb-metrics">
-      {base.coverage && <small>部分可读 {base.coverage.partial} · 仅文件名 {base.coverage.nameOnly}</small>}
-      {!!base.recent?.[0]?.modified && <small title="最近一份资料的修改时间">资料修改于 {formatFileDate(base.recent[0].modified)}</small>}
-    </span>
+/** 有多少份能查到正文。全部可查时只写一句，不画进度条；其余原因由状态按钮说明，这里不重复。 */
+function Coverage({ base, busy }: { base: Base; busy: boolean }) {
+  const total = count(base), done = covered(base), partial = base.coverage?.partial ?? base.counts.partial ?? 0;
+  if (!total) return <span className="kb-coverage">{busy ? "正在核对文件" : "还没有文件"}</span>;
+  const label = base.coverage ? "可查找正文" : "已分析或部分完成";
+  if (done === total && !partial) return <span className="kb-coverage"><Icon name="checkCircle" size={14} />{total.toLocaleString()} 份全部{base.coverage ? "可查找" : "已分析"}</span>;
+  return <span className="kb-coverage" title={base.coverage?.nameOnly ? `${base.coverage.nameOnly.toLocaleString()} 份没有可读的正文，仍可按名称查找` : undefined}>
+    <span><strong>{done.toLocaleString()}</strong> / {total.toLocaleString()} 份{label}</span>
+    <span className="ix-meter" aria-hidden="true">{[["ready", done - partial], ["partial", partial]].map(([state, n]) => !!n && <span key={state} data-state={state} style={{ width: Number(n) / total * 100 + "%" }} />)}</span>
   </span>;
 }
 
@@ -296,7 +295,7 @@ function Files({ base, invoke, covers, online, tools, choice, setChoice, version
       <div className="kb-file-row kb-header">
         {batch.any && <Checkbox label="全选本页可操作文件" disabled={batch.busy} checked={batch.all} indeterminate={!batch.all && batch.some} onChange={batch.selectAll}/>}
         <div className="kb-file kb-files-head" aria-hidden="true"><span>名称</span>{placed && <span className="kb-file-place">子文件夹</span>}<span className="kb-file-size">大小</span>{hasLocal && <span className="dk-col-local" title="本机状态"><Icon name="hardDrive" size={13} /></span>}</div></div>
-      <ul>{rows.map(({ item, place }) => <li key={rowId(item)} className="kb-file-row" data-selected={batch.selected.has(rowId(item)) || undefined} data-target={menu.target === item.key || undefined} onContextMenu={event => showMenu(event, item)}>
+      <ul>{rows.map(({ item, place }) => <li key={rowId(item)} className="kb-file-row" data-selected={batch.selected.has(rowId(item)) || undefined} data-issue={item.state !== "ready" || undefined} data-target={menu.target === item.key || undefined} onContextMenu={event => showMenu(event, item)}>
         {batch.any && <Checkbox label={"选择 "+item.key} disabled={batch.busy || !batch.selectable(rowId(item))} checked={batch.selected.has(rowId(item))} onChange={checked=>batch.toggle(rowId(item),checked)}/>}
         <button type="button" className="kb-file" disabled={!online} onClick={() => tools.open({ path: item.key, etag:item.etag })}>
         <span className="kb-file-name"><IndexIcon hit={{ ...item, etag: item.etag ?? "" }} covers={covers} offline={!online} size="row" /><strong title={item.key}>{baseName(item.key)}</strong>
@@ -365,7 +364,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
     try { await invoke(op, value); await knowledge.refresh(); } catch (reason) { toast.error(explain(reason)); } finally { setWorking(false); }
   };
   const { id, name, folders, exclude, origin } = base;
-  const total = count(base), done = covered(base);
+  const done = covered(base);
   // 有事可做或正在进行时才出现的第二行。
   const notes: ReactNode[] = [
     !!list.meaningLeft && <span key="left">正在计算含义，还剩 {list.meaningLeft.toLocaleString()} 份</span>,
@@ -399,22 +398,18 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
     <div className="kb-summary">
       <p>{folders.map(path => <button key={path} type="button" className="kb-link" title={`在文件页中打开 ${folderLabel(path)}`} onClick={() => onOpenFolder(path)}><Icon name="folder" size={14} /><span>{path ? path.split("/").filter(Boolean).join(" / ") : "全部文件"}</span></button>)}
         {exclude.length > 0 && <span title={exclude.map(folderLabel).join("\n")}>排除 {exclude.length} 个子文件夹</span>}
-        <span>{base.coverage ? `已收录 ${total.toLocaleString()} 份文件` : total ? done === total ? `${total.toLocaleString()} 个文件全部可查找` : `${done.toLocaleString()} / ${total.toLocaleString()} 个文件可查找` : list.busy ? "正在核对文件" : "还没有文件"}</span>
-        <span>{exact ? "精确匹配" : meaning?.ready ? `按关键词和意思查找${rerank?.ready ? "，结果已精排" : ""}` : "按关键词查找"}</span>
-        <span title={access[base.access].hint}>{ASSISTANT[base.access]}</span>
-        {list.busy && <span className="kb-busy"><i className="spinner" aria-hidden="true" />正在分析</span>}</p>
-      {base.coverage && <p className="kb-coverage" aria-label="知识库覆盖情况">
-        <span>正文可读 <b>{base.coverage.readable}</b></span><span>部分可读 <b>{base.coverage.partial}</b></span>
-        <span title="没有可读取的正文，仍可按名称查找">仅文件名 <b>{base.coverage.nameOnly}</b></span>
-        <span title="已计算含义的文件包含在可读文件中">含义已就绪 <b>{base.coverage.semantic} / {done}</b></span>
-      </p>}
+        <span title={rerank?.ready && meaning?.ready && !exact ? "结果按相关程度重新排过序" : undefined}><Icon name="search" size={14} />{exact ? "精确匹配" : meaning?.ready ? "按关键词和意思查找" : "按关键词查找"}</span>
+        <span title={access[base.access].hint}><Icon name="sparkle" size={14} />{ASSISTANT[base.access]}</span></p>
+      <div className="kb-summary-state"><Coverage base={base} busy={list.busy} />
+        {base.coverage && meaning?.ready && base.coverage.semantic < done && <span title="还没有计算含义的文件只按关键词查找">已计算含义 {base.coverage.semantic.toLocaleString()} / {done.toLocaleString()}</span>}
+        {list.busy && <span className="kb-busy"><i className="spinner" aria-hidden="true" />正在分析</span>}</div>
       {notes.length > 0 && <p>{notes}</p>}
     </div>
-    <SearchInput value={query} label={`在「${name}」里查找`} placeholder="输入至少两个字查找正文或文件名，联网核对版本" onChange={value => { setRelated(undefined); setQuery(value); }} onClear={() => setQuery("")} onSubmit={() => void search()} />
+    <SearchInput value={query} label={`在「${name}」里查找`} placeholder={meaning?.ready ? "输入关键词或一句话，查找正文和文件名" : "输入关键词，查找正文和文件名"} onChange={value => { setRelated(undefined); setQuery(value); }} onClear={() => setQuery("")} onSubmit={() => void search()} />
     {Array.from(text).length===1 && <p className="kb-muted" role="status">再输入一个字即可查找。下方仍是文件列表。</p>}
     {(Array.from(text).length>=2) && <div className="kb-query-actions">
-      <button className="kb-link" type="button" aria-pressed={exact} onClick={()=>setExact(!exact)}>{exact?"✓ 精确匹配":"精确匹配"}</button>
       {items && <span role="status">{loading ? "正在查找…" : more ? "前 30 处匹配" : `${items.length} 处匹配`}</span>}
+      <button className="kb-toggle" type="button" aria-pressed={exact} title="只找和输入完全一样的文字" onClick={()=>setExact(!exact)}>{exact && <Icon name="check" size={13} />}精确匹配</button>
       {selection.allow && !!items?.some(x=>x.text) && <Button size="sm" disabled={loading || !online}
         onClick={()=>onAsk(`请按主题汇总「${text}」的选中匹配片段，逐项标明资料来源和位置。`,items.filter(x=>x.text).slice(0,12))}>
         {items.filter(x=>x.text).length>12?"汇总前 12 段":"汇总查找结果"}</Button>}
@@ -469,11 +464,14 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
   if (!list.bases.length) return <><EmptyState icon="graduation" title="用自己的文件回答问题"
     description="选几个文件夹组成知识库，在这里直接查找，或在文件助手里选用。打开「仅依据知识库」后，助手需要引用库内原文才能回答。"
     action={<Button variant="primary" icon="plus" onClick={create}>新建知识库</Button>} />{dialogs}</>;
+  const troubled = list.bases.filter(needsHelp).length;
   return <div className="kb-page">
     {toolsHost && createPortal(<button type="button" className="dk-button is-primary" onClick={create}><Icon name="plus" size={15} />新建知识库</button>, toolsHost)}
     {(list.bases.length>1 || search || attention) && <div className="kb-browse">
       <SearchInput label="筛选知识库" placeholder="查找知识库或文件夹" value={search} onChange={setSearch}/>
-      <div className="kb-filters"><button type="button" aria-pressed={attention} onClick={()=>setAttention(!attention)}>需要处理 <span>{list.bases.filter(needsHelp).length}</span></button></div>
+      {(attention || troubled>0) && <div className="kb-filters" role="group" aria-label="筛选知识库">
+        <button type="button" aria-pressed={!attention} onClick={()=>setAttention(false)}>全部<span>{list.bases.length}</span></button>
+        <button type="button" aria-pressed={attention} onClick={()=>setAttention(true)}>需要处理<span>{troubled}</span></button></div>}
     </div>}
     {!visible.length && <EmptyState compact icon="search" title="没有符合条件的知识库" action={<Button size="sm" onClick={()=>{setSearch("");setAttention(false);}}>清除筛选</Button>}/>}
     <ul ref={surface} tabIndex={-1} className="kb-list">{visible.map(item => <li key={item.id} data-target={menu.target === item.id || undefined} onContextMenu={event => {
@@ -482,22 +480,25 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
         if (id === "open") onOpen(item.id); else if (id === "ask") onAsk(item.id); else if (id === "edit") setEditing(item); else setRemoving(item);
       }, { target: item.id, trigger: event.currentTarget.querySelector("button") ?? undefined, point: { x: event.clientX, y: event.clientY } });
     }}>
+      {/* 整张卡片都可点开（按钮铺满卡片），状态、问助手与菜单浮在上面，各自可点。 */}
       <button type="button" className="kb-item" onClick={() => onOpen(item.id)}>
         <span className="kb-item-icon" aria-hidden="true"><Icon name="graduation" size={20} /></span>
         <span className="kb-item-name"><strong title={item.name}>{item.name}</strong>
-          <small title={item.folders.map(folderLabel).join("\n")}><span>{item.folders.map(path => path.split("/").filter(Boolean).join(" / ") || "全部文件").join("、")}</span></small></span>
-        <span className="kb-item-meta"><Progress base={item} busy={list.busy} /></span>
+          <small title={item.folders.map(folderLabel).join("\n")}>{item.folders.map(path => path.split("/").filter(Boolean).join(" / ") || "全部文件").join("、")}</small></span>
       </button>
-      <div className="kb-issues">
-        {!!item.uncovered.length && <button type="button" className="kb-warning" onClick={()=>onOpen(item.id)}>{item.uncovered.length} 个目录未覆盖</button>}
-        {problems(item).map(state=><button type="button" key={state} data-state={state} title={stateHint(state,item,list)}
-          onClick={()=>{setJump({id:item.id,state});onOpen(item.id);}}>{FILE_STATES[state][0]} {item.counts[state]}</button>)}
-        {!needsHelp(item) && !!count(item) && <span><Icon name="checkCircle" size={13}/>分析完成</span>}
+      <Menu label={`「${item.name}」的更多操作`} items={[{ label: "编辑", icon: "edit", onSelect: () => setEditing(item), restoreFocusOnSelect: true },
+        { label: "删除知识库", icon: "trash", danger: true, divider: true, onSelect: () => setRemoving(item), restoreFocusOnSelect: true }]} />
+      <ul className="kb-recent" aria-label="最近的资料">{item.recent?.slice(0, 3).map(file => <li key={file.key}>{typeGlyph(indexKind(file.kind, file.key), 18)}<span title={file.key}>{baseName(file.key)}</span>
+        {!!file.modified && <time>{formatFileDate(file.modified)}</time>}</li>)}</ul>
+      <div className="kb-item-state"><Coverage base={item} busy={list.busy} />
+        {needsHelp(item) && <div className="kb-issues">
+          {!!item.uncovered.length && <button type="button" onClick={()=>onOpen(item.id)}><i data-state="partial" aria-hidden="true"/>{item.uncovered.length} 个文件夹未分析</button>}
+          {problems(item).map(state=><button type="button" key={state} title={stateHint(state,item,list)}
+            onClick={()=>{setJump({id:item.id,state});onOpen(item.id);}}><i data-state={state} aria-hidden="true"/>{FILE_STATES[state][0]}<span>{item.counts[state].toLocaleString()}</span></button>)}
+        </div>}
       </div>
       <div className="kb-item-foot"><small title={access[item.access].hint}>{ASSISTANT[item.access]}</small>
-      <Button size="sm" variant="ghost" icon="sparkle" disabled={item.access === "off"} onClick={() => onAsk(item.id)}>问助手</Button>
-      <Menu label={`「${item.name}」的更多操作`} items={[{ label: "编辑", icon: "edit", onSelect: () => setEditing(item), restoreFocusOnSelect: true },
-        { label: "删除知识库", icon: "trash", danger: true, divider: true, onSelect: () => setRemoving(item), restoreFocusOnSelect: true }]} /></div>
+        <Button size="sm" variant="ghost" icon="sparkle" disabled={item.access === "off"} onClick={() => onAsk(item.id)}>问助手</Button></div>
     </li>)}</ul>
     {menu.popup}
     {dialogs}

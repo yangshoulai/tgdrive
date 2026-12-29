@@ -5,6 +5,9 @@
 //
 // 不依赖 Electron：密钥保管（Vault）与回源（Upstream）由外壳注入，便于在 Node 中测试（desktop/test/engine.test.mjs）。
 import { READ_LIMIT } from "../indexing/originals.js";
+import { contentType } from "../content-types.js";
+import type { Wanted } from "../sync/host.js";
+import type { LocalCopy } from "../transfer/downloads.js";
 import fs from "node:fs";
 import path from "node:path";
 import { checkFile, directoryUnder, openExisting } from "../local-paths.js";
@@ -35,6 +38,8 @@ export type EngineOptions = {
   vault: Vault;
   upstream: Upstream;
   settings: () => EngineSettings;
+  /** 同步文件夹里同一版本的原件；「始终保留」先从那里复制，缺的部分才联网。 */
+  original?: (file: Wanted) => Promise<LocalCopy | null>;
   now?: () => number;
   /** 路径到版本的映射在这段时间内确认过，就不再向服务器核对（毫秒）。 */
   freshMs?: number;
@@ -1220,7 +1225,6 @@ export class FileEngine {
       info = JSON.parse(space.keys.open(entry.info)) as Info;
     } catch { return; }
     const found: Located = { space, path: filePath, hash: space.keys.pathHash(filePath), etag: info.etag, entry, info, offline: false };
-    const workers = await this.connections();
     let cursor = 0;
     const next = () => {
       if (!this.isCurrentSpace(space)) return -1;
@@ -1231,6 +1235,8 @@ export class FileEngine {
     };
     this.hold(id);
     try {
+      await this.fromOriginal(found);
+      const workers = await this.connections();
       // 每个文件最多 workers 路，每一段先从共用的连接里取得一路：多个文件同时下载时合计不超过连接数。
       await Promise.all(Array.from({ length: workers }, async () => {
         for (;;) {
@@ -1258,6 +1264,40 @@ export class FileEngine {
     } finally {
       this.drop(id);
     }
+  }
+
+  /** 从同步文件夹的原件补齐缺块，不联网。原件中途变化、取消保留或退出登录时停下，剩下的照常从服务器下载。 */
+  private async fromOriginal(found: Located) {
+    const { space, entry, etag } = found, { id } = entry;
+    if (space.kind !== "n" || !this.options.original) return;
+    const copy = await this.options.original({ key: found.path, etag, size: entry.size }).catch(() => null);
+    if (!copy) return;
+    const missing = (index: number) => {
+      const current = this.isCurrentSpace(space) ? space.index.entry(id) : null;
+      return current?.state === "pinned" ? !hasBit(current.bitmap, index) && !this.inflight.has(`${id}:${index}`) : null;
+    };
+    try {
+      if (copy.size !== entry.size) return;
+      for (let index = 0; index < entry.blocks; index++) {
+        if (missing(index) === false) continue;
+        const data = missing(index) ? await copy.read(index).catch(() => null) : null;
+        if (!data) return;
+        // 读原件期间可能已有别处在补这一块，同一位置不能同时写两次。
+        const still = missing(index);
+        if (still === null) return;
+        if (!still) continue;
+        const work = this.writeBlock(space, entry, etag, index, data).then(() => data);
+        this.inflight.set(`${id}:${index}`, work);
+        try { await work; } finally { this.inflight.delete(`${id}:${index}`); }
+        // 还没有回源过：先按文件名给出类型，以后真的回源时再以服务器的为准。
+        if (found.info.pending && !found.info.cache) {
+          found.info = { ...found.info, type: contentType(found.path), cache: "private, no-cache",
+            disposition: `inline; filename*=UTF-8''${encodeURIComponent(found.path.slice(found.path.lastIndexOf("/") + 1))}` };
+          space.index.setInfo(id, space.keys.seal(JSON.stringify(found.info)));
+        }
+        this.changed("progress");
+      }
+    } finally { copy.release(); }
   }
 
   private count(bytes: number) {

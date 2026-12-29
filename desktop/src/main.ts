@@ -24,6 +24,7 @@ import { clean, type IndexLog } from "./indexing/log.js";
 import { indexChange } from "./indexing/changes.js";
 import { SyncClient } from "./sync/client.js";
 import { SyncedFiles } from "./synced-files.js";
+import { VideoReads, videoRead } from "./indexing/video-reads.js";
 import { registerSyncIpc } from "./sync/ipc.js";
 import { LocalStore } from "./store.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
@@ -152,6 +153,7 @@ function start() {
   let createIndex: (() => IndexController) | null = null;
   /** 预览直接读取同步文件夹里的原件；登录后按账号建立。 */
   let syncedFiles: SyncedFiles | null = null;
+  const videoReads = new VideoReads();
   let models: Required<Models>;
 
   /** 文件夹同步在主进程一侧的开关、托盘状态、传输限额与受保护的目录。 */
@@ -377,6 +379,7 @@ function start() {
       },
       defaultRoot: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
       vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection, foreground, "engine", warm),
+      original: async file => await syncedFiles?.copy(file) ?? null,
       config: () => config.store, save: next => { const updated = { ...config, store: next }; saveConfig(updated); config = updated; },
       changed: kind => {
         win?.webContents.send("store:changed", kind ?? "scope");
@@ -462,7 +465,7 @@ function start() {
       changed: () => sendPending(false),
       applied: () => sendPending(true),
     });
-    installGateway(ses, { localUiRoot, onRead: recordRead, foreground, covers, coverReads, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, warm, connectivity, pending,
+    installGateway(ses, { localUiRoot, onRead: recordRead, onContent: (request, url, response) => videoReads.note(videoRead(request, url, response)), foreground, covers, coverReads, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, warm, connectivity, pending,
       synced: async (request, url) => await syncedFiles?.handle(request, url) ?? null,
       onChange: change => { indexController?.changed(change); folderSync.syncClient?.wake(true); },
       onAuthenticated: bindTransfers,
@@ -574,7 +577,7 @@ function start() {
           },
           config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); folderSync.syncClient?.limits(folderSync.syncLimits()); },
           connections: () => config.store.connections, store: () => current() ? store : null,
-          window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath,
+          window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath, original: async file => current() ? await syncedFiles?.copy(file) ?? null : null,
           log: (level, detail) => log.write(level, detail),
           // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
           ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: (url, signal) => netFetch(ses, url, { signal }),
@@ -593,7 +596,10 @@ function start() {
         createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore,
           upstream:createUpstream(ses, cookies, activeServer, currentConnection, undefined, "index"), models,
           synced: async files => await folderSync.syncClient?.locate(files) ?? [],
-          online:()=>connectivity?.online === true, playing:statusItem.watching,
+          online:()=>connectivity?.online === true,
+          // 看本机已有的视频不影响索引，只有要联网读取时才让路。
+          playing:()=>statusItem.watching() && videoReads.networked(async file => !!(await syncedFiles?.locate([file]))?.[0] ||
+            !!(await indexStore.indexProbe(identity.namespace,[{...file,kind:"video"}]))[0]),
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
           confirm:(question,signal)=>confirmWindow.ask(question,signal), ffmpeg:ffmpegPath, reset:resetIndex, updated:indexUpdated, log:indexLog });
         indexController = config.general.smartIndex ? createIndex() : null;
@@ -610,6 +616,7 @@ function start() {
             if (change) indexController?.changed(change);
             return response;
           },
+          localCopy: async etag => current() ? indexStore.localCopy(etag) : null,
           trash: file => shell.trashItem(file), changed: folderSync.updateSync,
           log: (level, event, detail) => log.write(level, "文件夹同步", event, ...(detail ? [clean(detail)] : [])) });
         syncedFiles = new SyncedFiles({ bucket, client: () => current() ? folderSync.syncClient : null, folders: () => folderSync.syncViews,

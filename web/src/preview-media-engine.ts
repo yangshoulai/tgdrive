@@ -1,6 +1,8 @@
 /** 视频播放器（ArtPlayer）的独立入口；媒体状态与附件加载由预览界面负责。音乐使用原生 <audio>，见 preview-media.tsx。 */
 import Artplayer from "artplayer";
 import type { WindowMaximize } from "./ui";
+import { watchStall, type StallReport } from "./video-stall";
+import { readRate, writeRate } from "./playback-rate";
 
 export type MediaState = "loading" | "ready" | "buffering" | "failed";
 export type MediaProgress = { currentTime: number; duration: number };
@@ -36,7 +38,7 @@ function keyboardSetting(element: HTMLElement) {
 }
 /** 尺寸来源：stored 为已记录的尺寸，cover 为封面图比例（没有记录时的临时值），video 为视频元信息。 */
 export type VideoSizeSource = "stored" | "cover" | "video";
-type PlaybackEvents = { onEnded: () => void; onPlaying: (playing: boolean) => void; onProgress?: (progress: MediaProgress) => void; onVideoSize?: (width: number, height: number, source: VideoSizeSource) => void; onVideoFrame?: (video: HTMLVideoElement) => void; onRotate?: (degrees: number) => void; onCaptionOffset?: (seconds: number) => void };
+type PlaybackEvents = { onEnded: () => void; onPlaying: (playing: boolean) => void; onProgress?: (progress: MediaProgress) => void; onVideoSize?: (width: number, height: number, source: VideoSizeSource) => void; onVideoFrame?: (video: HTMLVideoElement) => void; onRotate?: (degrees: number) => void; onCaptionOffset?: (seconds: number) => void; onStall?: (report: StallReport) => void };
 function mediaProgress(media: HTMLMediaElement): MediaProgress {
   const duration = Number.isFinite(media.duration) ? Math.max(0, media.duration) : 0;
   const currentTime = Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0;
@@ -61,6 +63,19 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     // 快捷键由预览窗口统一处理，避免全局监听重复跳转或影响最小化后的页面操作。
     hotkey: false, mutex: true, autoSize: false, moreVideoAttr: { preload: "metadata", playsInline: true } });
   captionControl.addEventListener("click", () => { player.setting.show = false; }, true);
+  // 沿用上次的倍速。换源与重新加载时浏览器把倍速还原成 defaultPlaybackRate，所以两个值一起改；两者不同才是用户刚调过。
+  player.video.defaultPlaybackRate = player.video.playbackRate = readRate();
+  player.on("video:ratechange", () => {
+    const { video } = player, rate = video.playbackRate;
+    // 触屏长按临时快进，松手即还原，不算调节。
+    if (rate !== video.defaultPlaybackRate && !player.template.$player.classList.contains("art-fast-forward")) { video.defaultPlaybackRate = rate; writeRate(rate); }
+    // 快捷键能调到菜单里没有的速度（如 1.75×），ArtPlayer 这时不更新设置菜单。
+    if (player.setting.find(`playback-rate-${rate}`)) return;
+    const item = player.setting.find("playback-rate");
+    if (!item) return;
+    item.tooltip = `${rate}×`;
+    for (const option of item.selector ?? []) { option.default = false; option.$item?.classList.remove("art-current"); }
+  });
   // 右键菜单只留有用的项：播放器版本链接与「关闭」（点别处即可收起）不显示。
   for (const name of ["version", "close"]) player.contextmenu.remove(name);
   // ArtPlayer 一开始播放就隐藏封面，但网络慢时画面要过一会儿才到：封面留到第一帧解码出来再隐藏，加载期间不是一片空白。
@@ -148,6 +163,22 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     }
   };
   document.addEventListener("keydown", exitWebScreen, true);
+  // 播放设置、字幕菜单或右键菜单开着时点画面，只收起菜单，不切换播放。ArtPlayer 先处理画面的点击再收起设置，字幕菜单在按下时
+  // 就已收起，所以在按下的最早阶段（window 捕获，先于菜单自己的监听）记住，点击时拦下。
+  const onPicture = (target: EventTarget | null) => target instanceof Element && container.contains(target) && !target.closest(".art-bottom, .art-settings, .art-contextmenus");
+  let dismissing = false;
+  const pressed = (event: PointerEvent) => {
+    dismissing = event.button === 0 && onPicture(event.target) && Boolean(player.setting.show || player.contextmenu.show || captionControl.querySelector('[aria-expanded="true"]'));
+  };
+  const dismiss = (event: MouseEvent) => {
+    if (!dismissing) return;
+    dismissing = false;
+    if (!onPicture(event.target)) return;
+    event.preventDefault(); event.stopPropagation();
+    player.setting.show = false; player.contextmenu.show = false;
+  };
+  window.addEventListener("pointerdown", pressed, true);
+  container.addEventListener("click", dismiss, true);
   let currentUrl = url;
   // 进度条悬停预览：时长取播放器当前值，旋转随画面设置。
   const seekPreview = attachSeekPreview(player, () => currentUrl, () => rotation);
@@ -244,6 +275,17 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   player.on("video:seeking", thumbnailState);
   player.on("video:ended", () => { markReady(); events?.onPlaying(false); events?.onEnded(); });
   player.on("video:error", () => { thumbnailState(); notify("failed", player.video.error); });
+  // 进度在走、画面和声音却停了：自动从当前位置恢复。重新加载后等读到时长再跳回原处。
+  let restoring: (() => void) | null = null;
+  const stall = watchStall(player.video, { active: () => !destroyed && ready, report: value => events?.onStall?.(value), reload: () => {
+    const video = player.video, at = video.currentTime;
+    if (restoring) video.removeEventListener("loadedmetadata", restoring);
+    restoring = () => { restoring = null; video.currentTime = at; };
+    video.addEventListener("loadedmetadata", restoring, { once: true });
+    ready = false; notify("loading");
+    video.load();
+    void video.play().catch(() => undefined);
+  } });
   /** 窄窗口和长时长优先留出时钟的空间，额外的浏览操作按实际控件宽度收进设置。 */
   const squeezeLevels = ["art-squeeze-thumbnail", "art-squeeze-1", "art-squeeze-2", "art-squeeze-3"];
   const fitControls = () => {
@@ -391,7 +433,8 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       seekBy(player.video, direction / 30); updateProgress();
     },
     setSource: (nextUrl: string, _name: string, nextCover?: string, nextSize?: { width: number; height: number }) => {
-      sourceVersion++;
+      sourceVersion++; stall.reset(true);
+      if (restoring) { player.video.removeEventListener("loadedmetadata", restoring); restoring = null; }
       currentUrl = nextUrl; seekPreview.reset();
       player.pause(); ready = false; notify("loading");
       container.style.removeProperty("--preview-video-ratio"); lastSize = null;
@@ -436,6 +479,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     destroy: () => {
       stopMaximized?.();
       destroyed = true; version++; seekPreview.destroy(); observer.disconnect(); document.removeEventListener("keydown", exitWebScreen, true);
+      window.removeEventListener("pointerdown", pressed, true); container.removeEventListener("click", dismiss, true); stall.stop();
       if (cover) { cover.onload = null; cover.src = ""; }
       player.destroy(); container.style.removeProperty("--preview-video-ratio");
       if (subtitleUrl) URL.revokeObjectURL(subtitleUrl);

@@ -65,6 +65,16 @@ test("补封面记录：只保留列出的字段，去掉地址和路径", async
   assert.equal(parseCoverReport("[tessera:cover] " + JSON.stringify({ outcome: "hack" })), null);
 });
 
+test("视频画面停住的记录只保留扩展名与状态数字", async () => {
+  const { parseVideoReport } = await import("../dist/diagnostics.js");
+  const send = value => parseVideoReport("[tessera:video] " + JSON.stringify(value));
+  assert.deepEqual(send({ action: "seek", ext: "mp4", detail: "t=120 rate=1.5 size=1920x1080 seek=-1 name=秘密.mp4 /Users/me", name: "秘密.mp4" }),
+    { title: "视频画面停住，已原地恢复解码", detail: { ext: "mp4", detail: "t=120 rate=1.5 size=1920x1080 seek=-1" } });
+  assert.equal(send({ action: "recovered", ext: "../x" }).detail.ext, "");
+  for (const value of [{ action: "constructor" }, { action: "x" }, null]) assert.equal(send(value), null);
+  assert.equal(parseVideoReport("[tessera:video] {坏的"), null);
+});
+
 test("固定的中文原因写进日志，夹带名称、地址或账号的不写", () => {
   assert.match(errorSummary(new Error("请联网登录后使用本机智能索引")), /^Error 请联网登录后使用本机智能索引/);
   assert.match(errorSummary("Error invoking remote method 'transfer:activity': Error: 传输记录正在恢复，请稍后"), /传输记录正在恢复，请稍后/);

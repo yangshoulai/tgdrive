@@ -18,6 +18,7 @@ import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings
 import { isAudioWindow, isFilePreviewWindow, isMiniWindow, isSettingsWindow, isVideoWindow, windowKind } from "./window-kind";
 import { lazyView, windowChunk } from "../lazy";
 import { installTooltips } from "./tooltip";
+import { setPlaybackReporter } from "../playback-report";
 
 // 每类窗口只加载自己的界面：播放、图片、设置等小窗不必带上整个工作区。
 // 加载中不显示内容（窗口等首帧再出现），加载失败时整个窗口给出说明与「重新加载」，不能留下空白窗口。
@@ -36,7 +37,11 @@ if (!windowKind) void DesktopShell.preload();
 setRootLabel("全部文件");
 installTooltips();
 setFileGlyph(typeGlyph);
-if (isDesktopShell) setCoverReporter(report => console.info("[tessera:cover] " + JSON.stringify(report)));
+if (isDesktopShell) {
+  setCoverReporter(report => console.info("[tessera:cover] " + JSON.stringify(report)));
+  // 视频画面卡住与自动恢复的结果同样写进诊断日志。
+  setPlaybackReporter(report => console.info("[tessera:video] " + JSON.stringify(report)));
+}
 
 export function App() {
   // 页面地址是 tessera.localhost：先取得服务器的真实地址，分享链接、S3 地址与助手的客户端环境才正确。

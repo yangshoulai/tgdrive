@@ -2,7 +2,9 @@ import { Worker } from "node:worker_threads";
 import type { FileEngine, EngineOptions, EngineSettings, StoreChange } from "./engine.js";
 import type { LocalCopy } from "../transfer/downloads.js";
 import type { Upstream } from "./keys.js";
+import type { Wanted } from "../sync/host.js";
 import { Channel } from "./channel.js";
+import { Copies, borrow } from "./copies.js";
 
 export type WorkerConfig = { io: BigUint64Array; root: string; device: string; settings: EngineSettings; generation: Int32Array };
 type Direct = "indexIdentity" | "indexInput" | "indexProbe" | "usage" | "normalProgress" | "normalUsage" | "diskUsage" | "clear" | "states" | "entries" | "page" |
@@ -16,6 +18,8 @@ export class EngineClient {
   private readonly io = new BigUint64Array(new SharedArrayBuffer(16));
   counters() { return [Number(Atomics.load(this.io, 0)), Number(Atomics.load(this.io, 1))]; }
   private readonly rpc: Channel;
+  /** 借给存储线程的同步文件夹原件。 */
+  private readonly originals = new Copies();
   private readonly forwards = new Map<number, () => Promise<Response>>();
   private readonly checks = new Map<number, Guard>();
   private next = 0;
@@ -56,12 +60,16 @@ export class EngineClient {
             changed(args[2] as StoreChange);
           }
           return;
+        case "copy": return this.closed ? null : Promise.resolve(options.original?.(first as Wanted)).then(copy => this.originals.lend(copy));
+        case "read": return this.originals.read(first as number, second as number);
+        case "releaseCopy": return this.originals.release(first as number);
         case "metric": return options.metric?.(...args as [string, number, number, number]);
         default: throw new Error("不支持的存储请求");
       }
     });
     const failed = () => {
       this.rpc.close();
+      this.originals.close();
       if (!this.closed) {
         this.closed = true;
         this.revoke(true);
@@ -115,7 +123,7 @@ export class EngineClient {
     this.closed = true;
     this.revoke(true);
     try { await this.rpc.call("close"); }
-    finally { this.rpc.close(); await this.worker.terminate(); }
+    finally { this.rpc.close(); this.originals.close(); await this.worker.terminate(); }
   }
 
   async verifiedAccount(bucket: number, current: Guard, bind: boolean, expectedNamespace?: string) {
@@ -139,15 +147,11 @@ export class EngineClient {
 
   async localCopy(etag: string): Promise<LocalCopy | null> {
     const epoch = Atomics.load(this.generation, 0);
-    const copy = await this.rpc.call<{ id: number; size: number; blocks: number } | null>("copy", [etag]);
-    if (!copy) return null;
-    return { size: copy.size, blocks: copy.blocks,
-      read: async index => {
-        const bytes = await this.rpc.call<Uint8Array | null>("read", [copy.id, index]);
-        return bytes && epoch === Atomics.load(this.generation, 0) ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null;
-      },
-      release: () => this.rpc.notify("releaseCopy", copy.id),
-    };
+    const copy = await borrow(this.rpc, etag);
+    return copy && { ...copy, read: async index => {
+      const bytes = await copy.read(index);
+      return epoch === Atomics.load(this.generation, 0) ? bytes : null;
+    } };
   }
 
   async handle(request: Request, url: URL, forward: () => Promise<Response>) {

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { RECOGNIZER, windowKind } from "./resource-usage.js";
 import { coverTrace } from "./cover-trace.js";
-import { errorSummary, MainLog, parseCoverReport, scriptPosition } from "./diagnostics.js";
+import { errorSummary, MainLog, parseCoverReport, parseVideoReport, scriptPosition } from "./diagnostics.js";
 
 import { finishPreview, previousStalls, recordLongTasks, recordMainDelay } from "./performance.js";
 
@@ -125,6 +125,8 @@ export function monitorRuntime(log: MainLog, storage?: () => string) {
         }
         return;
       }
+      const video = event.level === "info" ? parseVideoReport(event.message) : null;
+      if (video) { log.write(video.title === "视频画面已恢复" ? "info" : "warn", label(), video.title, video.detail); return; }
       if (event.level !== "error") return;
       const where = scriptPosition(event.sourceId, event.lineNumber);
       if (where || event.message.startsWith("Uncaught")) {

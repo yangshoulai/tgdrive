@@ -11,6 +11,7 @@ import type { Upstream, Vault } from "./engine/keys.js";
 type Options = {
   metric?: EngineOptions["metric"];
   defaultRoot: string; device: string; vault: Vault; upstream: Upstream;
+  original?: EngineOptions["original"];
   config: () => StoreConfig; save: (next: StoreConfig) => void; changed: (kind?: StoreChange) => void;
 };
 export type StoreUsage = (EngineUsage | { signedOut: true }) & { settings: StoreConfig; location: string; moving: boolean };
@@ -79,7 +80,7 @@ export class LocalStore {
         this.options.metric?.(phase, ms, items, changed);
         if (phase === "worker-exit") this.recover();
       },
-      root, device: this.options.device, vault: this.options.vault,
+      root, device: this.options.device, vault: this.options.vault, original: this.options.original,
       upstream: (path, init) => recovery && this.recoveryAbort?.signal === recovery
         ? this.options.upstream(path, { ...init, signal: AbortSignal.any([recovery, AbortSignal.timeout(8000), ...(init?.signal ? [init.signal] : [])]) })
         : this.options.upstream(path, init),

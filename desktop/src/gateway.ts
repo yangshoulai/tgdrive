@@ -35,6 +35,8 @@ export async function dropServiceWorkers(session: Session) {
 export type GatewayOptions = {
   localUiRoot?: string;
   onRead?: (pathname: string, response: Response | null, elapsed: number) => void;
+  /** 读取文件内容的响应头已就绪：判断正在看的视频是否要联网（indexing/video-reads.ts）。不能读取响应体。 */
+  onContent?: (request: Request, url: URL, response: Response) => void;
   /** 当前服务器地址（如 https://tessera.example.com），未配置时返回 null。每个请求都会读取，修改地址立即生效。 */
   server: () => string | null;
   /** 地址切换开始时递增，防止旧请求在恢复原地址后重新生效。 */
@@ -181,7 +183,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
     try {
       let response = await options.synced?.(request, url).catch(() => null) ?? (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
       if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
-      if (request.method === "GET") { reported = true; options.onRead?.(url.pathname, response, performance.now() - started); }
+      if (request.method === "GET") { reported = true; options.onRead?.(url.pathname, response, performance.now() - started); options.onContent?.(request, url, response); }
       // 引擎在连不上服务器时自己返回目录记录（x-tessera-local: offline），同样算作离线。
       const proxyDown = unreachable(response.status, response.headers.get("content-type"));
       const down = proxyDown || response.headers.get("x-tessera-local") === "offline";

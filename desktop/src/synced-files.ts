@@ -1,24 +1,20 @@
 // 预览直接读取同步文件夹里的原件（docs/folder-sync-design.md §16）：不联网，也不再存一份加密副本。
 // 只返回同步确认过、之后没有动过的同一版本；对不上、读不到时按没有处理，由网关照常使用本机副本或联网读取。
 // 不依赖 Electron，只读。本机路径只留在主进程，不进入响应、页面和日志。
-import path from "node:path";
+import { contentType } from "./content-types.js";
 import { BLOCK_SIZE } from "./engine/crypto.js";
 import type { Upstream } from "./engine/keys.js";
 import { syncedCopy } from "./indexing/originals.js";
 import type { Located, Wanted } from "./sync/host.js";
+import type { LocalCopy } from "./transfer/downloads.js";
 
 const CONTENT_PATH = "/api/user/v1/content";
 /** 同步线程正忙时最多等这么久，超过就走原来的途径，不能让预览干等。 */
 const WAIT_MS = 400;
+/** 保存副本、下载到文件夹时可以多等一会儿：等不到就要从服务器下载整个文件。 */
+const COPY_WAIT_MS = 5000;
 /** 记住的位置个数：看视频、翻 PDF 会对同一个文件连续发很多次请求。 */
 const KNOWN = 200;
-/** 页面按文件记录里的类型选择预览方式，这里只需让 <img>、<audio>、<video> 能认出来。网页一律不给可执行的类型。 */
-const TYPES: Record<string, string> = {
-  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon", svg: "image/svg+xml",
-  mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime", mkv: "video/x-matroska", ogv: "video/ogg",
-  mp3: "audio/mpeg", m4a: "audio/mp4", m4b: "audio/mp4", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", wav: "audio/wav", flac: "audio/flac", aac: "audio/aac",
-  pdf: "application/pdf", txt: "text/plain", md: "text/plain", csv: "text/plain", log: "text/plain", srt: "text/plain", vtt: "text/plain", lrc: "text/plain",
-};
 
 type Client = { locate(files: Wanted[]): Promise<(Located | null)[]> };
 type Options = {
@@ -44,21 +40,27 @@ export class SyncedFiles {
   }
 
   /** 哪些文件在同步文件夹里有同一版本。 */
-  async locate(files: Wanted[]): Promise<(Located | null)[]> {
+  async locate(files: Wanted[], wait = this.options.wait ?? WAIT_MS): Promise<(Located | null)[]> {
     const client = this.options.client(), out: (Located | null)[] = files.map(() => null);
     const hits = client ? files.flatMap((file, n) => file.etag && this.covers(file.key) ? [n] : []) : [];
     for (let i = 0; i < hits.length; i += 500) {
       const batch = hits.slice(i, i + 500);
-      const found = await this.soon(client!.locate(batch.map(n => files[n]!)));
+      const found = await this.soon(client!.locate(batch.map(n => files[n]!)), wait);
       if (!found) break;
       batch.forEach((n, at) => { out[n] = found[at] ?? null; });
     }
     return out;
   }
 
-  private async soon<T>(work: Promise<T>): Promise<T | null> {
+  /** 「始终保留」、下载到文件夹与用本机应用打开：同一版本的原件，按块读取；没有时返回 null。 */
+  async copy(file: Wanted): Promise<LocalCopy | null> {
+    const [at] = await this.locate([file], COPY_WAIT_MS);
+    return at ? syncedCopy(at) : null;
+  }
+
+  private async soon<T>(work: Promise<T>, wait: number): Promise<T | null> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    try { return await Promise.race([work.catch(() => null), new Promise<null>(done => { timer = setTimeout(done, this.options.wait ?? WAIT_MS, null); })]); }
+    try { return await Promise.race([work.catch(() => null), new Promise<null>(done => { timer = setTimeout(done, wait, null); })]); }
     finally { clearTimeout(timer); }
   }
 
@@ -110,7 +112,7 @@ export class SyncedFiles {
       cancel: reason => rest?.cancel(reason),
     });
     const headers = new Headers({
-      "content-type": TYPES[path.posix.extname(key).slice(1).toLowerCase()] ?? "application/octet-stream", etag: `"${etag}"`, "accept-ranges": "bytes",
+      "content-type": contentType(key), etag: `"${etag}"`, "accept-ranges": "bytes",
       "content-length": String(range.end - range.start + 1), "cache-control": "private, no-cache", "x-content-type-options": "nosniff",
       "content-security-policy": "sandbox", "content-disposition": "inline", "x-tessera-local": "synced",
     });

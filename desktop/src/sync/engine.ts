@@ -7,7 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fingerprintFile } from "../transfer/uploads.js";
 import type { Upstream } from "../engine/keys.js";
-import { Cloud, yieldTurn, type CloudOptions, type RawEntry } from "./cloud.js";
+import type { LocalCopy } from "../transfer/downloads.js";
+import { Cloud, isDiskFull, yieldTurn, type CloudOptions, type RawEntry } from "./cloud.js";
 import { Disk } from "./disk.js";
 import { Ignore, WORK } from "./ignore.js";
 import { caseClashes, conflictName, isConflictCopy, unsupportedName } from "./names.js";
@@ -22,6 +23,7 @@ export type EngineOptions = {
   /** 本机文件夹的完整路径与云端文件夹（以 / 结尾）。 */ local: string; remote: string;
   mode: Mode; db: string;
   upstream: Upstream;
+  /** 本机存储里同一版本的完整副本，有时不必下载。 */ localCopy?: (etag: string) => Promise<LocalCopy | null>;
   /** 移到系统废纸篓。 */ trash: (file: string) => Promise<void>;
   /** 仅上传：本地删除时云端也移到回收站。 */ propagateDeletes?: boolean;
   /** null 为默认规则。 */ rules?: string[] | null;
@@ -640,14 +642,46 @@ export class SyncEngine {
     await this.disk.room(remote.size);
     const file = path.join(this.disk.tmp, "dl-" + createHash("sha256").update(`${key}\n${remote.etag}`).digest("hex").slice(0, 24));
     await this.step("download");
-    await this.cloud.download(this.key(key), remote, file, signal);
-    const fingerprint = await fingerprintFile(file, remote.size, undefined, signal);
+    const local = await this.fromLocal(remote, file, signal);
+    if (!local) await this.cloud.download(this.key(key), remote, file, signal);
+    let fingerprint = await fingerprintFile(file, remote.size, undefined, signal);
+    if (local && fingerprint !== remote.fingerprint) {
+      // 本机副本与云端的指纹对不上：不用它，重新下载。
+      await fs.promises.rm(file, { force: true });
+      await this.cloud.download(this.key(key), remote, file, signal);
+      fingerprint = await fingerprintFile(file, remote.size, undefined, signal);
+    }
     if (remote.size && remote.fingerprint && remote.fingerprint !== fingerprint) {
       await fs.promises.rm(file, { force: true });
       throw new Blocked("failed", "下载的内容校验不通过，稍后重试");
     }
     await this.step("download:done");
     return { file, fingerprint };
+  }
+
+  /** 本机存储里有同一版本的完整副本时写到 file，不联网。中途读不到时返回 false，已经写好的部分由下载接着补完。 */
+  private async fromLocal(remote: RemoteEntry, file: string, signal?: AbortSignal): Promise<boolean> {
+    // 云端没有指纹就核对不了内容，照常下载。
+    if (!remote.size || !remote.fingerprint) return false;
+    const copy = await this.options.localCopy?.(remote.etag).catch(() => null);
+    if (!copy) return false;
+    try {
+      if (copy.size !== remote.size) return false;
+      const out = await fs.promises.open(file, "w");
+      try {
+        for (let index = 0; index < copy.blocks; index++) {
+          signal?.throwIfAborted();
+          const data = await copy.read(index).catch(() => null);
+          if (!data) return false;
+          await out.writeFile(data);
+          this.report({ bytes: this.progress.bytes + data.length });
+        }
+      } finally { await out.close(); }
+      return (await fs.promises.stat(file)).size === remote.size;
+    } catch (error) {
+      if (isDiskFull(error)) throw new Pause("disk", "这台电脑的空间不足");
+      throw error;
+    } finally { copy.release(); }
   }
 
   private async download(key: string, plan: Plan, signal?: AbortSignal) {

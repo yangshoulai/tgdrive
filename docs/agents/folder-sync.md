@@ -29,3 +29,4 @@
 - 测试：`desktop/test/sync-host.test.mjs`（监听、轮询、暂停、移除、确认删除、冲突、工作线程）、`desktop/test/sync.test.mjs`（对比表、误删保护、随机双机、逐步 SIGKILL；`SYNC_SEEDS=1,2,3` 指定随机种子）、`desktop/test/sync-server.test.mjs`（对接真实服务器，没有 `.venv-net` 时跳过；其中「连续使用」随机操作并反复强制结束服务器，默认 5 秒，`SYNC_SOAK=<秒数>`、`SYNC_SOAK_SEED=<种子>` 跑久一些或重现）、`tests/test_folder_sync.py`。模拟云端 `test/support/sync-cloud.mjs` 的规则要与服务器一致。改动引擎后用至少 1,000 个种子跑一次随机测试。
 - 预览经 `synced-files.ts` 直接读取同步文件夹里的原件（设计 §16），同样由 `SyncHost.locate` 核对版本；对不上时返回 `null`，交给引擎处理，不要报错。回归：`desktop/test/synced-files.test.mjs`。
 - 智能索引经 `SyncHost.locate` 读取同步文件夹里的原件：只返回基线确认过、之后没有动过的文件，只读。改基线的写入时机或 `Stamp` 的含义时要同时看 `desktop/src/indexing/originals.ts` 与 `desktop/test/synced-index.test.mjs`。
+- 同步下载先用本机存储里同一版本的完整副本（`engine.ts` 的 `fromLocal`），「始终保留」、下载到文件夹和用本机应用打开先用同步文件夹的原件（`SyncedFiles.copy`），设计 §18。副本必须过指纹核对才能放进同步文件夹；新增读取原文件的途径也要先看这两处，不要直接下载。回归：`desktop/test/local-reuse.test.mjs`，随机双机测试也会混入残缺和损坏的副本。
