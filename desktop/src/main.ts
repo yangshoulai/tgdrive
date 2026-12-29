@@ -687,7 +687,7 @@ function start() {
     updating.updates = new UpdateChecker({
       repository: testFeed ? "test/test" : repository, listUrl: testFeed ? testFeed + "releases.json" : undefined,
       current: app.getVersion(), channel: () => config.general.updates,
-      fetch: url => plainFetch(ses, url, { headers: { accept: "application/vnd.github+json", "user-agent": "Tessera-Desktop" }, signal: AbortSignal.timeout(15000) }),
+      fetch: url => plainFetch(ses, url, { headers: { accept: url.endsWith(".atom") ? "application/atom+xml" : "application/vnd.github+json", "user-agent": "Tessera-Desktop" }, signal: AbortSignal.timeout(15000) }),
       changed: broadcastUpdate,
       found: release => void updating.prepareUpdate(release, true),
     });

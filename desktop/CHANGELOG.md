@@ -2,6 +2,13 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.89] - 2026-12-29
+
+适用于 [Tessera 2.41.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.41.0)，服务器 2.20.0 及以上也可以使用，服务器不需要更新。这一版还没有在 Windows 实机上操作验证。
+
+- 修复多人共用代理或网络时，检查更新提示「GitHub 返回 403」的问题：访问次数用完后会换一种方式继续检查。
+- 仍然查不到时，会说明原因和大约多久后可以再试。自动检查没有成功时，一小时后重试，不再等到第二天。
+
 ## [1.0.0-beta.88] - 2026-12-29
 
 适用于 [Tessera 2.41.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.41.0)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。

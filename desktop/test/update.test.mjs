@@ -53,3 +53,22 @@ test("检查：成功时报告新版本，同一版本只提示一次；失败�
   assert.equal(calls, before + 1);
   assert.ok(states.some(state => state.checking));
 });
+
+test("接口额度用完时改读发布订阅；订阅也没有结果时说明多久后再试", async () => {
+  const entry = tag => `<entry><id>tag:github.com,2008:Repository/1/${tag}</id><updated>2026-12-29T06:54:49Z</updated><title>${tag}</title></entry>`;
+  let feed = () => new Response(`<feed><id>tag:github.com,2008:https://github.com/o/r/releases</id>${["v9.0.0", "desktop-v1.0.0-beta.3", "desktop-v1.0.0-beta.2"].map(entry).join("")}</feed>`);
+  const urls = [], make = current => new UpdateChecker({ repository: "o/r", current, channel: () => "release",
+    fetch: async url => { urls.push(url); return url.endsWith(".atom") ? feed()
+      : new Response("{}", { status: 403, headers: { "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1500) } }); },
+    changed: () => {}, found: () => {} });
+  const state = await make("1.0.0-beta.2").check();
+  assert.equal(state.error, null);
+  assert.equal(state.available?.version, "1.0.0-beta.3");
+  assert.equal(state.available?.url, "https://github.com/o/r/releases/tag/desktop-v1.0.0-beta.3");
+  assert.deepEqual(urls, ["https://api.github.com/repos/o/r/releases?per_page=50", "https://github.com/o/r/releases.atom"]);
+  assert.deepEqual([(await make("1.0.0-beta.3").check()).available, (await make("1.0.0-beta.3").check()).error], [null, null]);
+  for (const failing of [() => new Response(`<feed>${entry("v9.0.0")}</feed>`), () => new Response("", { status: 502 }), () => { throw new Error("断网"); }]) {
+    feed = failing;
+    assert.match((await make("1.0.0-beta.2").check()).error, /共用次数.*约 2[45] 分钟后再试/);
+  }
+});

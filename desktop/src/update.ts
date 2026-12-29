@@ -5,6 +5,7 @@
  * 这里只读桌面端的发布（跳过草稿；正式版通道也跳过预发布），比当前版本新时报告版本号与发布页。
  * 下载与安装由 installer.ts 负责（electron-updater）；不能自动安装时只提示并打开下载页。
  * 请求不带任何账号或设备信息。
+ * GitHub 接口对未登录的访问按出口 IP 限制每小时 60 次，多人共用代理时很容易用完；这时改读发布页的 Atom 订阅，它不占这个额度。
  */
 
 export type Channel = "release" | "prerelease" | "off";
@@ -70,6 +71,22 @@ export function newestRelease(list: unknown, current: string, channel: Channel):
   return best;
 }
 
+/** 发布页的 Atom 订阅 → 与接口相同的发布列表。只含最近十个发布（不分桌面端与服务端），也不标明是否预发布。 */
+export function atomReleases(xml: string, repository: string) {
+  return [...xml.matchAll(/<entry>[\s\S]*?<\/entry>/g)].flatMap(([entry]) => {
+    const tag = /<id>[^<]*\/([^\/<]+)<\/id>/.exec(entry)?.[1] ?? "";
+    return TAG.test(tag) ? [{ tag_name: tag, html_url: `https://github.com/${repository}/releases/tag/${tag}`,
+      published_at: /<updated>([^<]+)<\/updated>/.exec(entry)?.[1] ?? null }] : [];
+  });
+}
+
+/** 额度用完时的说明：写明多久后恢复。 */
+function limited(response: Response) {
+  const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000 - Date.now();
+  const wait = reset > 0 && reset <= 3600_000 ? `约 ${Math.ceil(reset / 60_000)} 分钟后` : "稍后";
+  return `当前网络访问 GitHub 过于频繁（与使用同一代理或网络的人共用次数），请${wait}再试`;
+}
+
 export type UpdateOptions = {
   /** owner/repo */ repository: string | null;
   /** 发布列表的地址，默认 GitHub API；只供本机验证替换。 */ listUrl?: string;
@@ -87,9 +104,9 @@ export class UpdateChecker {
 
   constructor(private readonly options: UpdateOptions) {}
 
-  /** 启动后稍等再检查，之后每天检查一次。 */
-  start(delayMs = 30_000, everyMs = 24 * 3600_000) {
-    const run = () => { void this.check().finally(() => { this.timer = setTimeout(run, everyMs); }); };
+  /** 启动后稍等再检查，之后每天检查一次；没有查成时过一小时再试。 */
+  start(delayMs = 30_000, everyMs = 24 * 3600_000, retryMs = 3600_000) {
+    const run = () => { void this.check().finally(() => { this.timer = setTimeout(run, this.state.error ? retryMs : everyMs); }); };
     this.timer = setTimeout(run, delayMs);
   }
 
@@ -101,9 +118,7 @@ export class UpdateChecker {
     if (this.state.checking) return this.state;
     this.set({ checking: true, error: null });
     try {
-      const response = await this.options.fetch(this.options.listUrl ?? `https://api.github.com/repos/${this.options.repository}/releases?per_page=50`);
-      if (!response.ok) throw new Error(response.status === 404 ? "找不到发布页面" : `GitHub 返回 ${response.status}`);
-      const available = newestRelease(await response.json(), this.options.current, channel === "off" ? "release" : channel);
+      const available = newestRelease(await this.releases(this.options.repository), this.options.current, channel === "off" ? "release" : channel);
       this.set({ checking: false, checkedAt: Date.now(), available });
       if (available && !this.announced.has(available.version)) {
         this.announced.add(available.version);
@@ -113,6 +128,19 @@ export class UpdateChecker {
       this.set({ checking: false, checkedAt: Date.now(), error: `无法检查更新：${error instanceof Error ? error.message : String(error)}` });
     }
     return this.state;
+  }
+
+  private async releases(repository: string): Promise<unknown> {
+    const response = await this.options.fetch(this.options.listUrl ?? `https://api.github.com/repos/${repository}/releases?per_page=50`);
+    if (response.ok) return response.json();
+    if (response.status !== 403 && response.status !== 429) throw new Error(response.status === 404 ? "找不到发布页面" : `GitHub 返回 ${response.status}`);
+    const reason = limited(response);
+    if (this.options.listUrl) throw new Error(reason);
+    const list = await this.options.fetch(`https://github.com/${repository}/releases.atom`)
+      .then(async feed => feed.ok ? atomReleases(await feed.text(), repository) : [], () => []);
+    // 订阅里没有桌面端的发布时不能说成「已是最新」。
+    if (!list.length) throw new Error(reason);
+    return list;
   }
 
   private set(patch: Partial<UpdateState>) {
