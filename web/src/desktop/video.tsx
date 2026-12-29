@@ -103,7 +103,7 @@ export function VideoApp() {
   if (checking || payload === undefined || !session || !payload) {
     const loading = payload === undefined || checking && Boolean(payload);
     if (loading && !slow) return <div className="dk-window-quiet" />;
-    return <div className="dk-video-state">
+    return <div className="dk-video-state" data-surface="preview">
       <header className="dk-drag"><span>{title}</span></header>
       <div className="dk-video-state-content" role={loading ? "status" : "alert"}>
         {loading ? <><span className="spinner" /><strong>正在打开视频…</strong></> : <>

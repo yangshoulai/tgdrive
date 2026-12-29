@@ -162,7 +162,7 @@
 
 /* ---------- 一、桌面令牌（深色） ---------- */
 :root[data-shell][data-theme="dark"], .dk-theme-preview[data-theme="dark"],
-:root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window), :root[data-shell] [data-surface="preview"] {
+:root[data-shell] [data-surface="preview"] {
   --bg: #1D232D;
   --star: #E8B03C;
   --bg-side: #151A21;
@@ -208,8 +208,8 @@
   color-scheme: dark;
 }
 
-/* 图片与播放器保留中性石墨表面，避免工作区的蓝灰色影响看图。文档窗口与 reader 表面跟随主题。 */
-:root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window),
+/* 图片与播放器保留中性石墨表面，避免工作区的蓝灰色影响看图。文档窗口与 reader 表面跟随主题。
+ * 深色只写在 preview 表面上，不写在独立窗口的 :root 上：从这些窗口打开的编辑信息、分享设置等弹窗跟随主题。 */
 :root[data-shell] [data-surface="preview"] {
   --bg: #1C1E24;
   --bg-side: #16181D;

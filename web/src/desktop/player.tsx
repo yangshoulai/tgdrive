@@ -78,7 +78,7 @@ export function AudioApp() {
   if (checking || payload === undefined || !session || !payload || session.unlocked === false) {
     const loading = checking || payload === undefined;
     if (loading && !slow) return <div className="dk-window-quiet" />;
-    return <div className="dk-video-state">
+    return <div className="dk-video-state" data-surface="preview">
       <header className="dk-drag"><span>{title}</span></header>
       <div className="dk-video-state-content" role={loading ? "status" : "alert"}>
         {loading ? <><span className="spinner" /><strong>正在打开音乐…</strong></> : <>

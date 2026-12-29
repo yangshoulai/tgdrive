@@ -173,7 +173,7 @@ export function FilePreviewWindow() {
   if (!session) return null;
   if (payload !== "idle" && (loading || !session || session.unlocked === false || !payload)) {
     if (loading && !slow) return <div className="dk-window-quiet" />;
-    return <div className="dk-video-state">
+    return <div className="dk-video-state" data-surface={windowType === "image" ? "preview" : undefined}>
       <header className="dk-drag"><span>{title}</span></header>
       <div className="dk-video-state-content" role={loading ? "status" : "alert"}>
         {loading ? <><span className="spinner" /><strong>正在打开预览…</strong></> : <>
