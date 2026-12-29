@@ -1,13 +1,11 @@
 // 在没有 Node 和外网权限的阅读器中运行。普通归档只看目录，绝不递归解析条目。
+import { BATCH, BUILTIN, COLUMNS, ENTRY, REASONS, cellNumber, formatKind, numberer } from "./shared.js";
+import { legacy } from "./legacy.js";
+import { rtf, webText } from "./plain.js";
+export { REASONS };
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-/** 整个条目一次读进内存的上限（电子书的一章、一张幻灯片）。Word 正文、工作表和共享文字分段解析，不受它限制。 */
-const ENTRY = 256*1024**2;
 /** 分段解析时，不能再拆开的一个元素最大多少字符。只用来挡住故意构造的文件。 */
 const PIECE = 128*1024**2;
-/** 攒到这么多字就先交出一批，调用方存好后再接着要。 */
-const BATCH = 1_000_000;
-/** 固定的原因说明，写进诊断日志；其他错误不带内容。 */
-export const REASONS = ["内容解开后过大","文件结构不支持","没有可读取的文字"];
 function safe(name) {
   return !!name && name.length <= 1024 && !/^[\\/]|[\\\x00-\x1f]|^[a-z]:/i.test(name)
     && !name.split("/").includes("..");
@@ -212,41 +210,13 @@ const kids=(node,name)=>node ? Array.from(node.childNodes).filter(n=>n.nodeType=
 const kid=(node,name)=>kids(node,name)[0];
 /** 属性带不带命名空间前缀都认（w:val、val）。 */
 const val=(node,name="val")=>node ? Array.from(node.attributes).find(a=>(a.localName??a.name.split(":").pop())===name)?.value : undefined;
-const DIGITS="零一二三四五六七八九";
-function chineseNumber(value) {
-  if (value>=10000) return String(value);
-  let out="", zero=false;
-  for (const [unit,mark] of [[1000,"千"],[100,"百"],[10,"十"],[1,""]]) {
-    const digit=Math.floor(value/unit); value%=unit;
-    if (digit) { out+=(zero&&out?"零":"")+DIGITS[digit]+mark; zero=false; } else zero=true;
-  }
-  return out.startsWith("一十") ? out.slice(1) : out||"零";
-}
-function romanNumber(value) {
-  let out="";
-  for (const [n,mark] of [[1000,"m"],[900,"cm"],[500,"d"],[400,"cd"],[100,"c"],[90,"xc"],[50,"l"],[40,"xl"],[10,"x"],[9,"ix"],[5,"v"],[4,"iv"],[1,"i"]]) while (value>=n) { out+=mark; value-=n; }
-  return out;
-}
-/** 编号的写法，与服务端 doctext_worker.py 的 ordinal 一致。 */
-function ordinal(value,style) {
-  if (value>0) {
-    const lower=/^(lower|upper)(Letter|Roman)$/.exec(style);
-    if (lower && (lower[2]==="Letter" || value<4000)) {
-      const text=lower[2]==="Roman" ? romanNumber(value) : String.fromCharCode(97+(value-1)%26).repeat(Math.floor((value-1)/26)+1);
-      return lower[1]==="upper" ? text.toUpperCase() : text;
-    }
-    if (/^(chinese|ideographDigital|japaneseCounting|taiwaneseCounting)/.test(style)) return chineseNumber(value);
-    if (style.startsWith("decimalEnclosedCircle") && value<=20) return String.fromCharCode(0x2460+value-1);
-  }
-  return String(value);
-}
 /**
  * Word 正文：标题写成 Markdown 的 #，自动编号（「第三条」「2.1」不在正文里）按编号定义算出来。
  * 规则与服务端 doctext_worker.py 的 Word 一致，两边一起改。样式或编号表读不出来时只当作普通段落。
  */
 async function word(entries,read) {
   const optional=async name=>{ try { return entries.has(name) ? xml(await read(name)).documentElement : undefined; } catch { return undefined; } };
-  const levels=new Map(), numbered=new Map(), parents=new Map(), abstract=new Map(), numbers=new Map(), starts=new Map(), counters=new Map(), restarted=new Set();
+  const levels=new Map(), numbered=new Map(), parents=new Map(), abstract=new Map(), numbers=new Map(), starts=new Map(), restarted=new Set();
   const numPr=node=>node && {number:val(kid(node,"numId")),level:Number(val(kid(node,"ilvl"))??0)};
   for (const style of kids(await optional("word/styles.xml"),"style")) {
     const key=val(style,"styleId")??"", name=(val(kid(style,"name"))??"").toLowerCase(), heading=/^heading ([1-9])$/.exec(name);
@@ -273,22 +243,7 @@ async function word(entries,read) {
       if (begin!==undefined) { starts.set(key+"|"+(val(override,"ilvl")??0),Number(begin)); restarted.add(key); }
     }
   }
-  const label=(number,level)=>{
-    const defined=abstract.get(numbers.get(number)), rule=defined?.get(level);
-    if (!rule) return "";
-    if (rule.style==="bullet" || rule.style==="none") return rule.style==="bullet" ? "- " : "";
-    // 同一编号定义的多个列表接着往下数，除非这个列表自己指定了起始值。
-    const shared=restarted.has(number) ? "n"+number : "a"+numbers.get(number);
-    const count=counters.get(shared) ?? new Map(); counters.set(shared,count);
-    count.set(level,count.has(level) ? count.get(level)+1 : starts.get(number+"|"+level)??rule.begin);
-    for (const deeper of [...count.keys()]) if (deeper>level) count.delete(deeper);
-    const text=rule.pattern.replace(/%([1-9])/g,(_,n)=>{
-      const at=Number(n)-1, one=defined.get(at) ?? {style:"decimal",begin:1};
-      if (!count.has(at)) count.set(at,one.begin);
-      return ordinal(count.get(at),rule.legal && at<level ? "decimal" : one.style);
-    });
-    return text ? text+" " : "";
-  };
+  const label=numberer(abstract,numbers,starts,restarted);
   const prefix=node=>{
     const own=kid(node,"pPr"), key=val(kid(own,"pStyle"))??"", direct=numPr(kid(own,"numPr")), styled=numbered.get(key);
     const number=direct?.number ?? styled?.number, level=direct?.level || styled?.level || 0;
@@ -313,36 +268,15 @@ async function ordered(entries,read,main,tag,pattern) {
   }
   return out.length ? out : fallback;
 }
-/** 超过这一列的内容不读，与服务端 doctext_worker.py 的 MAX_COLUMNS 相同。 */
-const COLUMNS=200;
 const children=(node,name)=>Array.from(node?.childNodes??[]).filter(n=>n.nodeType===1 && n.localName===name);
-const BUILTIN=new Map([...["14","15","16","17","27","28","29","30","31","36","50","51","52","53","54","57","58"].map(id=>[id,"date"]),
-  ...["18","19","20","21","32","33","45","46","47"].map(id=>[id,"time"]),["22","datetime"],["9","percent:0"],["10","percent:2"]]);
 /** 每个单元格样式对应的显示方式：date、time、datetime、percent:位数 或空。规则与服务端 doctext_worker.py 的 Sheets._formats 一致，改动时两边一起改。 */
 function cellFormats(styles) {
   const custom=new Map(named(styles,"numFmt").map(n=>[n.getAttribute("numFmtId"),n.getAttribute("formatCode")??""]));
   const kind=id=>{
     if (!custom.has(id)) return BUILTIN.get(id)??"";
-    const code=custom.get(id).replace(/"[^"]*"|\\.|_.|\*.|\[(?!h+\]|m+\]|s+\])[^\]]*\]/g,"").split(";")[0].toLowerCase();
-    if (code.includes("%")) return "percent:"+(/\.([0#]+)/.exec(code)?.[1].length??0);
-    if (code.includes("general") || !/[ymdhs]/.test(code)) return "";
-    const clock=/[hs]/.test(code), day=/[yd]/.test(code) || code.includes("m") && !clock;
-    return day&&clock ? "datetime" : day ? "date" : "time";
+    return formatKind(custom.get(id));
   };
   return children(named(styles,"cellXfs")[0],"xf").map(n=>kind(n.getAttribute("numFmtId")??"0"));
-}
-/** 日期在表格里存成天数。epoch 是第 0 天，多数文件从 1899-12-30 起，旧版 Mac 的文件从 1904 年起。 */
-function cellNumber(text,display,epoch) {
-  const number=Number(text);
-  if (!text.trim() || !Number.isFinite(number)) return text;
-  if (display.startsWith("percent")) return (number*100).toFixed(Math.min(6,Number(display.slice(8))))+"%";
-  if (display==="time" ? number>=0 && number<1 : display && number>=0 && number<2958466) {
-    const iso=new Date(epoch+Math.round(number*86400)*1000).toISOString();
-    return display==="date" ? iso.slice(0,10) : display==="time" ? iso.slice(11,19) : iso.slice(0,10)+" "+iso.slice(11,19);
-  }
-  // 二进制小数的尾数（0.1+0.2）按 15 位有效数字收起来，很大或很小的数保留原样。
-  const short=String(Number(number.toPrecision(15)));
-  return short.includes("e") ? text : short;
 }
 /** 工作表：每行以行号开头，各列从 A 列起用制表符隔开，空单元格保留位置（文件里省略的也补上），后面的列才不会错位。 */
 async function* workbook(archive) {
@@ -385,6 +319,93 @@ async function* workbook(archive) {
     yield {at,text:lines.join("\n")};
   }
 }
+/** 重复的列写成一个单元格加次数。 */
+const times=(node,name)=>Math.max(1,Number(val(node,name))||1);
+/** OpenDocument（.odt、.ods、.odp）的正文。编号由软件自动生成，文件里没有，这里不补。 */
+function openFlow(node,notes) {
+  let out="";
+  for (const child of Array.from(node.childNodes)) {
+    if (child.nodeType===3) { out+=child.data.replace(/\s+/g," "); continue; }
+    if (child.nodeType!==1) continue;
+    switch (child.localName) {
+      case "s": out+=" ".repeat(Math.min(1000,times(child,"c"))); break;
+      case "tab": out+="\t"; break;
+      case "line-break": out+="\n"; break;
+      case "p": out+=openFlow(child,notes).trimEnd()+"\n"; break;
+      case "h": { const text=openFlow(child,notes).trim(); out+=(text ? "#".repeat(Math.min(6,times(child,"outline-level")))+" "+text.replace(/\s*\n\s*/g," ") : "")+"\n"; break; }
+      case "table-row": out+=kids(child).filter(c=>/table-cell$/.test(c.localName)).map(c=>openFlow(c,notes).trim().replace(/\s*\n\s*/g," ")).join("\t").trimEnd()+"\n"; break;
+      case "note": notes.push(kids(child,"note-body").map(n=>openFlow(n,[]).trim()).join(" ")); break;
+      case "frame": { const text=openFlow(child,notes).trim(); out+=text ? (val(child,"class")==="title" ? "# "+text.replace(/\s*\n\s*/g," ") : text)+"\n" : ""; break; }
+      // 批注、已删除的修订、讲稿备注和图片说明不是正文。
+      case "annotation": case "tracked-changes": case "notes": case "forms": case "title": case "desc": case "sequence-decls": case "variable-decls": case "table-column": break;
+      default: out+=openFlow(child,notes);
+    }
+  }
+  return out;
+}
+async function* openDocument({read}) {
+  const body=kid(xml(await read("content.xml")).documentElement,"body"), main=kids(body)[0], notes=[];
+  if (!main) throw Error(REASONS[1]);
+  if (main.localName==="presentation") { for (const [at,page] of kids(main,"page").entries()) yield {at,text:openFlow(page,notes).trim()}; return; }
+  if (main.localName!=="spreadsheet") {
+    yield {at:0,text:openFlow(main,notes).trim()};
+    if (notes.length) yield {at:1,text:notes.join("\n")};
+    return;
+  }
+  for (const [at,sheet] of kids(main,"table").entries()) {
+    const lines=[];
+    let number=0;
+    for (const row of named(sheet,"table-row")) {
+      const cells=[];
+      let column=0;
+      for (const cell of kids(row)) {
+        const repeat=times(cell,"number-columns-repeated"), type=val(cell,"value-type"), date=type==="date" && val(cell,"date-value");
+        // 日期按统一写法，与新版表格一致；数字去掉千分位，按值查得到。
+        const text=(date ? date.replace("T"," ") : type==="float" && val(cell,"value") ? cellNumber(val(cell,"value"),"",0) : openFlow(cell,notes)).replace(/\s+/g," ").trim();
+        if (text) for (let k=0;k<repeat && column+k<COLUMNS;k++) { while (cells.length<column+k) cells.push(""); cells[column+k]=text; }
+        column+=repeat;
+      }
+      if (cells.length) lines.push(number+1+"\t"+cells.join("\t"));
+      number+=times(row,"number-rows-repeated");
+    }
+    yield {at,text:lines.length ? ["工作表："+(val(sheet,"name")??""),...lines].join("\n") : ""};
+  }
+}
+/** 2003 年的 XML 格式，和扩展名是 .doc／.xls、内容其实是网页的文件（不少系统这样导出）。 */
+async function* markup(file) {
+  const source=(await webText(file)).replace(/^\uFEFF/,"");
+  if (/<(?:\w+:)?wordDocument[\s>]/.test(source.slice(0,65536))) { yield {at:0,text:flow(named(xml(source),"body")[0]).trim()}; return; }
+  if (/<(?:\w+:)?Workbook[\s>]/.test(source.slice(0,65536))) {
+    for (const [at,sheet] of named(xml(source),"Worksheet").entries()) {
+      const lines=[];
+      let number=0;
+      for (const row of named(sheet,"Row")) {
+        const cells=[];
+        number=Number(val(row,"Index"))||number+1;
+        for (const cell of kids(row,"Cell")) {
+          const column=(Number(val(cell,"Index"))||cells.length+1)-1, data=kid(cell,"Data");
+          if (column>=COLUMNS) break;
+          while (cells.length<column) cells.push("");
+          cells[column]=(data?.textContent??"").replace(/T00:00:00\.000$/,"").replace(/\s+/g," ").trim();
+        }
+        if (cells.some(Boolean)) lines.push(number+"\t"+cells.join("\t").trimEnd());
+      }
+      yield {at,text:lines.length ? ["工作表："+(val(sheet,"Name")??""),...lines].join("\n") : ""};
+    }
+    return;
+  }
+  if (!/<(?:html|body|table|p|div|meta|!doctype html)[\s>]/i.test(source.slice(0,65536))) throw Error(REASONS[1]);
+  yield {at:0,text:chapterText(source)};
+}
+/** 按文件开头判断实际格式，扩展名写错的也能读。压缩包返回 undefined。 */
+function direct(start,file) {
+  const text=String.fromCharCode(...start).replace(/^\xef\xbb\xbf|^\xff\xfe/,"").replaceAll("\0","").trimStart();
+  if (start[0]===0xd0 && start[1]===0xcf) return legacy(file);
+  if (text.startsWith("{\\rtf")) return rtf(file);
+  return text.startsWith("<") ? markup(file) : undefined;
+}
+/** 压缩包里实际是哪一种；.xltx、.potx 等在旧服务器上会归到文档。 */
+const actual=(entries,kind)=>entries.has("xl/workbook.xml") ? "spreadsheet" : entries.has("ppt/presentation.xml") ? "presentation" : entries.has("word/document.xml") ? "document" : kind;
 /** Office 正文，按页（工作表、幻灯片）给出，一页很长时分几次。 */
 async function* office(kind,archive) {
   const {entries,read}=archive;
@@ -596,7 +617,9 @@ function placed(items) {
 export async function* documentBatches(kind,file) {
   const start=await file.read(0,4);
   if (kind==="archive" && !(start[0]===80&&start[1]===75)) return yield* tar(file);
-  const archive=await zip(file), {entries,read,text,partial}=archive;
+  const isOffice=["document","spreadsheet","presentation"].includes(kind);
+  const other=isOffice ? direct(await file.read(0,Math.min(file.size,512)),file) : undefined;
+  const archive=other ? {} : await zip(file), {entries,read,text,partial}=archive;
   if (kind==="archive") return {pages:[...entries.keys()].filter(n=>!n.endsWith("/")),partial};
   if (partial) throw Error(REASONS[1]);
   let batch={pages:[],at:[],bad:[]}, chars=0, failed=false, some=false;
@@ -604,8 +627,9 @@ export async function* documentBatches(kind,file) {
   const full=()=>chars>=BATCH || batch.pages.length>=2000;
   const take=()=>{ const out=batch; batch={pages:[],at:[],bad:[]}; chars=0; return out; };
   const last=()=>{ if (!some) throw Error(REASONS[2]); return {...batch,partial:failed}; };
-  if (["document","spreadsheet","presentation"].includes(kind)) {
-    for await (const {at,text,bad,failed:missed} of office(kind,archive)) {
+  if (isOffice) {
+    const steps=other ?? (entries.has("content.xml") && !entries.has("[Content_Types].xml") ? openDocument(archive) : office(actual(entries,kind),archive));
+    for await (const {at,text,bad,failed:missed} of steps) {
       if (missed) { failed=true; continue; }
       add(at,text);
       if (bad) { batch.bad.push(bad); failed=true; }

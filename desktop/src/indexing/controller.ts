@@ -20,7 +20,7 @@ import { extractSubtitles, inMemory, readAudio } from "./media.js";
 import { Timings, cause, clean, known, type Detail, type IndexLog } from "./log.js";
 import { mask, type Base } from "./knowledge.js";
 import type { IndexChange } from "./changes.js";
-import { policy, type Policy, type Source, type Hit, type Query } from "./catalog.js";
+import { officeKind, policy, type Policy, type Source, type Hit, type Query } from "./catalog.js";
 
 type Options = {
   current: () => boolean; folder:string; store: LocalStore; upstream: Upstream; csrf:string; bucket:number; namespace:string;
@@ -215,6 +215,7 @@ export class IndexController {
     }
     // 歌曲自带的歌词和同名的歌词、字幕文件与已登记的资源同样处理，只是读取的地址不同（asset()）。
     for (const f of data.files as (Source & {lyrics?:boolean;sidecars?:{key:string;size:number;etag:string}[]})[]) {
+      f.kind = officeKind(f.key,f.kind);
       if (f.lyrics===true) f.assets.push({id:"embedded",kind:"lyrics",size:0,etag:f.etag});
       for (const s of Array.isArray(f.sidecars) ? f.sidecars : []) f.assets.push({id:"file:"+s.key,kind:f.kind==="audio"?"lyrics":"subtitle",size:s.size,etag:s.etag});
       delete f.lyrics; delete f.sidecars;

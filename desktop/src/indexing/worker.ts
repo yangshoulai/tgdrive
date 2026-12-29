@@ -518,11 +518,13 @@ let postponed: Set<string> | undefined;
 /** 正在读的长文档读到了哪里，供状态显示。 */
 let reading: { done:number; total:number } | undefined;
 const magic = (b:Uint8Array, text:string, at=0) => Buffer.from(b.buffer,b.byteOffset,b.byteLength).subarray(at,at+text.length).toString("latin1") === text;
-/** 解析器支持的格式；其他格式（旧版 Office、RAR 等）标记为不支持，不再重试。 */
+/** 解析器支持的格式；其他格式（RAR、苹果 iWork 等）标记为不支持，不再重试。Office 三类按内容判断，扩展名写错的也能读。 */
 function parsable(kind:Source["kind"], b:Uint8Array) {
   if (kind === "pdf") return magic(b,"%PDF");
   if (kind === "archive") return magic(b,"PK") || magic(b,"ustar",257);
-  return magic(b,"PK\x03\x04");
+  if (magic(b,"PK\x03\x04")) return true;
+  // 旧版 Office 与 WPS 是复合文档；还有 RTF，以及内容其实是网页或 XML 的 .doc、.xls。
+  return (kind === "document" || kind === "spreadsheet" || kind === "presentation") && (magic(b,"\xd0\xcf\x11\xe0") || /^(?:\xef\xbb\xbf|\xff\xfe)?[\s\0]*(?:\{\0?\\|<)/.test(Buffer.from(b.buffer,b.byteOffset,Math.min(b.byteLength,512)).toString("latin1")));
 }
 const ocrParts = (result:Ocr, page?:number): Part[] => (result.items ?? []).flatMap(item =>
   splitText(item.text).map(part=>({...part,line:undefined,page,rect:{x:item.x,y:item.y,w:item.w,h:item.h,confidence:item.confidence}})));

@@ -66,7 +66,7 @@
 - `04-preview.css` 用 `:where(.share-status.is-public)` 控制规则优先级，网页版保留公开色，桌面版由 `05-controls.css` 的通用开关样式接管。
 - Windows 文件、分享、回收站和任务表通过 `desktop/file-menu.tsx` 的 `useFileMenu` 复用操作菜单，无外壳预览同样可用。使用 `ContextMenu` 的 `beside` 与 `insetTop` 在指针旁显示文件菜单，样式为 `.dk-file-menu`。macOS 使用原生菜单。两者共用操作分组和目标。Windows 托盘仅监听右键并按需弹出原生菜单，不同时设置常驻菜单。
 - 桌面头像菜单由 Electron 原生绘制。外壳 v18 起接受头像底部坐标，按平台的默认原生菜单行高估算弹出位置，屏幕边缘由系统避让。
-- 独立设置窗口在 `50-settings.css` 统一配置分组与控件的底色。本机存储和传输嵌入设置窗口时也使用相同的配置分组底色，外观缩略图分别使用各自的主题令牌。
+- 独立设置窗口在 `50-settings.css` 统一配置分组与控件的底色。正文区 `.dk-settings-main` 是与主窗口 `.dk-main` 相同的内容面板，标题在面板内；面板里的分组用细线描边，不加投影。本机存储和传输嵌入设置窗口时也使用相同的配置分组底色，外观缩略图分别使用各自的主题令牌。
 - 桌面标准弹框经 `05-controls.css` 统一居中、正文滚动、底部操作区、按钮高度和输入焦点，覆盖设置窗口宽度命中的网页窄屏样式。快速查看和预览仍由 `45-viewer.css` 提供窗口外框，独立的服务器连接窗口经 `52-auth.css` 与桌面弹框对齐。
 - 编辑服务器连接时，内置页直接显示代理选择，通过 `connect:fit-editor` 上报标题、字段和操作的自然高度。主进程校验调用来源并按工作区限制窗口高度，旧外壳仍使用靠内容排列的表单和正文滚动。首次连接的高级网络仍可折叠。
 
@@ -114,7 +114,7 @@
 
 - 脚本安全解锁页 `grabber-private.tsx` 是独立入口，`node build-apps.mjs` 默认同时构建 user 与 private，后者输出 `dist/grabber/index.html`；它不加载主站会话 Provider，不读 Cookie，以专用 MessagePort 接收当前脚本的密钥与安装标识，密码不离开 Tessera 来源。仅该 HTML 的响应允许跨站嵌入，主站保持 frame-ancestors none。表单复用 ui 基元及现有通行密钥验证，样式在 `18-grabber-private.css`，窄屏输入字号至少 16px。
 
-- 「编辑信息」窗口为 `user/metadata-editor.tsx`（样式 `59-audio-editor.css`），由文件菜单、媒体库与 PreviewHost 打开，私密锁定时卸载。通过 `Modal.headerTools` 挂载页签。左栏为封面和文件摘要，右栏为文件名与按类型显示的信息、歌词／字幕、封面。桌面端通用表单样式不能覆盖正文内距或歌词编辑区高度。底栏一个「保存」（流程见 [media.md](media.md)）；未保存修改用 useUnsavedChanges，关闭时确认。保存会轮询 `media/edit/jobs`，取消后检查是否已提交；成功后更新播放器、目录、专辑与缓存。在线歌词可写入文件的独立元数据，也可从编辑窗口选择候选。
+- 「编辑信息」窗口为 `user/metadata-editor.tsx`（样式 `59-audio-editor.css`），由文件菜单、媒体库与 PreviewHost 打开，私密锁定时卸载。通过 `Modal.headerTools` 挂载页签。左栏为封面和文件摘要（外框比例由图片 `onLoad` 写入 `--cover-ratio`，底色用 `cover-tint.ts` 的 `useCoverPalette`），右栏为文件名与按类型显示的信息、歌词／字幕、封面。信息读取中也渲染同一组字段（禁用），不要换成单独的加载画面，否则读完版面会跳动。桌面端通用表单样式不能覆盖正文内距或歌词编辑区高度。底栏一个「保存」（流程见 [media.md](media.md)）；未保存修改用 useUnsavedChanges，关闭时确认。保存会轮询 `media/edit/jobs`，取消后检查是否已提交；成功后更新播放器、目录、专辑与缓存。在线歌词可写入文件的独立元数据，也可从编辑窗口选择候选。
 
 - 元数据编辑器按音频／视频／其他文件显示相应页。切换标签保留草稿，底栏提示待保存的部分，封面沿用独立保存流程。在线信息对照优先显示不同字段，窄屏保留当前值；字幕空状态可直接查找、上传或从同目录导入。详见 [文件级元数据](../media-metadata.md)。
 - 音乐的 `.audio-backdrop` 是沉浸式封面画布：封面 `blur(120px) saturate(1.4) brightness(.5)` 铺满整个播放器（无封面时用 `--preview-tint` 两团柔光），`.preview-player-audio::after` 叠暗角与底部压暗保证文字和控制条对比度；控制条不加分隔线和底色，与画布融为一体。同一份整图采样色经 `PreviewTintContext` 复用到音视频画布，并经 `Modal.backdropStyle` 传给外层遮罩、文件窗口与最小化小窗。内联媒体预览独立复用相同方法。模糊层外扩至少约 3σ，之后裁切边缘。音频队列是按当前色调压暗的半透明卡片，带圆角和投影。宽窗口与矮横屏在右侧留边悬浮，窄窗口在控制条上方留边悬浮。通过 portal 打开的菜单按预览类型选择深色表面。唱片投影要落在 `.audio-body` 的留白内。

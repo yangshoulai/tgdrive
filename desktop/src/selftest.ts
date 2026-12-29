@@ -404,6 +404,10 @@ export async function runSelftest() {
       parser.close();
       const reopened = await parser.run("pdf", bytes, 2).catch((error: unknown) => ({ pages: [] as string[], error: String(error) })) as { pages: string[]; error?: string };
       check("智能索引解析窗口关闭后可重建", reopened.pages.length === 2, reopened.error ?? reopened.pages.length + " 页");
+      // 旧格式的解析在单独的模块里，网页内容要用浏览器自己的解析器，Node 测试覆盖不到。
+      const rtf = await parser.run("document", Buffer.from("{\\rtf1\\ansi\\ansicpg936 \\u21512?\\u21516?\\par}"), 2) as { pages?: string[] };
+      const page = await parser.run("document", Buffer.concat([Buffer.from("<html><meta charset=gb2312><table><tr><td>"), Buffer.from([0xba, 0xcf, 0xcd, 0xac]), Buffer.from("</td><td>8000</td></tr></table></html>")]), 2) as { pages?: string[] };
+      check("智能索引读取旧格式文档", rtf.pages?.[0] === "合同" && page.pages?.[0].replace(/\s+/g, " ") === "合同 8000", JSON.stringify([rtf.pages, page.pages]));
       const image = await parser.run("image", Buffer.from("not an image"), 2) as { unsupported?: boolean };
       check("智能索引不支持的图片格式不算失败", image?.unsupported === true, JSON.stringify(image));
       // 画面采样要求 tessera-index 在启动前注册为可流式、支持 CORS 的特权协议，并且响应带 CORS 头，否则画布被污染、全部判为不支持。

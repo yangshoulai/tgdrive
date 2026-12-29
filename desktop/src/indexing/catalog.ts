@@ -68,9 +68,21 @@ type Found = Passage & { file: Source; revision: string; state: State; named?: b
 /** 分析器版本：提取逻辑变化时加一，下次扫描只重算这一项。 */
 export const VERSIONS: Record<Analyzer, number> = { text: 4, ocr: 2, clip: 1, frames: 4, speech: 2, assets: 2, tracks: 1 };
 const TEXTUAL = new Set<Analyzer>(["text", "ocr", "speech", "assets", "tracks"]);
+const OFFICE = new Set<Kind>(["document", "spreadsheet", "presentation"]);
+const OFFICE_NAMES: [RegExp, Kind][] = [[/\.(?:docx?|docm|dotx?|rtf|odt|wps)$/i, "document"], [/\.(?:xls[xm]?|xltx?|ods|et)$/i, "spreadsheet"], [/\.(?:pp[ts][xm]?|potx?|odp|dps)$/i, "presentation"]];
+/**
+ * 服务器按类型和扩展名归类，RTF 会归到纯文本、.wps 归到其他、.xls 归到文档。这里按扩展名细分，决定按页还是按段落定位；
+ * 实际格式仍由解析器看内容判断。读取清单时统一处理，旧服务器也能用。
+ */
+export function officeKind(key: string, kind: string): Kind {
+  const found = OFFICE_NAMES.find(([name]) => name.test(key))?.[1];
+  return found && (OFFICE.has(kind as Kind) || kind === "other" || kind === "text" && found === "document") ? found : kind as Kind;
+}
 const DOCUMENTS = new Set<Kind>(["text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation"]);
 /** 解析器支持的范围扩大时加一。 */
 const PARSER = 5;
+/** 能读的 Office 格式变多时加一（旧版 Office、WPS、RTF、OpenDocument），只重试以前读不了的这三类，已有结果不动。 */
+const FORMATS = 1;
 /** 表格的提取方式（行号、日期、空单元格）变化时加一，只重读表格。 */
 const SHEETS = 1;
 /** Word、PDF、演示文稿与电子书的提取方式（标题层级、自动编号、分列）变化时加一，只重读这几类。 */
@@ -424,6 +436,22 @@ export class Catalog {
     if (this.get<number>("parser") !== PARSER) this.batch(() => {
       // 解析器能读的文件变多了：只重试以前读不了、过大和没读完的。没读完的留着已有文字，用 more 标记待重读。清掉版本记录会触发一次全量核对。
       this.db.exec("DELETE FROM results WHERE analyzer IN ('text','ocr') AND state='unsupported' OR state='large'; UPDATE results SET more=1,retry=0 WHERE analyzer IN ('text','ocr') AND state='partial'"); this.set("versions", ""); this.set("parser", PARSER);
+    });
+    if (this.get<number>("formats") !== FORMATS) this.batch(() => {
+      const office = new Set<number>(), coded = new Set<number>();
+      let any = false;
+      for (const row of this.sql("SELECT id,h,record,cid FROM files").iterate() as Iterable<FileRow>) {
+        const { key, kind } = this.header(row).file;
+        any = true;
+        if (OFFICE.has(kind)) office.add(row.cid);
+        // 以前按纯文本读，存下来的是 RTF 代码。
+        else if (kind === "text" && officeKind(key, kind) !== kind) coded.add(row.cid);
+      }
+      for (const cid of office) this.sql("DELETE FROM results WHERE cid=? AND analyzer='text' AND state='unsupported'").run(cid);
+      for (const cid of coded) { this.dropArtifacts(cid, "text"); this.sql("DELETE FROM results WHERE cid=? AND analyzer='text'").run(cid); this.dropMeaning(cid); }
+      // 以前归到其他类型的（.wps）不在记录里，要重新核对清单才会收进来。
+      if (any) this.set("versions", "");
+      this.set("formats", FORMATS);
     });
     // 提取方式变了：只重读受影响的类型，读完之前照常使用已有文字；分段变了，含义重新计算。
     // 表格：旧版读出的日期是数字、空单元格后面的列会错位。文档：旧版没有标题层级、自动编号和 PDF 的分列。

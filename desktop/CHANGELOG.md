@@ -2,6 +2,16 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.90] - 2026-12-29
+
+适用于 [Tessera 2.41.2](https://github.com/yangshoulai/tgdrive/releases/tag/v2.41.2)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。
+
+- 智能索引和知识库可以读取旧版 Office（.doc、.xls、.ppt）、WPS（.wps、.et、.dps）、RTF 和 OpenDocument（.odt、.ods、.odp）的文字，不需要安装 Office。标题、自动编号、表格和日期与新版格式一样处理。
+- 扩展名是 .doc 或 .xls、内容其实是网页或 XML 的文件，按实际内容读取。
+- 修复 RTF 文件被当成纯文本、搜不到中文的问题，以及 .wps 文件没有收录的问题。
+- 更新后会重新核对一次文件清单，只重新读取以前读不了的 Office 文件和 RTF，其他结果保留。
+- 加密的文件、Word 95 及更早的 .doc，以及苹果的 Pages、Numbers、Keynote 仍然不能读取。
+
 ## [1.0.0-beta.89] - 2026-12-29
 
 适用于 [Tessera 2.41.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.41.0)，服务器 2.20.0 及以上也可以使用，服务器不需要更新。这一版还没有在 Windows 实机上操作验证。

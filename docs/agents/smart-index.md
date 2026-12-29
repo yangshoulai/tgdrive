@@ -9,7 +9,7 @@
 - `controller.ts`（主进程）：会话与授权、清单请求、`localChanged()` 合并本机副本变化、助手工具、播放采样 `capture`。
 - `runtime.ts`：后台队列（解析、OCR、语音、视频采样、图像编码）与交互通道（检索的文字编码）。`inference.ts` 是 ONNX 子进程（请求带编号，每个模型各自常驻、闲置释放），`models.ts` 管理权重与 `verified.json`，四套模型是 `CLIP`、`MEANING`、`OCR`、`SPEECH`。
 - `ocr.ts`（PP-OCR 的检测后处理、裁正与解码）、`speech.ts`（断句、声学特征、解码与时间戳）：只有数组运算，模型由调用方传入，可以直接用 Node 测试（设计 §19、§20）。`media.ts`：用随附的 FFmpeg 读本机副本（内置字幕、解码声音），新增需要 FFmpeg 的分析用 `runMedia`；写回多份输出时传 `outputs`（FFmpeg 不等回应就退出，不等齐会丢结果）。
-- `desktop/indexing/reader.js`、`documents.js`：沙箱解析器。确定性的解析失败回报 `{unsupported:true}`，只有超时和进程退出算失败。
+- `desktop/indexing/reader.js`、`documents.js`、`legacy.js`、`plain.js`、`shared.js`：沙箱解析器。确定性的解析失败回报 `{unsupported:true}`，只有超时和进程退出算失败。
 - 服务器：`client_cache.py` 的 `index_files`（`/api/user/v1/cache/index-files`，路径分页、路径核验、旧版 `since` 增量及按桶 `journal` 变更记录；`_index_kind` 细分 pdf／epub／snapshot／spreadsheet／presentation）。
 - 界面：`web/src/desktop/smart-index.tsx`（设置、检索页、`usePlaybackCapture`），播放采样经 `video.tsx` 的 `setPlaybackSampler`／`attachPlaybackSampler` 与播放窗口的 `video:sample`。
 
@@ -95,6 +95,7 @@
 - `VideoSource` 带 `released` 时表示每一块都归它独占，换下后立即释放内存；`inMemory()` 的来源不能传，否则会把整份原件释放掉。
 - 界面用 `limitText(base, list)` 显示自动下载上限，可选值来自 `knowledge` 的 `fetchLimits`；没有它的旧外壳全部知识库共用固定的 `downloadLimit`（再早的没有这一项，是 32 MB），不显示选择框。「等待本机内容」的说明随知识库的 `origin` 变化（`stateHint`）。
 - 按块读取时 `reader.html` 的 `connect-src` 必须包含这个协议。读取中断回报 `unread`，按失败重试，不能记成 `unsupported`。
+- Office 三类（`document`、`spreadsheet`、`presentation`）按内容识别，不看扩展名：复合文档走 `legacy.js`（`.doc`、`.xls`、`.ppt` 与 WPS 的 `.wps`、`.et`、`.dps`；Word 97、Excel 95、PowerPoint 97 及以后），RTF 走 `plain.js`，网页和 2003 XML 走 `documents.js` 的 `markup()`，OpenDocument 走 `openDocument()`。输出要与新版格式一致（标题写成 `#`、自动编号、行号、日期、放映顺序），共用部分在 `shared.js`。新增模块要加进 `build-index.mjs` 的复制清单。服务器会把 `.rtf` 归到文本、`.wps` 归到其他、`.xls` 归到文档，桌面端读取清单时由 `catalog.ts` 的 `officeKind()` 按扩展名统一细分，旧服务器也适用。能读的 Office 格式变多时提升 `catalog.ts` 的 `FORMATS`，只重试以前读不了的这三类。iWork 与 MHTML 不支持。服务端助手的 `read_document` 仍只读新版格式。回归：`desktop/test/office-formats.test.mjs`（`support/office/` 是 LibreOffice 与 xlwt 生成的真实文件）。
 - 读不了的固定原因在 `REASONS` 里，会写进诊断日志的汇总。解析器支持的范围扩大时把 `catalog.ts` 的 `PARSER` 加一：只重试以前读不了（`unsupported`）和没读完（`partial`，用 `more` 标记，重读成功前保留已有文字）的文档，其余结果不动。
 - EPUB 没有文字的章节（封面、插图页）不算没读完，整本都没有文字才是 `unsupported`。章节先按 XML 解析，失败再按网页解析，还读不出来的记进 `bad`；幻灯片同样。
 

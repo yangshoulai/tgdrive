@@ -622,7 +622,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         本机状态由桌面界面自己显示（./local.tsx，经主进程的本机文件引擎）。 */}
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
     <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"} intercept={request => {
-      if (indexOn && request.position && /\.(?:docx|xlsx|xlsm|pptx)$/i.test(request.file.key) && !api.isPrivatePath(request.file.key)) {
+      if (indexOn && request.position && /\.(?:docx?|dotx?|rtf|odt|wps|xlsx?|xlsm|xltx?|ods|et|pptx?|potx?|odp|dps)$/i.test(request.file.key) && !api.isPrivatePath(request.file.key)) {
         setExcerpt({...request.position,key:request.file.key,etag:request.file.etag});
         return true;
       }
