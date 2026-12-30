@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.32.1
+// @version      0.33.0
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -3078,6 +3078,8 @@
     .list.grid .name { font-size: 12px; }
     .list.grid .sub { font-size: 11px; }
     .list.grid .secondary { display: none; }
+    .video-btn { flex: none; white-space: nowrap; }
+    .list-host > .runner-choice { margin-bottom: 4px; }
     .list.grid .item-actions { position: absolute; top: 10px; right: 10px; gap: 4px; opacity: 0; transition: opacity .15s; }
     .list.grid .item:hover .item-actions, .list.grid .item:focus-within .item-actions { opacity: 1; }
     .list.grid .item-actions .icon-btn { width: 28px; height: 28px; border-radius: 50%; background: rgba(15, 16, 24, .62); color: #fff;
@@ -3532,7 +3534,8 @@
     currentContext = context || platformOf(location.href);
     frame("Tessera", [
       h("div", { className: "banner-host" }),
-      onTessera() ? null : runnerChoice(),
+      // YouTube 视频只能由桌面版下载，切换与它无关：放到「页面资源」标题下（renderList），只管下面的文件。
+      onTessera() || currentContext?.platform === "youtube" ? null : runnerChoice(),
       currentContext ? platformCard(currentContext) : null,
       cloudOf() ? cloudCard(cloudOf()) : null,
       !onTessera() ? h("div", { className: "section" }, h("button", { type: "button", className: "btn ghost", onclick: openWebSnapshot }, svg("file"), "保存此网页")) : null,
@@ -3554,18 +3557,20 @@
     if (selected.size) {
       const picked = collect().filter(item => selected.has(item.url));
       const canUpload = picked.every(browserEligible);
-      // 勾选的全是 M3U8 时只能交给桌面版，按钮写实际的去向。
-      const toDesktop = runnerOf() === "desktop" || picked.length > 0 && picked.every(desktopOnly);
+      // M3U8 固定由桌面版下载：全是时写「下载视频」，与其他文件混选时不写交给谁，由提示说明。
+      const videos = picked.filter(desktopOnly).length, onlyVideos = videos > 0 && videos === picked.length;
+      const [label, title] = onlyVideos ? ["下载视频", "由桌面版下载，完成后存入你的 Tessera 空间"]
+        : videos ? ["下载", "其中的 M3U8 视频由桌面版下载"] : [sendLabel(), runnerOf() === "desktop" ? "交给 Tessera 桌面版下载（有封面）" : "由 Tessera 服务器下载"];
       footer.hidden = false;
       footer.replaceChildren(
         h("span", { className: "selection" }, `已选 ${selected.size} 项`),
         h("button", { type: "button", className: "text-btn", onclick: () => { selected.clear(); renderList(); } }, "清除"),
         h("span", { className: "spacer" }),
-        h("div", { className: "footer-actions" }, h("button", { type: "button", className: "btn", disabled: !canUpload,
-          title: canUpload ? "当前浏览器下载后上传到 Tessera" : "流媒体列表请使用服务器下载",
+        h("div", { className: "footer-actions" }, onlyVideos ? null : h("button", { type: "button", className: "btn", disabled: !canUpload,
+          title: canUpload ? "当前浏览器下载后上传到 Tessera" : "所选内容里有流媒体列表，不能由浏览器下载",
           onclick: () => startBatch([...selected], "local") }, svg("download"), `本地下载 ${selected.size} 项`),
-        h("button", { type: "button", className: "btn primary", title: toDesktop ? "交给 Tessera 桌面版下载（有封面）" : "由 Tessera 服务器下载",
-          onclick: () => startBatch([...selected], "server") }, svg(toDesktop ? "monitor" : "send"), `${toDesktop ? "桌面版下载" : "服务器下载"} ${selected.size} 项`)));
+        h("button", { type: "button", className: "btn primary", title,
+          onclick: () => startBatch([...selected], "server") }, svg(videos ? "download" : "send"), `${label} ${selected.size} 项`)));
       return;
     }
     footer.hidden = onTessera();
@@ -3578,11 +3583,11 @@
   }
 
   const RUNNER_HINT = {
-    server: "服务器在后台下载，可以关掉网页。不支持 YouTube 与 M3U8。",
+    server: "服务器在后台下载，可以关掉网页。",
     desktop: "这台电脑下载后上传并生成封面，请保持桌面版运行。",
   };
 
-  /** 主面板顶部的保存方式：决定下面所有「下载」按钮交给谁，与确认页的执行位置是同一个选择，会被记住。 */
+  /** 主面板的保存方式：决定普通资源的「下载」按钮交给谁（YouTube 与 M3U8 固定由桌面版下载，按钮写「下载视频」），与确认页的执行位置是同一个选择，会被记住。 */
   function runnerChoice() {
     const now = runnerOf();
     const seg = (value, icon, label) => h("button", { type: "button", role: "radio", "aria-checked": String(now === value), tabindex: now === value ? "0" : "-1",
@@ -3610,20 +3615,17 @@
 
   function platformCard(context) {
     const youtube = context.platform === "youtube";
-    // 服务器不能下载 YouTube：选中「服务器下载」时不给出相反的下载按钮，只提供切换。
-    const blocked = youtube && runnerOf() === "server";
     return h("div", { className: "hero platform-card" },
       h("div", { className: "hero-head" },
         h("span", { className: "hero-mark" }, svg(youtube ? "youtube" : "x", 18)),
         h("div", { className: "hero-text" }, h("strong", {}, context.label), h("div", { className: "sub" }, context.url))),
       h("div", { className: "actions" },
-        blocked ? h("button", { type: "button", className: "btn block", onclick: () => chooseRunner("desktop") }, svg("monitor"), "切换到桌面版下载")
-          : youtube ? h("button", { type: "button", className: "btn primary block", onclick: () => void sendToDesktop([{ url: context.url, platform: "youtube" }]) }, svg("send"), "用桌面版下载")
+        youtube ? h("button", { type: "button", className: "btn primary block", onclick: () => void sendToDesktop([{ url: context.url, platform: "youtube" }]) }, svg("download"), "下载视频")
           : h("button", { type: "button", className: "btn primary block", onclick: () => startBatch([{ url: context.url, platform: context.platform }], "server") }, svg("send"), sendLabel()),
         iconButton("link", "复制链接", () => copy(context.url, "已复制链接")),
         iconButton("terminal", "复制 curl 命令", async () => copy(await curlFor(context.url), "已复制 curl 命令"))),
-      h("p", { className: "hint" }, blocked ? "服务器不支持下载 YouTube 视频，请切换到桌面版下载。" : youtube
-        ? `在桌面版确认清晰度和保存位置后开始。开启「附带登录 Cookie」时，会一并交接脚本可读取的登录参数。`
+      h("p", { className: "hint" }, youtube
+        ? "由桌面版下载，完成后存入你的 Tessera 空间。清晰度和保存位置在桌面版里确认。"
         : "交给桌面版时，可通过「附带登录 Cookie」一起发送脚本可读取的登录参数。已识别的媒体直链可在下方查看。"));
   }
 
@@ -3730,7 +3732,7 @@
         onkeydown: event => { if (event.key === " " || event.key === "Enter") { event.preventDefault(); target.toggleAll(); } } }, parts.check);
       target.replaceChildren(
         h("div", { className: "section-head" }, parts.selectAll, h("h2", {}, "页面资源", parts.count), h("span", { className: "spacer" }), parts.clear, parts.view),
-        parts.chips, parts.list, parts.empty);
+        currentContext?.platform === "youtube" ? runnerChoice() : "", parts.chips, parts.list, parts.empty);
       target.parts = parts;
     }
     const parts = target.parts;
@@ -3808,11 +3810,11 @@
           iconButton("terminal", "复制 curl 命令", async () => copy(await curlFor(item.url), "已复制 curl 命令")),
           iconButton("external", "在新标签页打开", () => gm.openTab(item.url)),
           h("span", { className: "action-sep", "aria-hidden": "true" })),
-        browserEligible(item) ? iconButton("download", "本地下载（当前浏览器下载后上传）", () => startBatch([item.url], "local"), "local-btn")
-          : h("button", { type: "button", className: "icon-btn local-btn", disabled: true, title: desktopOnly(item) ? "M3U8 请用桌面版下载" : "流媒体列表请使用服务器下载", "aria-label": "本地下载不可用" }, svg("download")),
+        desktopOnly(item) ? null : browserEligible(item) ? iconButton("download", "本地下载（当前浏览器下载后上传）", () => startBatch([item.url], "local"), "local-btn")
+          : h("button", { type: "button", className: "icon-btn local-btn", disabled: true, title: "流媒体列表请使用服务器下载", "aria-label": "本地下载不可用" }, svg("download")),
         // 窄屏（底部抽屉）只留「更多」和服务器下载，其余操作收进面板内的操作菜单，行保持一行高。
         iconButton("more", "更多操作", () => openRowActions(item), "more-btn"),
-        desktopOnly(item) ? iconButton("monitor", runnerOf() === "server" ? "服务器不支持 M3U8，用桌面版下载" : "用桌面版下载", () => void sendToDesktop([item]), "accent")
+        desktopOnly(item) ? h("button", { type: "button", className: "btn small video-btn", title: "由桌面版下载，完成后存入你的 Tessera 空间", onclick: () => void sendToDesktop([item]) }, svg("download", 14), "下载视频")
           : iconButton("send", sendLabel(), () => startBatch([item.url], "server"), "accent")));
     node.dataset.url = item.url;
     watchSize(node, item);
@@ -3825,8 +3827,8 @@
       { icon: "link", label: "复制链接", run: () => copy(item.url, "已复制链接") },
       { icon: "terminal", label: "复制 curl 命令", run: async () => copy(await curlFor(item.url), "已复制 curl 命令") },
       { icon: "external", label: "在新标签页打开", run: () => gm.openTab(item.url) },
-      { icon: "download", label: "本地下载", hint: local ? "当前浏览器下载后上传" : desktopOnly(item) ? "M3U8 请用桌面版下载" : "流媒体列表请使用服务器下载", disabled: !local, run: () => startBatch([item.url], "local") },
-      desktopOnly(item) ? { icon: "monitor", label: "用桌面版下载", hint: runnerOf() === "server" ? "服务器不支持 M3U8" : "在 Tessera 桌面版确认后本机下载", accent: true, run: () => void sendToDesktop([item]) }
+      ...(desktopOnly(item) ? [] : [{ icon: "download", label: "本地下载", hint: local ? "当前浏览器下载后上传" : "流媒体列表请使用服务器下载", disabled: !local, run: () => startBatch([item.url], "local") }]),
+      desktopOnly(item) ? { icon: "download", label: "下载视频", hint: "由桌面版下载，完成后存入你的 Tessera 空间", accent: true, run: () => void sendToDesktop([item]) }
         : { icon: "send", label: sendLabel(), accent: true, run: () => startBatch([item.url], "server") },
     ]);
   }
@@ -5923,7 +5925,8 @@
           ? "在当前面板解锁后直接上传到私密目录；解锁期间可以连续发送，无需逐批跳转确认。请保持来源网页打开。"
           : "在当前面板解锁后直接创建私密下载任务；私密操作自动续期，闲置超时后重新解锁。解析结果 30 分钟内有效。";
         target.replaceChildren(
-          batch.mode === "local" ? null : runnerRow(batch),
+          // 含 YouTube 或 M3U8 时只能交给桌面版，不提供切换。replaceChildren 会把 null 写成文字，用展开省略。
+          ...(batch.mode === "local" || [...batch.entries, ...batch.deferred].some(entry => !entry.cloud && desktopOnly(entry)) ? [] : [runnerRow(batch)]),
           batchDestinationRow(batch),
           h("div", { className: "section" },
             h("div", { className: "section-head" }, h("h2", {}, "保存的文件", h("span", { className: "count" }))),
