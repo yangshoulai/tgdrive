@@ -14,7 +14,7 @@ from ..keystore import KeyStore
 from ..metadata import Metadata
 from .client import TelegramAuthError, TelegramClient, TelegramError, TelegramNotFoundError
 from .pool import BotPool, BotState, PoolBot
-from .store import TelegramBlobStore
+from .store import TelegramBlobStore, TelegramRef
 
 
 class TelegramBotConfigStore:
@@ -61,7 +61,9 @@ class TelegramBotConfigStore:
             rows = self.metadata.db.execute(
                 "WITH refs AS (SELECT cipher_size, "
                 "CASE WHEN json_valid(blob_ref) THEN CAST(json_extract(blob_ref,'$.bot') AS TEXT) END AS bot_id, "
-                "CASE WHEN json_valid(blob_ref) THEN json_extract(blob_ref,'$.v') END AS version FROM chunks) "
+                "CASE WHEN json_valid(blob_ref) THEN json_extract(blob_ref,'$.v') END AS version FROM "
+                "(SELECT blob_ref,cipher_size FROM chunks UNION ALL SELECT r.blob_ref,c.cipher_size FROM chunk_replicas r "
+                "JOIN chunks c ON c.blob_uuid=r.blob_uuid AND c.part_no=r.part_no AND c.sub_idx=r.sub_idx)) "
                 "SELECT bot_id,COUNT(*) AS chunk_count,COALESCE(SUM(cipher_size),0) AS stored_bytes "
                 "FROM refs WHERE version=1 AND bot_id IS NOT NULL GROUP BY bot_id")
             return {row["bot_id"]: {"chunk_count": int(row["chunk_count"]), "stored_bytes": int(row["stored_bytes"])}
@@ -167,6 +169,33 @@ class ConfiguredBlobStore(BlobStore):
 
     def read_window(self, ref: str) -> int:
         return self.TELEGRAM_READ_WINDOW if self._telegram_bot_id(ref) is not None else 1024 * 1024
+
+    def pool(self) -> BotPool | None:
+        """当前的 Bot 池；未配置通道或系统锁定时为 None。"""
+        store = self._build()
+        return None if store is None else store.pool
+
+    def location(self, ref: str) -> str:
+        """分片所在的存储通道，用来判断一次失败是不是影响整个通道。"""
+        bot_id = self._telegram_bot_id(ref)
+        return "local" if bot_id is None else f"bot:{bot_id}"
+
+    def _channel(self, ref: str) -> str | None:
+        return str(TelegramRef.decode(ref).chat) if self._telegram_bot_id(ref) is not None else None
+
+    def can_copy(self, ref: str) -> bool:
+        """有没有可以保存第二份的频道：已启用，且不是主副本所在的频道。"""
+        pool = self.pool()
+        channel = self._channel(ref)
+        return pool is not None and any(str(pool.get(bot_id).channel_id) != channel for bot_id in pool.enabled_ids())
+
+    async def put_copy(self, key: str, data: bytes, ref: str) -> str:
+        """把 ref 的同一份密文写到另一个频道，返回副本引用。"""
+        store = self._build()
+        if store is None or not self.can_copy(ref):
+            raise NotReadyError("没有另一个可用的频道来保存副本")
+        channel = self._channel(ref)
+        return await store.put(key, data, avoid_channels=frozenset() if channel is None else frozenset({channel}))
 
     def bot_runtime(self) -> dict[str, dict[str, object]]:
         """返回当前进程中各 Bot 的退避状态，不包含 token 或频道内容。"""

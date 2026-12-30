@@ -14,6 +14,7 @@ import { Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Icon, IconBut
 import { BRAND } from "../brand";
 import { usePreview } from "./preview-host";
 import { useLibraryBackfill } from "./thumbnail-backfill";
+import { ContinueStrip } from "./continue-strip";
 import { PlaylistBadge, PlaylistNameDialog, PlaylistShareDialog, SongPickerDialog, playlistsChanged, useAddToPlaylist, usePlaylistMembership } from "./playlists";
 import { LibraryRulesDialog, useLibraryPolicyEditor } from "./library-policy";
 import { MetadataEditor } from "./dialogs";
@@ -326,6 +327,7 @@ export function RecentView({ onOpenFolder }: { onOpenFolder: (prefix: string) =>
   return <div className="library-view">
     <PageHeader title="最近" />
     <LibrarySearch search={search} placeholder="按文件名或文件夹名搜索最近的文件" />
+    {!search.query && <ContinueStrip view="recent" onOpen={(file, list) => open(file, list)} menu={item => mediaMenu(item, onOpenFolder)} />}
     <LibraryState loading={library.loading} error={library.error} onRetry={library.reload}
       empty={!library.items.length ? search.query
         ? <EmptyState icon="search" title="没有找到文件" description={`没有路径包含「${search.query}」的文件。`} />
@@ -508,6 +510,7 @@ type OpenCard = (place: string, card: HTMLElement, samples: api.LibraryItem[]) =
 
 function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayout, toolsHost }: MediaLibraryProps) {
   const search = useSearch();
+  const resume = usePreviewOpener([]);
   const config = VIEWS[view];
   const folder = place.startsWith("/") ? place.slice(1) : null;
   const playlist = view === "music" && place.startsWith("playlist:") ? Number(place.slice(9)) || null : null;
@@ -531,7 +534,8 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
       disabled={search.text.trim() !== search.query || !hasMatches} /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />;
     const results = tab === "playlists" ? <PlaylistsHome onOpen={openCard} />
       : search.query ? <MediaSearch key={JSON.stringify([collection, search.query])} onMatches={setHasMatches} onClear={search.clear} view={view} query={search.query} onOpenPlace={onPlace} onOpenLocation={onOpenLocation} />
-      : <MusicAlbums onOpen={openCard} onMatches={setHasMatches} />;
+      : <>{collection === "included" && <ContinueStrip view="music" onOpen={resume} menu={item => mediaMenu(item, onOpenLocation)} />}
+        <MusicAlbums onOpen={openCard} onMatches={setHasMatches} /></>;
     if (workspace) return <div className="library-view">
       {hosted(<div className="library-browse-tools is-music">
         <Segmented label="音乐浏览方式" value={tab} showLabels onChange={browse}
@@ -565,17 +569,56 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
     <LibraryResults key={workspace ? JSON.stringify([view, collection, search.query]) : undefined}>
       {search.query
         ? <MediaSearch key={`${view}:${search.query}`} onClear={search.clear} view={view} query={search.query} onOpenPlace={onPlace} onOpenLocation={onOpenLocation} />
-        : <MediaFolders key={view} view={view} onOpen={openCard} />}
+        : <>{view !== "photos" && collection === "included" && <ContinueStrip view={view} onOpen={resume} menu={item => mediaMenu(item, onOpenLocation)} />}
+          <MediaFolders key={view} view={view} onOpen={openCard} /></>}
     </LibraryResults>
   </div>;
 }
 
 /** 同一收录范围短时间内直接复用，过期后保留原内容并在后台核对。 */
+const GROUP_PAGE = 120;
+/** 各分组页已经显示到第几项：刷新、或打开文件夹再返回时按这个数量重新读取，内容不会缩回第一段，也能回到原来的位置。 */
+const groupsShown = new Map<string, number>();
+const groupCount = (key: string) => Math.min(2000, Math.max(GROUP_PAGE, groupsShown.get(key) ?? 0));
+
+/** 滚动到底部时续取下一段分组，合并进当前内容与短期记忆；分组在两段之间变动时按名称去重。 */
+function useMoreGroups<T extends { next: number | null }>(key: string, state: T | null, update: (value: T) => void, load: (offset: number, signal: AbortSignal) => Promise<T>, merge: (current: T, page: T) => T) {
+  const [loading, setLoading] = useState(false), request = useRef<AbortController | null>(null), latest = useRef(state);
+  latest.current = state;
+  const next = state?.next ?? null, total = (state as { total?: number } | null)?.total ?? 0;
+  useEffect(() => { if (state) groupsShown.set(key, next ?? total); }, [key, state, next, total]);
+  useEffect(() => () => { request.current?.abort(); request.current = null; }, [load]);
+  // 每读完一段换一个函数，哨兵随之重新观察：内容不足一屏时会接着读下一段。
+  const more = useCallback(() => {
+    const current = latest.current;
+    if (!current || current.next === null || request.current) return;
+    const controller = new AbortController();
+    request.current = controller; setLoading(true);
+    load(current.next, controller.signal).then(page => { if (!controller.signal.aborted && latest.current === current) update(merge(current, page)); })
+      .catch(reason => { if (!controller.signal.aborted) toast.error(api.errorMessage(reason, "没有读取到更多内容，请稍后重试")); })
+      .finally(() => { if (request.current === controller) request.current = null; setLoading(false); });
+  }, [load, merge, update, next]);  // eslint-disable-line react-hooks/exhaustive-deps
+  return { loading, more };
+}
+function appendGroups<T, K extends keyof T>(current: T[], page: T[], name: K): T[] {
+  const seen = new Set(current.map(item => item[name]));
+  return [...current, ...page.filter(item => !seen.has(item[name]))];
+}
+type FolderIndex = Awaited<ReturnType<typeof api.libraryFolders>>;
+type AlbumIndex = Awaited<ReturnType<typeof api.libraryAlbums>>;
+const mergeFolders = (current: FolderIndex, page: FolderIndex): FolderIndex => ({ ...page, folders: appendGroups(current.folders, page.folders, "path") });
+const mergeAlbums = (current: AlbumIndex, page: AlbumIndex): AlbumIndex => ({ ...page, albums: appendGroups(current.albums, page.albums, "album"), folders: appendGroups(current.folders, page.folders, "path") });
+
 function useMediaIndex<T>(key: string, records: Map<string, Snapshot<T>> | undefined, read: (signal: AbortSignal) => Promise<T>) {
   const [result, setResult] = useState<{ key: string; value: T } | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
+  const update = useCallback((value: T) => {
+    const saved = records?.get(key);
+    records?.set(key, { value, at: saved?.at ?? Date.now() });
+    setResult({ key, value });
+  }, [key, records]);
   useEffect(() => {
     if (records) return;
     window.addEventListener(api.FILE_UPDATED_EVENT, retry);
@@ -601,21 +644,23 @@ function useMediaIndex<T>(key: string, records: Map<string, Snapshot<T>> | undef
     });
     return () => controller.abort();
   }, [key, records, read, attempt]);
-  return { state: result?.key === key ? result.value : null, error, retry };
+  return { state: result?.key === key ? result.value : null, error, retry, update };
 }
 
 function MediaFolders({ view, onOpen }: { view: FolderMediaView; onOpen: OpenCard }) {
   const { collection, memory } = useContext(LibraryContext);
   const config = VIEWS[view];
-  const read = useCallback((signal: AbortSignal) => api.libraryFolders(view, "", signal, collection), [view, collection]);
-  const { state, error, retry } = useMediaIndex(view + ":" + collection, memory?.folders, read);
+  const read = useCallback((signal: AbortSignal) => api.libraryFolders(view, signal, collection, 0, groupCount(view + ":" + collection)), [view, collection]);
+  const { state, error, retry, update } = useMediaIndex(view + ":" + collection, memory?.folders, read);
+  const load = useCallback((offset: number, signal: AbortSignal) => api.libraryFolders(view, signal, collection, offset), [view, collection]);
+  const { loading, more } = useMoreGroups(view + ":" + collection, state, update, load, mergeFolders);
   const folders = state?.folders ?? [];
-  const total = folders.reduce((sum, item) => sum + item.count, 0);
-  const reported = useReport(state ? `${folders.length} 个文件夹 · ${total} ${config.unit}${config.noun}` : null);
+  const total = state?.files ?? 0;
+  const reported = useReport(state ? `${state.total} 个文件夹 · ${total} ${config.unit}${config.noun}` : null);
   return <LibraryState loading={!state && !error} error={error} onRetry={retry} skeleton={foldersSkeleton(view)}
     empty={state && !folders.length ? <EmptyState icon={config.icon} title={collection === "excluded" ? "没有未收录的文件" : `还没有${config.noun}`} description={collection === "excluded" ? "被排除或尚未指定收录的文件会出现在这里。"
       : `上传的${config.noun}会按文件夹出现在这里。${view === "books" ? "PDF、TXT 需要在文件的「收录设置」里加入。" : ""}`} action={<ScopeSwitch />} /> : null}>
-    {(!reported || state?.truncated) && <p className="library-summary">{folders.length} 个文件夹 · {total} {config.unit}{state?.truncated ? `（只显示最近的 ${folders.length} 个文件夹，可用搜索查找其余的）` : ""}</p>}
+    {!reported && <p className="library-summary">{state?.total ?? 0} 个文件夹 · {total} {config.unit}</p>}
     <div className={`media-folders is-${view}`}>
       <Blocks items={folders} itemKey={item => item.path} estimate={240}>{item => <button key={item.path} type="button" className="media-folder" data-place={`/${item.path}`} onClick={event => onOpen(`/${item.path}`, event.currentTarget, item.samples)} title={folderLabel(item.path)}>
         <FolderCover view={view} folder={item} />
@@ -624,6 +669,7 @@ function MediaFolders({ view, onOpen }: { view: FolderMediaView; onOpen: OpenCar
         <span className="media-folder-path">{item.path ? folderLabel(parentPath(item.path.replace(/\/$/, ""))) : "根目录"}</span>
       </button>}</Blocks>
     </div>
+    <LoadMore active={state?.next != null} loading={loading} onMore={more} />
   </LibraryState>;
 }
 
@@ -880,22 +926,25 @@ function AlbumCover({ album, tracks, size = "md", icon = "music" }: { album: str
 
 function MusicAlbums({ onOpen, onMatches }: { onOpen: OpenCard; onMatches: (value: boolean) => void }) {
   const { collection, memory } = useContext(LibraryContext);
-  const read = useCallback((signal: AbortSignal) => api.libraryAlbums("", signal, collection), [collection]);
-  const { state, error, retry } = useMediaIndex(collection, memory?.albums, read);
+  const read = useCallback((signal: AbortSignal) => api.libraryAlbums(signal, collection, 0, groupCount("music:" + collection)), [collection]);
+  const { state, error, retry, update } = useMediaIndex(collection, memory?.albums, read);
   const albums = state?.albums ?? [];
-  const folders = useMemo(() => [...state?.folders ?? []].sort((a, b) => collator.compare(a.path, b.path)), [state]);
-  const loose = folders.reduce((sum, item) => sum + item.count, 0);
-  const total = albums.reduce((sum, item) => sum + item.count, 0) + loose;
+  const load = useCallback((offset: number, signal: AbortSignal) => api.libraryAlbums(signal, collection, offset), [collection]);
+  const { loading, more } = useMoreGroups("music:" + collection, state, update, load, mergeAlbums);
+  // 一段就能读完时按本地语言排序；分段读取时保持服务器的顺序，续取时已显示的不会移动。
+  const folders = useMemo(() => state && state.total <= GROUP_PAGE ? [...state.folders].sort((a, b) => collator.compare(a.path, b.path)) : state?.folders ?? [], [state]);
+  const loose = state?.loose_files ?? 0;
+  const total = state?.files ?? 0;
   const playable = total > 0 && !error;
   useEffect(() => {
     onMatches(playable);
     return () => onMatches(false);
   }, [playable, onMatches]);
-  const reported = useReport(state ? `${albums.length} 张专辑 · ${total} 首` : null);
+  const reported = useReport(state ? `${state.total_albums} 张专辑 · ${total} 首` : null);
   return <LibraryState loading={!state && !error} error={error} onRetry={retry} skeleton={foldersSkeleton("music")}
     empty={state && !total ? <EmptyState icon="music" title={collection === "excluded" ? "没有未收录的音乐" : "还没有音乐"}
       description={collection === "excluded" ? "被排除的歌曲会出现在这里。" : "上传的歌曲会按专辑出现在这里，没有专辑信息的按文件夹分组。"} action={<ScopeSwitch />} /> : null}>
-    {(!reported || state?.truncated) && <p className="library-summary">{albums.length} 张专辑 · {total} 首{state?.truncated ? "（专辑或文件夹太多，只显示一部分，可用搜索查找其余的）" : ""}</p>}
+    {!reported && <p className="library-summary">{state?.total_albums ?? 0} 张专辑 · {total} 首</p>}
     {albums.length > 0 && <div className="media-folders is-music">
       <Blocks items={albums} itemKey={item => item.album} estimate={240}>{item => <div key={item.album} className="media-folder-card">
         <button type="button" className="media-folder" data-place={`/${item.album}`} onClick={event => onOpen(`/${item.album}`, event.currentTarget, item.samples)} title={item.album}>
@@ -919,6 +968,7 @@ function MusicAlbums({ onOpen, onMatches }: { onOpen: OpenCard; onMatches: (valu
         </div>}</Blocks>
       </div>
     </section>}
+    <LoadMore active={state?.next != null} loading={loading} onMore={more} />
   </LibraryState>;
 }
 

@@ -5,6 +5,8 @@ import { decodeText, readPreviewText } from "../preview-data";
 import { useCoverPalette } from "../cover-tint";
 import { saveImageThumbnail } from "../thumbnails";
 import { Button, ConfirmDialog, Field, Icon, IconButton, Menu, Modal, Notice, Tabs, formatBytes, toast, useUnsavedChanges } from "../ui";
+import { useSubtitleTranslation } from "./subtitle-jobs";
+import { SubtitleTranslateDialog } from "./subtitle-translate";
 import { ThumbnailEditor, type CoverPick } from "./thumbnail-editor";
 import { AUDIO_FIELD_LABELS, MediaInfoLookupDialog, MediaLookupDialog, VIDEO_FIELD_LABELS } from "./media-lookup";
 
@@ -65,6 +67,8 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
   const [error, setError] = useState(""), [saving, setSaving] = useState(false), [reading, setReading] = useState(false);
   const [progress, setProgress] = useState<api.AudioEditJob | null>(null), [discard, setDiscard] = useState(false);
   const [lookup, setLookup] = useState<"text" | "info" | null>(null);
+  // 翻译字幕：没有未保存的修改时才能开始，译文会另存为一条字幕。
+  const translation = useSubtitleTranslation(video && !api.isPrivatePath(file.key) ? file.key : null), [translating, setTranslating] = useState<string | null>(null);
   const [sidecars, setSidecars] = useState<api.PreviewAsset[]>([]);
   const [coverPick, setCoverPick] = useState<CoverPick | null>(null), [pickerKey, setPickerKey] = useState(0);
   const [coverFile, setCoverFile] = useState<api.FileItem | null>(null), [step, setStep] = useState("");
@@ -320,6 +324,7 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
   </aside>;
 
   const navigation = media && <Tabs label="编辑内容" className="metadata-tabs" value={tab} options={tabs} onChange={changeTab} />;
+  if (translating !== null) return <SubtitleTranslateDialog file={file} asset={translating} onClose={onClose} onManage={() => setTranslating(null)} />;
   return <Modal title="编辑信息" size="lg" headerTools={navigation}
     description={<span className="sr-only">{mediaName || fileName}，{facts}</span>}
     className={`audio-editor metadata-editor${media ? "" : " is-plain"}${api.isPrivatePath(file.key) ? " private-dialog" : ""}`}
@@ -395,6 +400,8 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
               </div>
               <div className="metadata-track-options">
                 <label className="metadata-track-check"><input type="checkbox" className="checkbox" checked={track.default} onChange={event => editTrack({ default: event.target.checked })} />默认字幕</label>
+                {translation.available && track.id && !track.title.includes("AI 翻译") && !/^zh/i.test(track.language) && <Button size="sm" variant="ghost" icon="globe" disabled={anyChange}
+                  title={anyChange ? "请先保存修改" : undefined} onClick={() => setTranslating(track.id!)}>{translation.job ? "查看翻译进度" : "翻译成中文"}</Button>}
                 <Button size="sm" variant="ghost" icon="trash" onClick={removeTrack}>移除这条字幕</Button>
               </div>
               <div className="metadata-toolbar">{textTools}<TextState source={!track.id ? "new" : track.textChanged ? "changed" : "metadata"} /></div>

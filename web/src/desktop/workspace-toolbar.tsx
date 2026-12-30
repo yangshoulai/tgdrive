@@ -62,11 +62,12 @@ export function FolderTabs({ paths, current, onSelect, onClose, onNew }: { paths
   const strip = useRef<HTMLElement>(null);
   useEffect(() => { strip.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [current, paths.length]);
   return <nav ref={strip} className="dk-folder-tabs" aria-label="文件夹标签">
-    {paths.map((path,i) => <div key={i} className={i === current ? "is-active" : ""}>
-      <button type="button" aria-current={i===current ? "page" : undefined} title={"/"+path} onClick={() => onSelect(i)}>
+    {paths.map((path,i) => <div key={i} className={`dk-folder-tab${i === current ? " is-active" : ""}`}
+      onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(i); } }}>
+      <button type="button" className="dk-folder-tab-open" aria-current={i===current ? "page" : undefined} title={"/"+path} onClick={() => onSelect(i)}>
         <Icon name="folder" size={14}/><span>{baseName(path) || "全部文件"}</span></button>
-      <button type="button" aria-label={"关闭标签 "+(baseName(path)||"全部文件")} onClick={() => onClose(i)}><Icon name="x" size={13}/></button>
+      <button type="button" className="dk-folder-tab-close" title="关闭标签页" aria-label={"关闭标签 "+(baseName(path)||"全部文件")} onClick={() => onClose(i)}><Icon name="x" size={12}/></button>
     </div>)}
-    <button type="button" aria-label="新建标签页" title="新建标签页" onClick={onNew}><Icon name="plus" size={15}/></button>
+    <button type="button" className="dk-folder-tab-new" aria-label="新建标签页" title="新建标签页" onClick={onNew}><Icon name="plus" size={15}/></button>
   </nav>;
 }

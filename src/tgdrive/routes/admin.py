@@ -128,6 +128,10 @@ class AdminRoutes:
                 return 200, await self.telegram_bot.configure(payload.get("token"), payload.get("enabled"), **options), {}
             if method == "POST":
                 return 200, self.telegram_bot.remove(), {}
+        if route == "/replicas" and method == "GET":
+            return 200, await self.admin.replica_status(token), {"Cache-Control": "no-store"}
+        if route == "/replicas" and method == "POST":
+            return 200, await self.admin.configure_replicas(token, csrf, payload.get("enabled"), payload.get("mode")), {}
         if method == "POST" and route == "/users":
             quota = payload.get("quota_bytes")
             return 201, await self.admin.acreate_user(token, csrf, payload["username"], payload["password"],

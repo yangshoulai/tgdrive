@@ -56,18 +56,20 @@ class TelegramBlobStore(BlobStore):
         # file_path 由 getFile 返回、约 1 小时有效；按 LRU 保留，避免长期运行时无限增长。
         self._file_cache: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
 
-    async def put(self, key: str, data: bytes) -> str:
+    async def put(self, key: str, data: bytes, *, avoid_channels: frozenset[str] = frozenset()) -> str:
+        """avoid_channels：不能写入的频道（保存副本时排除主副本所在的频道）。"""
+        avoided = {bot.id for bot in self.pool.bots.values() if str(bot.channel_id) in avoid_channels}
         # 一个 Bot 失败（限流、网络、token 失效、请求被拒）时换另一个 Bot 重试，失败的 Bot 进入退避冷却；
         # 每个 Bot 都试过后稍等再从头轮换，只有一个 Bot 时也能重试。大文件要上传几百个分片，
         # 任何一次偶发错误都会让整个文件失败，所以不能只靠任务层从头重来。
         tried: set[str] = set()
         last_error: Exception | None = None
         for attempt in range(self.MAX_UPLOAD_ATTEMPTS):
-            if tried and tried.issuperset(self.pool.enabled_ids()):
+            if tried and tried.issuperset(set(self.pool.enabled_ids()) - avoided):
                 tried.clear()
                 await asyncio.sleep(self.RETRY_PAUSE * attempt)
             try:
-                bot = await self.pool.acquire_for_upload(exclude=tried)
+                bot = await self.pool.acquire_for_upload(exclude=tried | avoided)
             except RuntimeError:
                 break
             tried.add(bot.id)
@@ -129,6 +131,11 @@ class TelegramBlobStore(BlobStore):
             path = await self._file_path(ref)
         except TelegramAuthError as exc:
             raise StorageAccessError("Telegram Bot 凭据不可用，请检查 Bot token") from exc
+        except TelegramError as exc:
+            if exc.error_code == 400:
+                # file_id 已失效（wrong file_id 等）：这份分片读不出来，与「分片不存在」同样处理，不能让整轮巡检中断。
+                raise BlobNotFound(ref_value) from exc
+            raise
         response = await bot.client.download_file(path, start, end)
         if response.status == 404:
             path = await self._file_path(ref, refresh=True)

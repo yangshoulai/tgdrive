@@ -1143,10 +1143,10 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, audio, cl
         // 二级菜单单独挂到页面根部（父菜单的模糊背景会让固定定位相对它计算），点外部关闭的判断包含它。
         return <div ref={subList} data-surface={surface} className={`menu menu-submenu${appearance}${parent.children.some(child => child.description !== undefined) ? " has-descriptions" : ""}`} role="menu" aria-label={parent.label} onClick={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}
           style={subPlace ? { position: "fixed", top: subPlace.top, left: subPlace.left } : { position: "fixed", visibility: "hidden", top: 0, left: 0 }}>
-          {parent.children.map(child => <button key={child.label} type="button" role="menuitem" className={`menu-item${child.description !== undefined ? " has-description" : ""}${child.danger ? " is-danger" : ""}${child.divider ? " has-divider" : ""}`} disabled={child.disabled}
+          {parent.children.map(child => <button key={child.label} type="button" role={child.checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={child.checked} className={`menu-item${child.description !== undefined ? " has-description" : ""}${child.danger ? " is-danger" : ""}${child.divider ? " has-divider" : ""}`} disabled={child.disabled}
             aria-keyshortcuts={child.shortcut ? shortcutAria(child.shortcut) : undefined} onClick={() => { onClose(); child.onSelect(); }}>
             <Icon name={child.icon} size={16} /><span className="menu-copy"><span>{child.label}</span>{child.description !== undefined && <small title={child.description}>{child.description}</small>}</span>
-            {child.shortcut && <kbd className="menu-shortcut">{shortcutLabel(child.shortcut)}</kbd>}
+            {child.checked ? <span className="menu-check"><Icon name="check" size={15} /></span> : child.shortcut && <kbd className="menu-shortcut">{shortcutLabel(child.shortcut)}</kbd>}
           </button>)}
         </div>;
       })()}

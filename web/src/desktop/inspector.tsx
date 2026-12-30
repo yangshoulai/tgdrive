@@ -10,6 +10,7 @@ import { LocalCard, useLocalStates } from "./local";
 import type { LocalState } from "./native";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 import { KIND_LABEL } from "../user/stat-kinds";
+import { ReplicaFolderSwitch } from "../user/replica-folder";
 
 export function Inspector({ selection, local, privateSpace, current = false, index, onOpen, onAsk, onShare, onClose }: {
   /** 查看的是当前打开的文件夹：不提供「打开」，本机状态自己读取。 */ current?: boolean; /** 智能索引开启时传入。 */ index?: IndexInvoke;
@@ -66,6 +67,7 @@ export function Inspector({ selection, local, privateSpace, current = false, ind
       <FolderSummary stats={stats} error={error} onRetry={retry} />
       <div className="dk-folder-rows">
         {!root && <LocalCard entry={entry} state={current ? own[entry.key] : local} />}
+        {!root && <ReplicaFolderSwitch path={entry.key} />}
         {index && !privateSpace && !api.isPrivatePath(entry.key) && <IndexCard key={entry.key} path={entry.key} invoke={index} />}
         {shareRow}
       </div>

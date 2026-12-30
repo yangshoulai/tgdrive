@@ -215,7 +215,7 @@ class ReclaimTests(Base):
         pool = BotPool([PoolBot("1", FakeClient(), -100), PoolBot("2", client, -200)], min_interval=0)
         pool.set_state("1", "disabled")
         reclaimer = BotReclaimer(md, lambda: pool)
-        self.assertEqual(reclaimer.pending("1"), {"chunks": 1, "gc": 1})
+        self.assertEqual(reclaimer.pending("1"), {"chunks": 1, "gc": 1, "replicas": 0})
         result = asyncio.run(reclaimer.run_once("1"))
         self.assertEqual((result["reclaimed"], result["failed"], result["rebound_gc"], result["remaining"]), (1, 0, 1, 0))
         self.assertEqual(client.forwarded, [(-200, -100, 42)])

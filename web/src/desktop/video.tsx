@@ -18,7 +18,7 @@ import { notifyPreviewFileChange } from "./file-preview-window";
 import { fileWindowMaximize, previewQueue, videoWindow } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
-import { PreviewModal } from "../user/dialogs";
+import { PreviewModal, SubtitleTranslateDialog } from "../user/dialogs";
 import { isVideoWindow } from "./window-kind";
 
 /** 播放窗口常驻且只有一个，预先建好时还没有文件，打开视频时经事件收到（替换当前的），关闭时回到空闲。 */
@@ -138,7 +138,8 @@ function VideoPreview({ payload }: { payload: Payload }) {
   const onVideoFrame = (video: HTMLVideoElement, item: api.FileItem) => {
     if (payload.sampleToken && item.key === payload.file.key && item.etag === payload.file.etag) sampler.current(video, item);
   };
-  return <PreviewModal file={file} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} assetUrl={key => api.contentUrl(key)}
+  const [translating, setTranslating] = useState<{ file: api.FileItem; asset?: string } | null>(null);
+  return <><PreviewModal file={file} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} assetUrl={key => api.contentUrl(key)}
     playlistFiles={playlist.length ? playlist : undefined} onVideoFrame={onVideoFrame} poster={api.fileThumbnail(file, "poster")} thumbnail={api.fileThumbnail(file)}
     onSaveVideoThumbnail={async (video, item, rotation) => {
       const state = await saveCurrentVideoThumbnail(item, video, rotation);
@@ -147,7 +148,8 @@ function VideoPreview({ payload }: { payload: Payload }) {
       const update = (entry: api.FileItem) => entry.key === item.key && entry.etag === item.etag ? { ...entry, ...state } : entry;
       setQueue(current => ({ file: update(current.file), playlist: current.playlist.map(update) }));
     }}
-    chrome={VIDEO_CHROME} onClose={closeWindow} />;
+    onTranslateSubtitle={(item, asset) => setTranslating({ file: item, asset })} chrome={VIDEO_CHROME} onClose={closeWindow} />
+    {translating && <SubtitleTranslateDialog file={translating.file} asset={translating.asset} onClose={() => setTranslating(null)} />}</>;
 }
 
 /** 私密视频：窗口与主窗口共用登录会话，自己向服务器取私密授权；拿到之前不播放，任一窗口锁定、闲置到期或改密码就关闭窗口。 */

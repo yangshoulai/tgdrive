@@ -1034,6 +1034,43 @@ def _to_56(db) -> None:
     db.execute("PRAGMA user_version = 56")
 
 
+def _to_57(db) -> None:
+    # 双频道副本（replicas.py）：每个分片最多一份，保存在与主副本不同的频道。分片行删除时（含外键级联），
+    # 触发器把副本引用交给 GC，各处删除分片的代码不必分别处理。
+    db.execute("""CREATE TABLE IF NOT EXISTS chunk_replicas(
+        blob_uuid TEXT NOT NULL, part_no INTEGER NOT NULL, sub_idx INTEGER NOT NULL,
+        blob_ref TEXT NOT NULL, created_at REAL NOT NULL,
+        PRIMARY KEY(blob_uuid,part_no,sub_idx)) WITHOUT ROWID""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS chunk_replicas_follow AFTER DELETE ON chunks BEGIN
+        INSERT INTO gc_queue(blob_ref,enqueued_at) SELECT blob_ref,CAST(strftime('%s','now') AS REAL) FROM chunk_replicas
+            WHERE blob_uuid=OLD.blob_uuid AND part_no=OLD.part_no AND sub_idx=OLD.sub_idx;
+        DELETE FROM chunk_replicas WHERE blob_uuid=OLD.blob_uuid AND part_no=OLD.part_no AND sub_idx=OLD.sub_idx;
+        END""")
+    db.execute("PRAGMA user_version = 57")
+
+
+def _to_58(db) -> None:
+    # 跨设备的观看与阅读进度（progress.py），按账号的存储桶与内容版本记录。
+    db.execute("""CREATE TABLE IF NOT EXISTS view_progress(
+        bucket_id INTEGER NOT NULL REFERENCES buckets(id) ON DELETE CASCADE, etag TEXT NOT NULL,
+        position REAL NOT NULL, total REAL NOT NULL, updated_at REAL NOT NULL,
+        PRIMARY KEY(bucket_id,etag)) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS view_progress_recent ON view_progress(bucket_id,updated_at DESC)")
+    db.execute("PRAGMA user_version = 58")
+
+
+def _to_59(db) -> None:
+    # 字幕翻译任务（assistant/subtitles.py）。state_enc 是加密的断点：术语表与已完成的译文，完成后清空。
+    db.execute("""CREATE TABLE IF NOT EXISTS subtitle_jobs(
+        id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, bucket_id INTEGER NOT NULL,
+        metadata_id TEXT NOT NULL REFERENCES file_metadata(id) ON DELETE CASCADE, source_id TEXT NOT NULL, source_etag TEXT NOT NULL,
+        target TEXT NOT NULL, model_id INTEGER NOT NULL, status TEXT NOT NULL, total INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+        missed INTEGER NOT NULL DEFAULT 0, state_enc BLOB, result_id TEXT, error TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS subtitle_jobs_user ON subtitle_jobs(user_id,created_at DESC)")
+    db.execute("CREATE INDEX IF NOT EXISTS subtitle_jobs_status ON subtitle_jobs(status,created_at)")
+    db.execute("PRAGMA user_version = 59")
+
+
 MIGRATIONS = {int(name[4:]): function for name, function in list(globals().items()) if name.startswith("_to_")}
 SCHEMA_VERSION = max(MIGRATIONS)
 

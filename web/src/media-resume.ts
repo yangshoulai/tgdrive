@@ -24,15 +24,26 @@ export function readResume(key: string, remember: boolean, duration: number): nu
   return value.t > HEAD && value.t < duration - TAIL ? value.t : null;
 }
 
-export function writeResume(key: string, remember: boolean, time: number, duration: number) {
+/** 记下位置并返回记下的秒数；刚开始或已看完时清除记录，返回 0。 */
+export function writeResume(key: string, remember: boolean, time: number, duration: number): number {
   const keep = time > HEAD && time < duration - TAIL;
-  if (!remember) { if (keep) memory.set(key, { t: time, d: duration, at: Date.now() }); else memory.delete(key); return; }
+  if (!remember) { if (keep) memory.set(key, { t: time, d: duration, at: Date.now() }); else memory.delete(key); return 0; }
   const entries = Object.entries(saved()).filter(([item]) => item !== key);
   if (keep) entries.push([key, { t: Math.round(time), d: Math.round(duration), at: Date.now() }]);
   try {
     if (entries.length) localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(entries.slice(-LIMIT))));
     else localStorage.removeItem(KEY);
   } catch { /* 存储不可用时不记位置 */ }
+  return keep ? Math.round(time) : 0;
+}
+
+/** 另一台设备看得更晚时，用它的位置（0 为已看完）替换本机的记录。 */
+export function mergeResume(key: string, remote: { position: number; total: number; at: number }) {
+  const entries = saved(), local = entries[key];
+  if (local && local.at >= remote.at) return;
+  delete entries[key];
+  if (remote.position > 0) entries[key] = { t: remote.position, d: remote.total, at: remote.at };
+  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(Object.entries(entries).slice(-LIMIT)))); } catch { /* 存储不可用 */ }
 }
 
 export function clockLabel(seconds: number) {

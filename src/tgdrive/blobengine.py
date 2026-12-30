@@ -29,10 +29,11 @@ from .crypto import (
     unwrap_dek,
     wrap_dek,
 )
-from .errors import IntegrityError, InvalidStateError, NotFoundError
+from .errors import IntegrityError, InvalidStateError, NotFoundError, StorageAccessError, TgDriveError
 from .fingerprint import BLOCK_SIZE, BlockHasher
 from .keystore import KeyStore
 from .metadata import BlobRecord, ChunkRecord, Metadata
+from .telegram.client import TelegramError, TelegramRateLimitError, TelegramTransientError
 from .work import Limiter, RateLimiter, TransferSlots, WorkBusyError
 
 # 后台读取（本机缓存整文件）的解密与磁盘读写用独立的小线程池：几路缓存同时满速下载时，
@@ -49,6 +50,11 @@ SMALL_READ_CONCURRENCY = 16
 # 系统小对象（封面大图、歌词与字幕资源）上限，须不小于 media.records.TEXT_LIMIT。
 SMALL_READ_LIMIT = 2 * 1024 * 1024
 SMALL_READ_WAIT = 60
+# 主副本读取失败时改读第二份副本的错误；系统锁定（NotReadyError）等不在内。
+READ_FAILURES = (NotFoundError, IntegrityError, StorageAccessError, TelegramError, OSError)
+# 整个通道暂时读不了的错误：一段时间内先读副本，不必每个窗口都等主副本重试完。
+CHANNEL_FAILURES = (StorageAccessError, TelegramRateLimitError, TelegramTransientError, OSError)
+CHANNEL_RETRY_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -89,6 +95,9 @@ class BlobEngine:
         # 让一个分片写入存储时下一个可以先收数据；否则大批上传会占满读取名额，播放与预览排队。
         self.upload_requests = Limiter(8)
         self.upload_rate = RateLimiter(0)
+        # 双频道副本（replicas.py）：暂时读不了的通道 → 恢复尝试时间；读取时发现主副本有问题的分片，由后台核对修复。
+        self._unreadable: dict[str, float] = {}
+        self.suspects: dict[tuple[str, int, int], None] = {}
 
     def _kek(self) -> bytes:
         if self.keystore is not None:
@@ -305,8 +314,11 @@ class BlobEngine:
 
         async def fetch(chunk: ChunkRecord, lo: int, hi_exclusive: int) -> bytes:
             cipher_start, cipher_end, _, _ = cipher_range(record.frame_size, chunk.plain_size, lo, hi_exclusive - 1)
-            encrypted = await self.store.get(chunk.blob_ref, cipher_start, cipher_end)
-            return await run(decrypt_range, fk, chunk.salt, chunk.plain_size, encrypted, lo, hi_exclusive - 1)
+
+            async def read(ref: str) -> bytes:
+                encrypted = await self.store.get(ref, cipher_start, cipher_end)
+                return await run(decrypt_range, fk, chunk.salt, chunk.plain_size, encrypted, lo, hi_exclusive - 1)
+            return await self._read_either(chunk, read)
 
         # 流水线：消费者处理当前窗口时，后面最多 read_ahead 个窗口已在并行取回与解密，
         # 把远端后端每次请求的往返延迟隐藏起来。结果仍按顺序返回。
@@ -332,6 +344,73 @@ class BlobEngine:
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+
+    def _location(self, ref: str) -> str | None:
+        location = getattr(self.store, "location", None)
+        return location(ref) if callable(location) else None
+
+    async def _read_either(self, chunk: ChunkRecord, read) -> bytes:
+        """先读主副本，读不到时读另一个频道里的副本；两份都读不到时报告主副本的错误。"""
+        location = self._location(chunk.blob_ref)
+        if location is not None and self._unreadable.get(location, 0) > time.monotonic():
+            replica = self.metadata.replica_ref(chunk)
+            if replica is not None:
+                try:
+                    return await read(replica)
+                except READ_FAILURES:
+                    pass  # 副本也读不到：照常再试主副本。
+        try:
+            return await read(chunk.blob_ref)
+        except READ_FAILURES as exc:
+            replica = self.metadata.replica_ref(chunk)
+            if replica is None:
+                raise
+            try:
+                data = await read(replica)
+            except READ_FAILURES:
+                raise exc
+            if isinstance(exc, CHANNEL_FAILURES):
+                if location is not None:
+                    self._unreadable[location] = time.monotonic() + CHANNEL_RETRY_SECONDS
+            elif len(self.suspects) < 1000:
+                self.suspects[(chunk.blob_uuid, chunk.part_no, chunk.sub_idx)] = None
+            return data
+
+    async def read_cipher(self, chunk: ChunkRecord, ref: str) -> bytes:
+        """读取一份完整密文并核对长度、格式版本与摘要；不符时抛 IntegrityError。"""
+        encrypted = await self.store.get(ref)
+        digest = await asyncio.to_thread(lambda: hashlib.sha256(encrypted).hexdigest())
+        if len(encrypted) != chunk.cipher_size or not encrypted or encrypted[0] != FORMAT_VERSION or digest != chunk.cipher_sha256:
+            raise IntegrityError("ciphertext checksum mismatch")
+        return encrypted
+
+    async def repair_chunk(self, chunk: ChunkRecord, *, old_ref: str | None = None) -> bool:
+        """主副本已确认读不出来：完整校验副本后让它顶替，没有可用副本时返回 False。"""
+        replica = self.metadata.replica_ref(chunk)
+        if replica is None:
+            return False
+        try:
+            await self.read_cipher(chunk, replica)
+        except (NotFoundError, IntegrityError, StorageAccessError):
+            return False
+        return self.metadata.promote_replica(chunk, replica, time.time(), old_ref=old_ref)
+
+    async def repair(self, blob_uuid: str, bad: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        """用副本修复巡检发现的坏分片，返回仍然读不出来的分片。"""
+        chunks = {(chunk.part_no, chunk.sub_idx): chunk for chunk in self.metadata.list_chunks(blob_uuid)}
+        return [key for key in bad if key in chunks and not await self.repair_chunk(chunks[key])]
+
+    async def _check_replica(self, chunk: ChunkRecord) -> None:
+        """巡检同时核对副本：坏掉的副本移除后由后台重新补一份，不算文件损坏。"""
+        replica = self.metadata.replica_ref(chunk)
+        if replica is None:
+            return
+        try:
+            await self.read_cipher(chunk, replica)
+        except (NotFoundError, IntegrityError):
+            self.metadata.drop_replica(chunk, replica, time.time())
+        except TgDriveError:
+            pass  # 副本所在的通道暂时拒绝访问：主副本完好，不中断巡检。
 
     async def read_small(self, blob_uuid: str, limit: int = SMALL_READ_LIMIT) -> bytes:
         """读取一个小对象（缩略图大图），不占传输名额；等待过久时返回 WorkBusyError，浏览器稍后重试。"""
@@ -365,10 +444,7 @@ class BlobEngine:
         fk = FileKey(dek, self._blob_key(blob_uuid), record.frame_size)
         for chunk in self.metadata.list_chunks(blob_uuid):
             try:
-                encrypted = await self.store.get(chunk.blob_ref)
-                if (len(encrypted) != chunk.cipher_size or not encrypted or encrypted[0] != FORMAT_VERSION
-                        or hashlib.sha256(encrypted).hexdigest() != chunk.cipher_sha256):
-                    raise IntegrityError("ciphertext checksum mismatch")
+                encrypted = await self.read_cipher(chunk, chunk.blob_ref)
                 if deep and record.size is not None:
                     # 只要完整解密一次即可验证全部帧；结果不必留在内存中。
                     if chunk.plain_size:
@@ -376,6 +452,9 @@ class BlobEngine:
                         await asyncio.to_thread(decrypt_range, fk, chunk.salt, chunk.plain_size, encrypted[start:end], 0, chunk.plain_size - 1)
             except (IntegrityError, NotFoundError):
                 bad.append((chunk.part_no, chunk.sub_idx))
+                continue
+            del encrypted
+            await self._check_replica(chunk)
         return bad
 
     async def delete(self, blob_uuid: str) -> None:

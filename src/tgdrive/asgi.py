@@ -54,6 +54,7 @@ class TgDriveASGI(AdminRoutes, UserRoutes, PublicRoutes, KeyRoutes, AuditRoutes,
                  context: AppContext | None = None, offline=None, resources=None, assistant=None, thumbnails=None,
                  telegram_bot=None) -> None:
         self.scheduler = scheduler
+        self.replicator = None  # 双频道副本的后台复制（replicas.py），由应用工厂注入
         self.admin, self.user, self.s3 = admin, user, s3
         # 对外地址也是通行密钥的固定来源，不能由任意请求头决定。
         self.settings = settings or SystemSettings(admin.accounts.metadata, {"public_base_url": public_base_url})
@@ -129,8 +130,14 @@ class TgDriveASGI(AdminRoutes, UserRoutes, PublicRoutes, KeyRoutes, AuditRoutes,
                         self.telegram_bot.start()
                     if self.scheduler is not None:
                         self.scheduler.start()
+                    if self.replicator is not None:
+                        self.replicator.start()
+                    if self.assistant is not None:
+                        self.assistant.subtitles.start_loop()
                     await send({"type": "lifespan.startup.complete"})
                 elif message["type"] == "lifespan.shutdown":
+                    if self.assistant is not None:
+                        await self.assistant.subtitles.stop_loop()
                     await self.archives.stop()
                     if self.telegram_bot is not None:
                         await self.telegram_bot.stop()
@@ -139,6 +146,8 @@ class TgDriveASGI(AdminRoutes, UserRoutes, PublicRoutes, KeyRoutes, AuditRoutes,
                     if self.thumbnails is not None:
                         await self.thumbnails.stop()
                     await self.media.stop()
+                    if self.replicator is not None:
+                        await self.replicator.stop()
                     if self.scheduler is not None:
                         await self.scheduler.stop()
                     await send({"type": "lifespan.shutdown.complete"})

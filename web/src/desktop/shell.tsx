@@ -5,6 +5,7 @@
  * 「全部文件」是桌面端自己的文件浏览，其余页面先复用网页组件（§5.7）。
  */
 import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { startViewProgress } from "../view-progress";
 import * as api from "../api";
 import { baseName, getFileKind, parentPath } from "../files";
 import { GridName } from "../user/files";
@@ -354,6 +355,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   useFavoritesSync(section, place.prefix);
   const privateUnlocked = usePrivateUnlocked();
   const downloadFirstPage = useDownloadFirstPage(session.unlocked !== false, online, privateUnlocked);
+  useEffect(() => startViewProgress(), []);
   const privateLocked = section === "private" && !privateUnlocked;
   const browserSection = section === "files" || section === "recent" || section === "starred" || ((section === "private" || section === "inbox") && !privateLocked && stats !== null);
   const canDropFiles = section !== "private" && section !== "inbox" || browserSection;

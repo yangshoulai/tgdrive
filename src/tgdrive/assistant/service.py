@@ -363,6 +363,9 @@ class AssistantService:
         self._channel_active: dict[int, int] = {}
         self._waiters: list[asyncio.Future] = []
         self.trace.interrupt_stale_runs()
+        # 字幕翻译：共用模型渠道、用量与额度，独立于对话。
+        from .subtitles import SubtitleTranslator
+        self.subtitles = SubtitleTranslator(self)
 
     # ---------- 会话与权限 ----------
 

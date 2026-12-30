@@ -84,6 +84,11 @@ class UserRoutes:
                 return 200, user.favorites(token), {"Cache-Control": "no-store"}
             if method == "PUT":
                 return 200, user.set_favorites(token, csrf, payload.get("items"), payload.get("paths")), {"Cache-Control": "no-store"}
+        if route == "/replica-folders" and not private:
+            if method == "GET":
+                return 200, user.replica_folders(token), {"Cache-Control": "no-store"}
+            if method == "POST":
+                return 200, user.set_replica_folder(token, csrf, payload.get("path"), payload.get("enabled")), {"Cache-Control": "no-store"}
         if route == "/inbox" and not private:
             if method == "GET":
                 return 200, user.inbox(token), {"Cache-Control": "no-store"}
@@ -346,10 +351,19 @@ class UserRoutes:
                                            query["folder"][0] if "folder" in query else None,
                                            query["album"][0] if "album" in query else None,
                                            query.get("collection", ["included"])[0]), {}
+        if route == "/progress" and not private:
+            if method == "GET":
+                return 200, user.view_progress(token, query.get("etag", [""])[0]), {"Cache-Control": "no-store"}
+            if method == "POST":
+                return 200, user.save_view_progress(token, csrf, payload.get("items")), {"Cache-Control": "no-store"}
+        if method == "GET" and route == "/progress/unfinished" and not private:
+            return 200, await user.unfinished(token, query.get("view", ["recent"])[0], int(query.get("limit", ["12"])[0])), {"Cache-Control": "no-store"}
         if method == "GET" and route == "/library/albums":
-            return 200, await user.library_albums(token, query.get("q", [""])[0], query.get("collection", ["included"])[0]), {}
+            return 200, await user.library_albums(token, query.get("q", [""])[0], query.get("collection", ["included"])[0],
+                                                   int(query.get("offset", ["0"])[0]), int(query.get("limit", ["2000"])[0])), {}
         if method == "GET" and route == "/library/folders":
-            return 200, await user.library_folders(token, query.get("view", [""])[0], query.get("q", [""])[0], query.get("collection", ["included"])[0]), {}
+            return 200, await user.library_folders(token, query.get("view", [""])[0], query.get("q", [""])[0], query.get("collection", ["included"])[0],
+                                                   int(query.get("offset", ["0"])[0]), int(query.get("limit", ["2000"])[0])), {}
         if route == "/library/rules" and method == "GET" and not private:
             return 200, user.library_rules(token), {"Cache-Control": "no-store"}
         if route == "/library/policy" and not private:
@@ -416,6 +430,8 @@ class UserRoutes:
             return 200, await user.stats(token, query.get("prefix", [""])[0]), {"Cache-Control": "no-store"}
         if route.startswith("/archive/"):
             return await self._archive_route(user, method, route, query, payload, token, csrf, private)
+        if route.startswith("/subtitles/") and not private and self.assistant is not None:
+            return await self._subtitle_route(user, method, route, query, payload, token, csrf)
         if method == "POST" and route == "/media/size":
             return 200, user.set_media_size(token, csrf, payload), {}
         if route in ("/media/asset", "/media/import-files", "/media/info", "/media/lookup", "/media/fetch", "/media/preview", "/media/save", "/media/lyrics",
@@ -549,6 +565,24 @@ class UserRoutes:
         match = re.fullmatch(r"/conversations/([A-Za-z0-9_-]{4,40})/snapshots", route)
         if match and method == "POST":
             return 201, service.upload_snapshot(token, csrf, match[1], payload), no_store
+        raise NotFoundError("资源不存在")
+
+    async def _subtitle_route(self, user, method, route, query, payload, token, csrf):
+        """字幕翻译（assistant/subtitles.py）。只提供给普通空间。"""
+        service, no_store = self.assistant.subtitles, {"Cache-Control": "no-store"}
+        scope = user._scope(token, csrf=csrf, mutation=method != "GET")
+        path = lambda source: user._path(source) if source else ""
+        if route == "/subtitles/options" and method == "GET":
+            return 200, service.options(token), no_store
+        if route == "/subtitles/estimate" and method == "GET":
+            return 200, await service.estimate(token, scope, path(query.get("path", [""])[0]), query.get("asset", [""])[0]), no_store
+        if route == "/subtitles/jobs" and method == "GET":
+            return 200, {"jobs": service.jobs(token, scope, path(query.get("path", [""])[0]))}, no_store
+        if route == "/subtitles/translate" and method == "POST":
+            return 202, await service.start(token, csrf, scope, path(payload.get("path", "")), payload), no_store
+        match = re.fullmatch(r"/subtitles/jobs/([0-9a-f]{24})/(cancel|resume)", route)
+        if match and method == "POST":
+            return 200, service.control(token, csrf, match[1], match[2]), no_store
         raise NotFoundError("资源不存在")
 
     async def _media_route(self, user, method, route, query, payload, token, csrf):

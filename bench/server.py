@@ -37,7 +37,7 @@ cases={
  "归档根（200 个子目录、8.5 万文件）":f"/api/user/v1/list?stream=1&prefix={q('归档/')}",
  "搜索（常见词）":f"/api/user/v1/search?limit=100&q={q('文件')}","搜索（少见词）":f"/api/user/v1/search?limit=100&q={q('文件-099999')}","搜索（无结果）":f"/api/user/v1/search?limit=100&q=zzzzqq",
  "用量统计":"/api/user/v1/usage","最近":"/api/user/v1/library?view=recent&limit=100&cursor=","相册":"/api/user/v1/library?view=photos&limit=100&cursor=",
- "影视文件夹分组":"/api/user/v1/library/folders?view=videos&q=&collection=included","音乐专辑":"/api/user/v1/library/albums?q=&collection=included"}
+ "影视文件夹分组":"/api/user/v1/library/folders?view=videos&collection=included&limit=120","音乐专辑":"/api/user/v1/library/albums?collection=included&limit=120"}
 res["api"]={}
 for n,u in cases.items():
     try:

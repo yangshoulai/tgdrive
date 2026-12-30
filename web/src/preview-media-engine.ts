@@ -1,4 +1,5 @@
 /** 视频播放器（ArtPlayer）的独立入口；媒体状态与附件加载由预览界面负责。音乐使用原生 <audio>，见 preview-media.tsx。 */
+import { SECOND_MARK } from "./subtitle-merge";
 import Artplayer from "artplayer";
 import type { WindowMaximize } from "./ui";
 import { watchStall, type StallReport } from "./video-stall";
@@ -190,6 +191,12 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   };
   player.on("subtitleOffset", reportCaptionOffset);
   // ArtPlayer 切换字幕会重建 <track>；等新轨加载完成再应用同一部视频的偏移。
+  // 双语字幕：第二字幕的行（subtitle-merge.ts 在行首做了标记）单独加样式。
+  player.on("subtitleAfterUpdate", () => {
+    for (const line of player.template.$subtitle.querySelectorAll<HTMLElement>(".art-subtitle-line")) {
+      if (line.textContent?.trim().startsWith(SECOND_MARK)) line.classList.add("is-second");
+    }
+  });
   player.on("subtitleLoad", cues => { if (cues.length && captionOffset) player.subtitleOffset = captionOffset; });
   const setCaptionOffset = (seconds: number) => {
     const offset = Math.round(Math.max(-10, Math.min(10, seconds)) * 10) / 10;

@@ -371,16 +371,30 @@ html[data-shell] .is-sidebar-collapsed .dk-nav { overflow-y: auto; scrollbar-wid
 .dk-memory-note p { margin: 0 0 5px; line-height: 1.5; }
 .dk-memory-note [role="status"]:not(:empty) { margin-top: 9px; color: var(--accent); }
 
-/* 仅在多个普通文件夹打开时占用一行。 */
-.dk-folder-tabs { display:flex; align-items:center; gap:4px; padding:5px 8px; flex:none; min-width:0; border-bottom:1px solid var(--rule-soft); background:var(--bg-sub); overflow-x:auto; scrollbar-width:thin; }
-.dk-folder-tabs > div { display:flex; align-items:center; flex:0 1 168px; min-width:96px; border-radius:var(--r-sm); color:var(--ink-3); padding:2px 4px; }
-.dk-folder-tabs > div:hover { background:var(--bg-hover); color:var(--ink); }
-.dk-folder-tabs > div.is-active { color:var(--accent-text); background:var(--bg-raised); box-shadow:inset 0 -2px var(--sel-edge); }
-.dk-folder-tabs button { display:flex; align-items:center; justify-content:center; gap:6px; height:26px; min-width:24px; color:inherit; border:0; background:transparent; font-size:var(--t-sm); border-radius:var(--r-xs); cursor:pointer; }
-.dk-folder-tabs button:first-child { flex:1; justify-content:flex-start; min-width:0; padding-inline:5px; }
-.dk-folder-tabs button span,.dk-organize-list > div > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
-.dk-folder-tabs button:is(:last-child,:only-child):hover { background:var(--bg-hover); color:var(--ink); }
-.dk-folder-tabs .is-active button:first-child svg { color:var(--accent-text); }
+/* 文件夹标签：仅在打开多个普通文件夹时占用一行。标签条比内容面板略深，当前标签与下方内容同色并连成一片。 */
+.dk-folder-tabs { --tab-strip: color-mix(in srgb, var(--bg-side) 70%, var(--bg)); display: flex; align-items: flex-end; flex: none; min-width: 0; height: 40px; padding: 6px 12px 0;
+  background: var(--tab-strip); box-shadow: inset 0 -1px var(--rule-soft); overflow-x: auto; overflow-y: hidden; }
+html[data-shell] .dk-folder-tabs { scrollbar-width: none; }
+.dk-folder-tabs button { display: flex; align-items: center; justify-content: center; color: inherit; border: 0; background: transparent; font-size: var(--t-sm); cursor: pointer; }
+.dk-folder-tab { position: relative; display: flex; align-items: center; flex: 0 1 184px; min-width: 104px; height: 34px; padding-inline-end: 6px; color: var(--ink-3); border: 1px solid transparent; border-bottom: 0; border-radius: var(--r-md) var(--r-md) 0 0; }
+/* 悬停底是缩进的圆角块，不与下边线相接；相邻的未选标签之间一条短线，悬停与当前标签旁隐去。 */
+.dk-folder-tab:not(.is-active)::before { content: ""; position: absolute; inset: 2px 3px 5px; border-radius: var(--r-sm); background: transparent; transition: background-color var(--duration-fast) var(--ease-out); }
+.dk-folder-tab:not(.is-active):hover { color: var(--ink); }
+.dk-folder-tab:not(.is-active):hover::before { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.dk-folder-tab:not(.is-active) + .dk-folder-tab:not(.is-active)::after { content: ""; position: absolute; inset-inline-start: -1px; top: 9px; height: 14px; width: 1px; background: var(--line-strong); }
+.dk-folder-tab:hover::after, .dk-folder-tab:hover + .dk-folder-tab::after { visibility: hidden; }
+.dk-folder-tab.is-active { color: var(--ink); background: var(--bg); border-color: var(--rule-soft); }
+.dk-folder-tab > button { position: relative; }
+.dk-folder-tab-open { flex: 1; min-width: 0; height: 100%; gap: 7px; justify-content: flex-start !important; padding: 0 4px 2px 12px; border-radius: var(--r-sm); }
+.dk-folder-tab-open > span { flex: 1; min-width: 0; overflow: hidden; text-align: start; white-space: nowrap; text-overflow: ellipsis; }
+.dk-folder-tab.is-active .dk-folder-tab-open { font-weight: 550; }
+.dk-folder-tab.is-active .dk-folder-tab-open svg { color: var(--accent-text); }
+.dk-folder-tab-close { flex: none; width: 20px; height: 20px; margin-block-end: 2px; border-radius: var(--r-xs); opacity: 0; }
+.dk-folder-tab:is(:hover, .is-active) .dk-folder-tab-close, .dk-folder-tab-close:focus-visible { opacity: 1; }
+.dk-folder-tab-close:hover { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.dk-folder-tabs .dk-folder-tab-new { flex: none; width: 28px; height: 28px; margin: 0 0 5px 6px; color: var(--ink-3); border-radius: var(--r-sm); }
+.dk-folder-tabs .dk-folder-tab-new:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.dk-organize-list > div > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .dk-organize-body { display:grid; gap:14px; min-width:0; font-size:var(--t-md); }
 .dk-organize-body p { margin:0; color:var(--ink-3); line-height:1.65; overflow-wrap:anywhere; }
 .dk-organize-body p[role=alert] { color:var(--danger); }

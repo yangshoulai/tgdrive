@@ -14,7 +14,7 @@ class AuditRoutes:
                           "/clients/{}/status": "client.status", "/clients/{}/grants": "client.grant",
                           "/client-keys/disable": "key.disable", "/client-keys/delete": "key.delete", "/clients/{}/delete": "client.delete",
                           "/bots": "bot.create", "/bots/{}/status": "bot.status",
-                          "/bots/{}/check": "bot.check", "/bots/{}/reclaim": "bot.reclaim", "/telegram-bot": "telegram_bot.update", "/telegram-bot/delete": "telegram_bot.delete",
+                          "/bots/{}/check": "bot.check", "/bots/{}/reclaim": "bot.reclaim", "/replicas": "replicas.update", "/telegram-bot": "telegram_bot.update", "/telegram-bot/delete": "telegram_bot.delete",
                           "/settings": "settings.update", "/resources": "resources.update",
                           "/registration": "registration.update", "/media/providers": "media.providers.update", "/registration/test-email": "registration.test_email",
                           "/registration/invites": "invite.create", "/registration/invites/{}/revoke": "invite.revoke",
@@ -51,7 +51,7 @@ class AuditRoutes:
                          "/downloads/{}/delete": "download.delete", "/downloads/{}/update": "download.update",
                          "/downloads/{}/now": "download.now", "/downloads/move": "download.move",
                          "/downloads/clear": "download.clear", "/downloads/batch": "download.batch", "/downloads/stop-all": "download.stop_all", "/shares/{}/save": "share.save", "/archive/extract": "archive.extract", "/archive/compress": "archive.compress",
-                         "/media/save": "media.save", "/private/media/save": "media.save", "/media/edit": "media.edit", "/private/media/edit": "media.edit", "/cache/reset": "client_cache.reset",
+                         "/media/save": "media.save", "/private/media/save": "media.save", "/media/edit": "media.edit", "/private/media/edit": "media.edit", "/subtitles/translate": "subtitle.translate", "/cache/reset": "client_cache.reset",
                          "/private/passkeys/unlock/verify": "private.passkey.unlock",
                          "/passkeys/register/verify": "passkey.create", "/passkeys/rename": "passkey.rename",
                          "/passkeys/delete": "passkey.delete", "/passkeys/enable-login": "passkey.enable",
@@ -136,6 +136,8 @@ class AuditRoutes:
             # 访问密码与令牌不写入审计。
             detail = {"enabled": payload.get("enabled", True) is not False, **{name: bool(payload[name]) for name in ("download", "save") if name in payload},
                       **({"password": bool(payload["password"])} if "password" in payload else {})}
+        elif action == "subtitle.translate" and ok:
+            detail = {"target": (result or {}).get("target"), "cues": (result or {}).get("total")}
         elif action == "playlist_share.save" and ok:
             detail = {"saved": (result or {}).get("saved")}
         elif action == "file_drop.create" and ok:
@@ -148,6 +150,8 @@ class AuditRoutes:
                 target = (result or {}).get("username")
         elif action == "bot.reclaim" and ok:
             detail = {key: (result or {}).get(key) for key in ("reclaimed", "failed", "rebound_gc", "remaining")}
+        elif action == "replicas.update":
+            detail = {"enabled": payload.get("enabled"), "mode": payload.get("mode")}
         elif action == "bot.check" and ok:
             detail = {"status": (result or {}).get("status")}
         elif action in ("audit.delete", "audit.clear") and ok:

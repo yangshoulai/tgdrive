@@ -7,8 +7,10 @@ import { readPreviewText } from "./preview-data";
 import { loadMediaEngine } from "./preview-runtime";
 import { MODE_ICONS, PLAYBACK_MODES, type PreviewNav } from "./preview-playlist";
 import { useMediaSession } from "./media-session";
-import { clockLabel, readResume, resumeEligible, writeResume } from "./media-resume";
+import { viewProgress } from "./view-progress";
+import { clockLabel, mergeResume, readResume, resumeEligible, writeResume } from "./media-resume";
 import { CAPTION_STEP } from "./preview-keys";
+import { bilingualPreferred, mergeSubtitles, pickSecond, preferBilingual } from "./subtitle-merge";
 import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem, type WindowMaximize } from "./ui";
 import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
 import { usePreviewCoverTint } from "./cover-tint";
@@ -55,6 +57,8 @@ export type PlaybackProps = { onEnded?: () => void; onPlaying?: (playing: boolea
   onAudioVolume?: (volume: AudioVolume) => void;
   /** 在线查找歌词、字幕或封面（只给本人可写的文件）；没有歌词、字幕或封面时播放器里出现对应入口。 */
   onFindAssets?: (want: MediaWant) => void;
+  /** 把外文字幕翻译成中文（只给本人普通空间的影片，且文件助手可用）；asset 为正在显示的已保存字幕。 */
+  onTranslate?: (asset?: string) => void; /** 翻译进行中或停下时菜单里显示的状态。 */ translateState?: string;
   /** 歌词／字幕附件有变化（如刚保存了在线找到的歌词）时递增，播放器重新读取并优先选中 preferAsset。 */
   assetRevision?: number; preferAsset?: string;
   /** 音乐播完后的下一首地址：播到后段时预先缓冲（双缓冲），切歌时直接起播。 */
@@ -459,7 +463,7 @@ function centerLyric(node: HTMLDivElement, behavior: ScrollBehavior) {
 
 /* ---------- 统一入口 ---------- */
 
-export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
+export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, onTranslate, translateState, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
   initialSecond?: number; knownTags?: { title?: string; artist?: string; album?: string }; kind: "video" | "audio"; url: string; name: string; size?: number; videoSize?: { width: number; height: number }; cover?: string; onRetry: () => void;
   loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav;
   /** 宿主可在失败态提供系统打开方式，并接管桌面歌词侧栏的开关。 */
@@ -480,7 +484,8 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
   const navRef = useRef(nav);
   navRef.current = nav;
   // 续播：取得时长后跳到上次位置一次；之后每 5 秒记一次（暂停与关闭时立即记），接近结尾时清除。
-  const resume = useRef({ key: resumeKey, remember: rememberResume, restored: "", savedAt: 0, last: { currentTime: 0, duration: 0 } });
+  // 恢复之前先问一次服务器，另一台设备看得更晚时从那里接着放；问不到时按本机记录。
+  const resume = useRef({ key: resumeKey, remember: rememberResume, restored: "", asked: "", known: "", savedAt: 0, last: { currentTime: 0, duration: 0 } });
   resume.current.key = resumeKey; resume.current.remember = rememberResume;
   const jump = useRef(initialSecond);
   const trackResume = useRef((value: MediaProgress) => {
@@ -494,6 +499,19 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
     }
     if (!state.key || !resumeEligible(kind, value.duration)) return;
     state.last = value;
+    if (state.remember && state.known !== state.key) {
+      const key = state.key;
+      if (state.asked !== key) {
+        state.asked = key;
+        void viewProgress.lookup(key).then(remote => {
+          if (remote) mergeResume(key, remote);
+          if (resume.current.key !== key) return;
+          resume.current.known = key;
+          trackResume.current(resume.current.last);
+        });
+      }
+      return;
+    }
     if (state.restored !== state.key) {
       state.restored = state.key;
       const at = readResume(state.key, state.remember, value.duration);
@@ -504,11 +522,18 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
         return;
       }
     }
-    if (Date.now() - state.savedAt >= 5000) { state.savedAt = Date.now(); writeResume(state.key, state.remember, value.currentTime, value.duration); }
+    if (Date.now() - state.savedAt >= 5000) { state.savedAt = Date.now(); keepResume(value); }
   });
+  function keepResume(value: { currentTime: number; duration: number }, urgent = false) {
+    const { key, remember } = resume.current;
+    if (!key) return;
+    const at = writeResume(key, remember, value.currentTime, value.duration);
+    // 刚打开还在开头时不上传：断网打开时不能把其他设备的位置清掉。
+    if (remember && (at || value.currentTime > value.duration / 2)) viewProgress.record(key, at, value.duration, urgent);
+  }
   const flushResume = () => {
     const state = resume.current;
-    if (state.key && state.restored === state.key && resumeEligible(kind, state.last.duration)) writeResume(state.key, state.remember, state.last.currentTime, state.last.duration);
+    if (state.key && state.restored === state.key && resumeEligible(kind, state.last.duration)) keepResume(state.last, true);
   };
   useEffect(() => () => flushResume(), [resumeKey]); // 换文件或关闭时记下最后的位置
   const [state, setState] = useState<MediaState>("loading"), [error, setError] = useState("");
@@ -551,6 +576,8 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
   const findRef = useRef(onFindAssets);
   findRef.current = onFindAssets;
   // 快捷键 C：开关字幕或歌词，再次打开时回到上次的选择。
+  // 第二字幕：null 表示按偏好自动挑选，空字符串表示这部影片不显示。
+  const [secondChoice, setSecondChoice] = useState<string | null>(null);
   const captions = useRef(() => {}), lastCaption = useRef("");
   // 歌词偏移（秒）：正数表示歌词延后出现。换歌时归零；字幕偏移由视频播放器自己保存。
   const lyricOffset = useRef(0);
@@ -674,7 +701,7 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
     // 只有附件变化（同一文件、版本号递增）时保留正在显示的歌词，避免重新读取时闪一下。
     const sameFile = revisionUrl.current === url;
     revisionUrl.current = url;
-    if (!sameFile) { setAssets([]); setSelected(""); setLyrics([]); lyricRef.current = []; lyricSource.current = ""; setActive(-1); setTags(null); }
+    if (!sameFile) { setAssets([]); setSelected(""); setSecondChoice(null); setLyrics([]); lyricRef.current = []; lyricSource.current = ""; setActive(-1); setTags(null); }
     setDiscoveryError("");
     setFindingAssets(Boolean(loader.current));
     if (!loader.current) return;
@@ -692,6 +719,10 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
       .finally(() => { if (!controller.signal.aborted) setFindingAssets(false); });
     return () => controller.abort();
   }, [kind, url, assetRevision, lyricRetry]);
+  const primary = kind === "video" ? assets.find(item => item.path === selected) : undefined;
+  const second = !primary ? undefined : secondChoice === null ? bilingualPreferred() ? pickSecond(assets.filter(item => item.source !== "embedded" || item.instant), primary) : undefined
+    : assets.find(item => item.path === secondChoice && item.path !== selected);
+  const secondPath = second?.path ?? "";
   useEffect(() => {
     if (!playerReady) return;
     const controller = new AbortController();
@@ -711,9 +742,13 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
       shown = percent ?? -2;
       subtitles.notice(percent == null ? "正在提取内置字幕…" : `正在提取内置字幕 ${percent}%`);
     };
-    const read = asset.read ? asset.read(controller.signal, progress).then(text => ({ text, truncated: false }))
-      : readPreviewText(resolveAsset.current!(asset.path), 2 * 1024 * 1024, controller.signal);
-    void read.then(async value => {
+    const readAsset = (item: PreviewAsset, onProgress?: typeof progress) => item.read ? item.read(controller.signal, onProgress).then(text => ({ text, truncated: false }))
+      : readPreviewText(resolveAsset.current!(item.path), 2 * 1024 * 1024, controller.signal);
+    const other = subtitles && secondPath ? assets.find(item => item.path === secondPath) : undefined;
+    // 第二字幕读不出来时仍显示第一字幕。
+    const otherText = other && (other.read || resolveAsset.current) ? readAsset(other).then(value => value.truncated ? null : value.text)
+      .catch(() => { if (!controller.signal.aborted) subtitles?.notice("第二字幕没有加载出来"); return null; }) : null;
+    void readAsset(asset, progress).then(async value => {
       if (controller.signal.aborted) return;
       if (value.truncated) throw new Error("歌词或字幕超过 2 MB，无法完整预览");
       if (kind === "audio") {
@@ -724,13 +759,16 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
         lyricRef.current = lines; lyricSource.current = url; setLyrics(lines); setUnsynced(!parsed.length);
         setActive(parsed.length ? lyricAt(parsed, timeRef.current - lyricOffset.current) : -1);
       } else if (subtitles) {
-        await subtitles.setSubtitle(value.text, asset.format === "srt" || /\.srt$/i.test(asset.name) ? "srt" : "vtt");
+        const extra = await otherText;
+        if (controller.signal.aborted) return;
+        if (extra) await subtitles.setSubtitle(mergeSubtitles(value.text, extra), "vtt");
+        else await subtitles.setSubtitle(value.text, asset.format === "srt" || /\.srt$/i.test(asset.name) ? "srt" : "vtt");
         if (asset.read) subtitles.notice(`已加载${asset.name}`);
       }
     }).catch(reason => { if (!controller.signal.aborted) setAssetError(errorMessage(reason, "歌词或字幕没有加载出来")); })
       .finally(() => { if (!controller.signal.aborted) setAssetBusy(false); });
     return () => { controller.abort(); if (subtitles) void subtitles.setSubtitle(null); };
-  }, [selected, assets, playerReady, kind, url]);
+  }, [selected, secondPath, assets, playerReady, kind, url]);
   // 手动翻阅时只更新当前行标记。进入另一首歌或切换歌词轨时恢复跟随。
   useLayoutEffect(() => { setBrowsingLyrics(false); }, [url, selected, lyricsVisible]);
   const shownLyrics = useRef<Lyric[]>([]);
@@ -816,6 +854,13 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
       } });
       subtitleItems.push(...options.map(({ value, label }): MenuItem => ({ label, icon: "fileText", checked: value === selected, restoreFocusOnSelect: true, onSelect: () => setSelected(value) })));
     }
+    if (video && track && options.length > 1) {
+      const chooseSecond = (path: string) => { preferBilingual(Boolean(path)); setSecondChoice(path); };
+      subtitleItems.push({ label: second ? `双语：${options.find(item => item.value === secondPath)?.label}` : "双语字幕", icon: "captions", divider: true, restoreFocusOnSelect: true, onSelect: () => {}, children: [
+        { label: "不显示第二字幕", icon: "x", checked: !second, restoreFocusOnSelect: true, onSelect: () => chooseSecond("") },
+        ...options.filter(item => item.value !== selected).map(({ value, label }): MenuItem => ({ label, icon: "fileText", checked: value === secondPath, restoreFocusOnSelect: true, onSelect: () => chooseSecond(value) })),
+      ] });
+    }
     if (video && track) {
       const offsetLabel = captionOffset ? `${captionOffset > 0 ? "延后" : "提前"} ${Math.abs(captionOffset)} 秒` : "0 秒";
       subtitleItems.push(
@@ -824,10 +869,12 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
         { label: "还原字幕时间", icon: "refresh", disabled: !captionOffset, restoreFocusOnSelect: true, onSelect: () => video.resetCaptionOffset() },
       );
     }
-    if (video && onFindAssets) subtitleItems.push({ label: options.length ? "管理字幕" : "查找或导入字幕", icon: options.length ? "edit" : "search", divider: Boolean(options.length), restoreFocusOnSelect: true, onSelect: () => {
-      void video.leaveFullscreen().then(() => { if (source.current.url === url && player.current === video) findRef.current?.("subtitle"); })
-        .catch(() => toast.error("请先退出全屏，再管理字幕。"));
-    } });
+    const outside = (open: () => void, action: string) => void video!.leaveFullscreen().then(() => { if (source.current.url === url && player.current === video) open(); })
+      .catch(() => toast.error(`请先退出全屏，再${action}字幕。`));
+    if (video && onTranslate && options.length) subtitleItems.push({ label: translateState ?? "翻译成中文", icon: "globe", divider: true, restoreFocusOnSelect: true,
+      onSelect: () => outside(() => onTranslate(track?.id), "翻译") });
+    if (video && onFindAssets) subtitleItems.push({ label: options.length ? "管理字幕" : "查找或导入字幕", icon: options.length ? "edit" : "search", divider: Boolean(options.length) && !onTranslate, restoreFocusOnSelect: true,
+      onSelect: () => outside(() => findRef.current?.("subtitle"), "管理") });
     return <div className={`preview-player preview-player-video${waiting && !failed ? " is-waiting" : ""}${playing && !waiting && !failed ? " is-playing" : ""}`} style={{ "--preview-tint": tint } as CSSProperties}>
       <div className="preview-player-surface">
         <div ref={host} className="preview-player-host preview-video-host" />

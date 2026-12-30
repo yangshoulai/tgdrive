@@ -98,14 +98,14 @@ _KIND_COLUMNS = f"bucket_id, {KIND_SQL}, key, size"
 KIND_INDEX = "objects_by_kind_" + hashlib.sha256(_KIND_COLUMNS.encode()).hexdigest()[:12]
 
 
-def ensure_index(db, prefix: str, name: str, columns: str, where: str = "") -> None:
-    """建立 objects 上的表达式索引；同一前缀的旧索引（规则改动前的）一并删除。"""
+def ensure_index(db, prefix: str, name: str, columns: str, where: str = "", table: str = "objects") -> None:
+    """建立表达式索引（默认在 objects 上）；同一前缀的旧索引（规则改动前的）一并删除。"""
     names = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE ?", (prefix + "%",))]
     if name in names:
         return
     for old in names:
         db.execute(f"DROP INDEX {old}")
-    db.execute(f"CREATE INDEX {name} ON objects({columns})" + (f" WHERE {where}" if where else ""))
+    db.execute(f"CREATE INDEX {name} ON {table}({columns})" + (f" WHERE {where}" if where else ""))
 
 
 def ensure_kind_index(db) -> None:

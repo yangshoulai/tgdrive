@@ -5,7 +5,7 @@ import { getFileKind, parentPath } from "../files";
 import type { PreviewChrome } from "../preview-modal";
 import { generateLoadedThumbnails, saveCurrentVideoThumbnail, thumbnailsFromBlob } from "../thumbnails";
 import type { MetadataTab } from "./metadata-editor";
-import { PreviewModal, ExtractDialog, MetadataEditor } from "./dialogs";
+import { PreviewModal, ExtractDialog, MetadataEditor, SubtitleTranslateDialog } from "./dialogs";
 
 /**
  * 预览弹窗挂在应用外壳上，不随页面切换卸载：用户最小化后去看别的页面，播放不中断；
@@ -16,7 +16,7 @@ import { PreviewModal, ExtractDialog, MetadataEditor } from "./dialogs";
  * 私密预览在打开它的页面卸载或私密空间锁定时立即关闭。
  */
 type ModalProps = ComponentProps<typeof PreviewModal>;
-export type PreviewRequest = Omit<ModalProps, "onClose" | "minimizeRequest" | "onFindMedia" | "onMissingCover" | "onEditMetadata" | "onSaveVideoThumbnail">;
+export type PreviewRequest = Omit<ModalProps, "onClose" | "minimizeRequest" | "onFindMedia" | "onTranslateSubtitle" | "onMissingCover" | "onEditMetadata" | "onSaveVideoThumbnail">;
 type Slot = "video" | "audio" | "image" | "document";
 type Current = { id: number; owner: string; request: PreviewRequest; minimize: number };
 type Host = { open: (owner: string, request: PreviewRequest) => void; update: (file: api.FileItem) => void; sync: (owner: string, files: api.FileItem[]) => void; release: (owner: string) => void };
@@ -55,6 +55,7 @@ export function PreviewHost({ children, privateAllowed, enabled, intercept, chro
   privateAllowed = privateAllowed && privateSession.grant !== null;
   const [slots, setSlots] = useState<Map<Slot, Current>>(new Map());
   const [metadataEditing, setMetadataEditing] = useState<{ owner: string; file: api.FileItem; tab?: MetadataTab } | null>(null);
+  const [translating, setTranslating] = useState<{ owner: string; file: api.FileItem; asset?: string } | null>(null);
   const [extracting, setExtracting] = useState<{ owner: string; file: api.FileItem; picks?: string[] } | null>(null);
   const counter = useRef(0);
   const interceptRef = useRef(intercept);
@@ -158,6 +159,7 @@ export function PreviewHost({ children, privateAllowed, enabled, intercept, chro
       && <PreviewModal key={value.id} {...value.request}
         onExtract={value.request.onExtract ?? ((file, picks) => setExtracting({ owner: value.owner, file, picks }))}
         onFindMedia={(file, want) => setMetadataEditing({ owner: value.owner, file, tab: want })}
+        onTranslateSubtitle={(file, asset) => setTranslating({ owner: value.owner, file, asset })}
         onEditMetadata={file => setMetadataEditing({ owner: value.owner, file })}
         onSaveVideoThumbnail={async (video, file, rotation) => {
           const state = await saveCurrentVideoThumbnail(file, video, rotation);
@@ -167,6 +169,8 @@ export function PreviewHost({ children, privateAllowed, enabled, intercept, chro
         onMissingCover={missingCover} minimizeRequest={value.minimize} chrome={chrome} onClose={() => { close(value.id); onPreviewClose?.(); }} />)}
     {enabled && metadataEditing && (!api.isPrivatePath(metadataEditing.file.key) || privateAllowed)
       && <MetadataEditor file={metadataEditing.file} initialTab={metadataEditing.tab} onClose={() => setMetadataEditing(null)} />}
+    {enabled && translating && <SubtitleTranslateDialog file={translating.file} asset={translating.asset} onClose={() => setTranslating(null)}
+      onManage={() => { setMetadataEditing({ owner: translating.owner, file: translating.file, tab: "subtitle" }); setTranslating(null); }} />}
     {enabled && extracting && (!api.isPrivatePath(extracting.file.key) || privateAllowed)
       && <ExtractDialog file={extracting.file} picks={extracting.picks} onClose={() => setExtracting(null)} />}
   </HostContext.Provider>;

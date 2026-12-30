@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .errors import BlobNotFound, NotFoundError
 from .filekinds import ensure_kind_index
-from .library import ensure_book_index
+from .library import ensure_book_index, ensure_tag_index
 from .migrations import SCHEMA_VERSION, migrate
 
 
@@ -94,6 +94,7 @@ class Metadata:
             migrate(db, version)
             ensure_kind_index(db)
             ensure_book_index(db)
+            ensure_tag_index(db)
 
     def cached_read(self, key: tuple, function, *, ttl: float = 2):
         """短期复用统计结果；提交写事务立即失效，缓存大小有界。"""
@@ -233,6 +234,46 @@ class Metadata:
         return ChunkRecord(row["blob_uuid"], row["part_no"], row["sub_idx"], row["offset"],
                            row["plain_size"], row["cipher_size"], row["salt"],
                            row["cipher_sha256"], row["blob_ref"])
+
+    def replica_ref(self, chunk: ChunkRecord) -> str | None:
+        """这个分片的第二份副本（replicas.py）；没有时返回 None。只在主副本读不到时查询，不影响正常读取。"""
+        row = self.db.execute("SELECT blob_ref FROM chunk_replicas WHERE blob_uuid=? AND part_no=? AND sub_idx=?",
+                              (chunk.blob_uuid, chunk.part_no, chunk.sub_idx)).fetchone()
+        return row[0] if row else None
+
+    def add_replica(self, chunk: ChunkRecord, ref: str, now: float) -> bool:
+        """登记副本。复制期间分片已被删除、替换或已有副本时不登记，刚写入的副本交给 GC。"""
+        with self.transaction() as db:
+            added = db.execute(
+                "INSERT OR IGNORE INTO chunk_replicas(blob_uuid,part_no,sub_idx,blob_ref,created_at) "
+                "SELECT blob_uuid,part_no,sub_idx,?,? FROM chunks WHERE blob_uuid=? AND part_no=? AND sub_idx=? AND blob_ref=?",
+                (ref, now, chunk.blob_uuid, chunk.part_no, chunk.sub_idx, chunk.blob_ref)).rowcount == 1
+            if not added:
+                db.execute("INSERT INTO gc_queue(blob_ref,enqueued_at) VALUES(?,?)", (ref, now))
+            return added
+
+    def drop_replica(self, chunk: ChunkRecord, ref: str, now: float) -> bool:
+        """移除一份读不出来的副本，后台会重新补一份。"""
+        with self.transaction() as db:
+            dropped = db.execute("DELETE FROM chunk_replicas WHERE blob_uuid=? AND part_no=? AND sub_idx=? AND blob_ref=?",
+                                 (chunk.blob_uuid, chunk.part_no, chunk.sub_idx, ref)).rowcount == 1
+            if dropped:
+                db.execute("INSERT INTO gc_queue(blob_ref,enqueued_at) VALUES(?,?)", (ref, now))
+            return dropped
+
+    def promote_replica(self, chunk: ChunkRecord, ref: str, now: float, *, old_ref: str | None = None) -> bool:
+        """把已校验的副本改成主副本，坏掉的主副本交给 GC（old_ref：换一个 Bot 来删除）。之后由后台重新补一份副本。"""
+        with self.transaction() as db:
+            key = (chunk.blob_uuid, chunk.part_no, chunk.sub_idx)
+            if db.execute("DELETE FROM chunk_replicas WHERE blob_uuid=? AND part_no=? AND sub_idx=? AND blob_ref=?", (*key, ref)).rowcount != 1:
+                return False
+            if db.execute("UPDATE chunks SET blob_ref=? WHERE blob_uuid=? AND part_no=? AND sub_idx=? AND blob_ref=?",
+                          (ref, *key, chunk.blob_ref)).rowcount != 1:
+                # 期间主副本已被替换（重新认领）：副本保留原样。
+                db.execute("INSERT INTO chunk_replicas(blob_uuid,part_no,sub_idx,blob_ref,created_at) VALUES(?,?,?,?,?)", (*key, ref, now))
+                return False
+            db.execute("INSERT INTO gc_queue(blob_ref,enqueued_at) VALUES(?,?)", (old_ref or chunk.blob_ref, now))
+            return True
 
     def replace_part(self, blob_uuid: str, part_no: int, chunks: list[ChunkRecord], old_refs: list[str] | None, now: float) -> None:
         """用 chunks 替换分段 part_no。

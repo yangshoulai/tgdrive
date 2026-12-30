@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { BRAND } from "./brand";
+import { startViewProgress } from "./view-progress";
 import * as api from "./api";
 import { type CacheStats, cacheStats, cacheSupported, startLocalCache } from "./cache-client";
 import { lazyView, preloadWhenIdle } from "./lazy";
@@ -255,6 +256,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   const [colorThemeOpen, setColorThemeOpen] = useState(false);
   // 浏览器本地缓存（docs/client-cache-design.md）：登录后注册 Service Worker，不支持的浏览器保持现状。
   useEffect(() => startLocalCache(), []);
+  useEffect(() => startViewProgress(), []);
   const [status, setStatus] = useState<api.SystemStatus | null>(null);
   const [, setConfigVersion] = useState(0);
   const [uploadRevision, setUploadRevision] = useState(0);

@@ -26,6 +26,7 @@ from .offline.service import OfflineDownloads
 from .telegram.bot import InteractionBot
 from .s3.auth import ClientAuthStore
 from .s3.gateway import S3Gateway
+from .replicas import Replicator
 from .settings import SystemSettings
 from .telegram.config import ConfiguredBlobStore, TelegramBotConfigStore
 from .thumbnails import ThumbnailService
@@ -102,6 +103,8 @@ def create_app(data_dir: str | Path = "./data", *, static_dir: str | Path | None
                          telegram_bots, store, SystemSettings(metadata, {"public_base_url": public_base_url, "s3_endpoint": s3_endpoint}), metrics)
     admin, user = AdminApi(accounts, objects, clients, maintenance, telegram_bots, metrics=metrics, storage=store), UserApi(accounts, objects, clients)
     admin.offline = offline
+    replicator = Replicator(metadata, engine, store, pressure=resources.pressure)
+    admin.replicator = user.replicator = replicator
     # 文件助手：渠道、对话留痕与调用日志；清理挂在维护任务上。
     assistant = AssistantService(accounts, objects, offline, user_api=user, settings=context.system_settings)
     maintenance.assistant_cleaner = assistant.cleanup
@@ -127,6 +130,7 @@ def create_app(data_dir: str | Path = "./data", *, static_dir: str | Path | None
     app.system_settings = context.system_settings
     app.assistant = assistant
     app.telegram_bot = telegram_bot
+    app.replicator = replicator if run_scheduler else None
     return app
 
 

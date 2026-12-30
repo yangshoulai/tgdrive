@@ -608,6 +608,8 @@ button.extract-tree-toggle:hover { background: var(--surface-sunken); color: var
 .preview-video-host :is(.art-setting-item, .art-control-thumbnail)[aria-disabled="true"] { opacity: .45; cursor: default; }
 .preview-video-host :is(.art-setting-item-left-icon, .art-control-thumbnail) svg[fill="none"] { fill: none; }
 .preview-video-host .art-subtitle { font-family: var(--font); }
+/* 双语字幕的第二行：略小、略淡，主次分明。 */
+.preview-video-host .art-subtitle-line.is-second { font-size: .74em; opacity: .86; }
 /* 控制条放不下时由 preview-media-engine.ts 的 fitControls 逐级加类，按优先级收起按钮（类名累加，级别越高收起越多）。 */
 .preview-video-host .art-squeeze-thumbnail .art-control-thumbnail,
 .preview-video-host .art-squeeze-1 .art-control-volume,

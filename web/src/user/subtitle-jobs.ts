@@ -1,0 +1,64 @@
+/** 字幕翻译任务的进度：同一页面共用一份，只在有任务进行时轮询；完成后提醒并让打开的播放器换上译文。 */
+import { useEffect, useSyncExternalStore } from "react";
+import * as api from "../api";
+import { toast } from "../ui";
+
+const POLL = 2000, OPTIONS_TTL = 5 * 60_000;
+let jobs: api.SubtitleJob[] = [], options: api.SubtitleOptions | null = null, optionsAt = 0, timer = 0;
+let loadingOptions: Promise<api.SubtitleOptions> | null = null;
+const listeners = new Set<() => void>();
+const changed = () => listeners.forEach(listener => listener());
+export const isActive = (job: api.SubtitleJob | undefined) => job?.status === "queued" || job?.status === "running";
+
+function put(job: api.SubtitleJob) {
+  const before = jobs.find(item => item.id === job.id);
+  jobs = [job, ...jobs.filter(item => item.id !== job.id && !(item.asset === job.asset && item.target === job.target))];
+  if (isActive(before) && !isActive(job)) finished(job);
+}
+function finished(job: api.SubtitleJob) {
+  const name = job.path?.split("/").at(-1) ?? "影片";
+  if (job.status === "completed") {
+    toast.success(`「${name}」的字幕已翻译成中文`);
+    if (job.path) api.announceMediaAssets(job.path, job.result ? `metadata:${job.result}` : undefined);
+  } else if (job.status === "failed") toast.error(`「${name}」的字幕翻译停下了：${job.error ?? "请稍后继续"}`);
+}
+function schedule() {
+  window.clearTimeout(timer);
+  if (!jobs.some(isActive)) return;
+  timer = window.setTimeout(() => {
+    void api.subtitleJobs().then(items => {
+      const known = new Set(jobs.map(job => job.id));
+      const active = jobs.filter(isActive).map(job => job.id);
+      items.filter(item => known.has(item.id) || isActive(item)).forEach(put);
+      // 在别处取消的任务不会再返回。
+      jobs = jobs.filter(job => !active.includes(job.id) || items.some(item => item.id === job.id));
+      changed();
+    }).catch(() => undefined).finally(schedule);
+  }, POLL);
+}
+export function trackSubtitleJob(job: api.SubtitleJob) { put(job); changed(); schedule(); }
+export function forgetSubtitleJob(id: string) { jobs = jobs.filter(job => job.id !== id); changed(); schedule(); }
+
+export async function subtitleOptions(fresh = false): Promise<api.SubtitleOptions> {
+  if (!fresh && options && Date.now() - optionsAt < OPTIONS_TTL) return options;
+  loadingOptions ??= api.subtitleOptions().then(value => { options = value; optionsAt = Date.now(); changed(); return value; }).finally(() => { loadingOptions = null; });
+  return loadingOptions;
+}
+
+/** 影片的翻译状态：能否翻译、正在进行或停下的任务。key 为 null 时不请求。 */
+export function useSubtitleTranslation(key: string | null): { available: boolean; job: api.SubtitleJob | undefined; /** 本次打开页面期间完成的任务。 */ completed: api.SubtitleJob | undefined } {
+  const current = useSyncExternalStore(listener => { listeners.add(listener); return () => void listeners.delete(listener); }, () => jobs);
+  const available = useSyncExternalStore(listener => { listeners.add(listener); return () => void listeners.delete(listener); }, () => options?.available ?? false);
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    void subtitleOptions().then(async value => {
+      if (!value.available || !live) return;
+      const found = await api.subtitleJobs(key);
+      if (live) { found.filter(job => job.status !== "completed").forEach(put); changed(); schedule(); }
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [key]);
+  return { available: Boolean(key) && available, job: key ? current.find(job => job.path === key && job.status !== "completed") : undefined,
+    completed: key ? current.find(job => job.path === key && job.status === "completed") : undefined };
+}

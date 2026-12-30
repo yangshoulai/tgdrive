@@ -261,7 +261,8 @@ function TasksPanel({ unlocked, active }: { unlocked: boolean; active: boolean }
             <strong>文件校验</strong><small>每天按「系统设置 → 下载与资源」中的读取量检查已保存的数据是否完好；从上次停下的位置继续，所有文件轮流被检查。网络短暂中断会自动重试，持续中断或存储凭据失效时停止并提示，已检查的进度保留，不会误报为损坏。</small>
             {outcome(status?.scrub, task => {
               const read = typeof task.bytes === "number" ? `（读取 ${formatBytes(task.bytes)}）` : "";
-              return n(task.bad) ? `检查 ${n(task.checked)} 个文件${read}，发现 ${n(task.bad)} 个损坏` : `检查 ${n(task.checked)} 个文件${read}，全部完好${task.wrapped ? "（已完成一轮）" : ""}`;
+              const repaired = n(task.repaired) ? `，用第二份修复 ${n(task.repaired)} 个分片` : "";
+              return n(task.bad) ? `检查 ${n(task.checked)} 个文件${read}，发现 ${n(task.bad)} 个损坏${repaired}` : `检查 ${n(task.checked)} 个文件${read}，${repaired ? repaired.slice(1) : "全部完好"}${task.wrapped ? "（已完成一轮）" : ""}`;
             }, n(status?.scrub?.bad) > 0)}
             <Switch checked={deep} onChange={setDeep} label="深度校验" description="手动运行时额外检查文件内容能否正常打开，耗时更长。" />
           </span>

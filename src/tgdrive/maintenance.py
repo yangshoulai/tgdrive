@@ -52,6 +52,7 @@ class ScrubReport:
     bad: list[tuple[str, list[tuple[int, int]]]]
     wrapped: bool = False
     bytes: int = 0
+    repaired: int = 0
 
 
 @dataclass(frozen=True)
@@ -206,15 +207,22 @@ class Scrubber:
             where += " AND (created_at, uuid) > (?, ?)"
             args = (cursor[0], cursor[1], limit)
         rows = self.metadata.db.execute(
-            f"SELECT uuid, created_at, COALESCE(size,0) AS size FROM blobs WHERE {where} ORDER BY created_at, uuid LIMIT ?", args).fetchall()
+            "SELECT uuid, created_at, COALESCE(size,0) + (SELECT COALESCE(SUM(c.cipher_size),0) FROM chunk_replicas r JOIN chunks c "
+            "ON c.blob_uuid=r.blob_uuid AND c.part_no=r.part_no AND c.sub_idx=r.sub_idx WHERE r.blob_uuid=blobs.uuid) AS size "
+            f"FROM blobs WHERE {where} ORDER BY created_at, uuid LIMIT ?", args).fetchall()
         bad: list[tuple[str, list[tuple[int, int]]]] = []
-        checked = spent = 0
+        checked = spent = repaired = 0
         last = None
         for row in rows:
             if checked and spent + int(row["size"]) > budget:
                 break
             try:
                 failures = await self._scrub_blob(row["uuid"], deep)
+                if failures:
+                    # 有第二份副本的先修复，只有修不好的才报告为损坏。
+                    remaining = await self.engine.repair(row["uuid"], failures)
+                    repaired += len(failures) - len(remaining)
+                    failures = remaining
             except (TelegramRateLimitError, TelegramTransientError, OSError) as exc:
                 if last is not None:
                     _set_state(self.metadata, self.CURSOR_KEY, [last["created_at"], last["uuid"]])
@@ -231,7 +239,7 @@ class Scrubber:
             _set_state(self.metadata, self.CURSOR_KEY, None)
         elif last is not None:
             _set_state(self.metadata, self.CURSOR_KEY, [last["created_at"], last["uuid"]])
-        return ScrubReport(checked, bad, wrapped, spent)
+        return ScrubReport(checked, bad, wrapped, spent, repaired)
 
     async def _scrub_blob(self, blob_uuid: str, deep: bool) -> list[tuple[int, int]]:
         for delay in (*self.NETWORK_RETRY_DELAYS, None):
@@ -823,7 +831,7 @@ class MaintenanceScheduler:
 
     async def _scrub(self) -> dict[str, object]:
         report = await self.service.scrub.run_once(limit=self.scrub_batch)
-        return {"checked": report.checked, "bytes": report.bytes, "bad": len(report.bad),
+        return {"checked": report.checked, "bytes": report.bytes, "bad": len(report.bad), "repaired": report.repaired,
                 "bad_blobs": [uuid for uuid, _ in report.bad][:20], "wrapped": report.wrapped}
 
     async def run_forever(self) -> None:

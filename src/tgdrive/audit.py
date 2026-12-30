@@ -35,12 +35,12 @@ ACTIONS = {
     "invite.create": "创建邀请码", "invite.revoke": "撤销邀请码",
     "maintenance.gc": "运行垃圾回收", "maintenance.scrub": "运行完整性校验", "maintenance.cleanup": "清理未完成的上传",
     "maintenance.gc_retry": "重试回收失败的分片", "maintenance.thumbnails": "调整封面自动补图", "backup.create": "创建备份", "backup.download": "下载备份",
-    "backup.settings": "修改备份设置", "backup.remote": "修改频道备份设置", "bot.reclaim": "重新认领 Bot 分片", "assistant.search": "修改助手网络搜索设置", "backup.delete": "删除备份", "audit.delete": "删除审计日志", "audit.clear": "清空审计日志",
+    "backup.settings": "修改备份设置", "backup.remote": "修改频道备份设置", "bot.reclaim": "重新认领 Bot 分片", "replicas.update": "修改双频道保存设置", "assistant.search": "修改助手网络搜索设置", "backup.delete": "删除备份", "audit.delete": "删除审计日志", "audit.clear": "清空审计日志",
     "admin.password": "修改管理员密码", "system.passphrase": "更换加密口令", "user.password_reset": "重置用户密码",
     "user.delete": "删除用户", "trash.purge": "清空回收站",
     "resources.update": "修改下载与资源配置", "client_cache.update": "修改浏览器缓存策略", "client_cache.reset": "重置浏览器缓存密钥",
     "download.create": "创建离线下载", "archive.extract": "在线解压", "archive.compress": "在线压缩",
-    "media.save": "保存在线获取的歌词或字幕", "media.edit": "编辑媒体元数据", "media.providers.update": "修改媒体信息提供者",
+    "media.save": "保存在线获取的歌词或字幕", "media.edit": "编辑媒体元数据", "subtitle.translate": "翻译字幕", "media.providers.update": "修改媒体信息提供者",
     "download.stop": "停止离线下载", "download.resume": "继续离线下载",
     "download.restart": "重新下载", "download.delete": "删除下载任务", "download.update": "更新下载参数", "download.move": "更改下载保存位置", "download.now": "立即下载",
     "passkey.create": "添加通行密钥", "passkey.rename": "重命名通行密钥",
@@ -84,12 +84,13 @@ class AuditLog:
             "archive.compress": {"count", "compression", "error"},
             "media.save": {"provider", "format", "replaced", "error"},
             "media.edit": {"error"},
+            "subtitle.translate": {"target", "cues", "error"},
             "media.providers.update": {"enabled", "configured", "error"},
             "assistant.attachment.save": {"bytes", "error"},
             "client.grant": {"bucket_id", "perms", "error"},
             "key.create": {"error"},
         }
-        if action in ("object.public", "share.save", "assistant.attachment.save", "archive.extract", "archive.compress", "media.save", "media.edit"):
+        if action in ("object.public", "share.save", "assistant.attachment.save", "archive.extract", "archive.compress", "media.save", "media.edit", "subtitle.translate"):
             target = None
         if action in ("file_drop.create", "file_drop.revoke") and (
                 not isinstance(target, str) or re.fullmatch(r"[0-9a-f]{16}", target) is None):

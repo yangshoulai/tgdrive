@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { SITE } from "../brand";
 import * as api from "../api";
 
+import { ReplicasPanel } from "./replicas";
 import { Notice, Badge, Button, ConfirmDialog, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, PageHeader, Panel, Segmented, SetupGuide, SkeletonRows, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle } from "../ui";
 
 /* ---------- 存储通道 ---------- */
@@ -103,7 +104,10 @@ export function Bots() {
           <li>Bot 被封禁或 token 作废时，它上传的分片仍在频道里，但只有它自己能读取。可在操作菜单中选择「转交分片给其他 Bot」，由另一个已启用、且是原频道管理员的 Bot 转发并接管这些分片。</li>
         </ul>
       </div></details>
-      <InteractionBotPanel />
+      <div className="stack-panels">
+        {bots && bots.length > 0 && <ReplicasPanel revision={bots.map(bot => `${bot.id}:${bot.status}`).join()} />}
+        <InteractionBotPanel />
+      </div>
       {creating && <CreateBotDialog onClose={() => setCreating(false)} onCreated={bot => { setCreating(false); void check(bot, true); }} />}
       {reclaiming && <ReclaimDialog bot={reclaiming} onClose={() => { setReclaiming(null); load(); }} />}
       {disabling && <ConfirmDialog title={`停用 ${disabling.name}？`} description="新上传的文件不会再保存到这个通道，已保存的文件仍可正常读取。" confirmLabel="停用通道" onClose={() => setDisabling(null)}
@@ -113,7 +117,7 @@ export function Bots() {
 }
 
 function ReclaimDialog({ bot, onClose }: { bot: api.BotConfig; onClose: () => void }) {
-  const [pending, setPending] = useState<{ chunks: number; gc: number } | null>(null);
+  const [pending, setPending] = useState<{ chunks: number; gc: number; replicas?: number } | null>(null);
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState({ reclaimed: 0, failed: 0 });
   const [errors, setErrors] = useState<Record<string, number>>({});
@@ -140,13 +144,13 @@ function ReclaimDialog({ bot, onClose }: { bot: api.BotConfig; onClose: () => vo
       description="由其他已启用的 Bot 把这些分片消息转发到自己的存储频道并接管读取；原消息之后由新 Bot 删除。适用于 Bot 被封禁或 token 作废的情况。"
       footer={<><Button disabled={running} onClick={onClose}>关闭</Button>
         {running ? <Button onClick={() => { stop.current = true; }}>暂停</Button>
-          : <Button variant="primary" disabled={!pending?.chunks} onClick={() => void start()}>{done.reclaimed || done.failed ? "继续转交" : "开始转交"}</Button>}</>}>
+          : <Button variant="primary" disabled={!pending?.chunks && !pending?.replicas} onClick={() => void start()}>{done.reclaimed || done.failed ? "继续转交" : "开始转交"}</Button>}</>}>
       <div className="form">
-        {pending === null && !error ? <SkeletonRows rows={1} /> : pending && <p>{pending.chunks ? `还有 ${pending.chunks.toLocaleString("zh-CN")} 个分片属于这个 Bot。` : "这个 Bot 已没有需要转交的分片。"}</p>}
+        {pending === null && !error ? <SkeletonRows rows={1} /> : pending && <p>{pending.chunks ? `还有 ${pending.chunks.toLocaleString("zh-CN")} 个分片属于这个 Bot。` : pending.replicas ? `这个 Bot 只保存着 ${pending.replicas.toLocaleString("zh-CN")} 个第二份副本，移除后会在后台重新补上。` : "这个 Bot 已没有需要转交的分片。"}</p>}
         {(done.reclaimed > 0 || done.failed > 0) && <p className="muted">已转交 {done.reclaimed.toLocaleString("zh-CN")} 个{done.failed ? `，失败 ${done.failed.toLocaleString("zh-CN")} 个` : ""}。</p>}
         {Object.entries(errors).map(([reason, count]) => <Notice key={reason} tone="warning">{count} 个：{reason}</Notice>)}
         {error && <Notice tone="danger">{error}</Notice>}
-        <Notice tone="info">接管的 Bot 必须是原频道的管理员。每个分片需要一次转发，速度受 Bot 发送间隔限制。</Notice>
+        <Notice tone="info">接管的 Bot 必须是原频道的管理员。每个分片需要一次转发，速度受 Bot 发送间隔限制。保存过两份的分片转发不成时，会改用第二份。</Notice>
       </div>
     </Modal>
   );

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.31.1
+// @version      0.32.0
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -2707,7 +2707,7 @@
       .root:not([data-theme=light]) {
         color-scheme: dark;
         --bg: #272a32; --fg: #edf0f6; --muted: #a3adbd; --faint: #8d99ab;
-        --line: #3c4655; --line-strong: #667389; --soft: #222934; --hover: #303b4c;
+        --line: #3c4655; --line-strong: #667389; --soft: #222934; --hover: #303b4c; --seg-on: #38465c;
         --accent: #a3c4ff; --accent-soft: #2b3d58; --primary: #3169c9; --primary-hover: #386dc7;
         --danger: #ff938b; --success: #79d6aa; --warning: #ffc177;
         --shadow: 0 18px 52px rgba(0, 0, 0, .53), 0 4px 8px rgba(0, 0, 0, .15);
@@ -2719,7 +2719,7 @@
     .root[data-theme=dark] {
       color-scheme: dark;
       --bg: #272a32; --fg: #edf0f6; --muted: #a3adbd; --faint: #8d99ab;
-      --line: #3c4655; --line-strong: #667389; --soft: #222934; --hover: #303b4c;
+      --line: #3c4655; --line-strong: #667389; --soft: #222934; --hover: #303b4c; --seg-on: #38465c;
       --accent: #a3c4ff; --accent-soft: #2b3d58; --primary: #3169c9; --primary-hover: #386dc7;
       --danger: #ff938b; --success: #79d6aa; --warning: #ffc177;
       --shadow: 0 18px 52px rgba(0, 0, 0, .53), 0 4px 8px rgba(0, 0, 0, .15);
@@ -2967,6 +2967,11 @@
     .private-note { display: grid; gap: 10px; padding: 14px; border-radius: 10px; background: var(--soft); color: var(--muted); font-size: 12px; line-height: 1.6; }
     .private-note strong { color: var(--fg); font-size: 13px; }
     .segmented.is-three { grid-template-columns: 1fr 1fr 1fr; }
+    /* 主面板保持足够的高度，资源少时也不缩成一小块 */
+    .panel[data-view="main"]:not(.is-sheet) { min-height: min(600px, var(--panel-available, calc(100vh - 96px))); }
+    .runner-choice { gap: 8px; }
+    .runner-choice .segmented button { display: flex; align-items: center; justify-content: center; gap: 7px; height: 36px; font-size: 13px; }
+    .runner-choice .hint { margin: 0; }
     .segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; border-radius: 9px; background: var(--soft); }
     .segmented button { height: 30px; border-radius: 7px; font-size: 12px; color: var(--muted); }
     .segmented button[aria-checked=true] { background: var(--bg); color: var(--fg); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
@@ -3137,7 +3142,7 @@
     .name-input[type=text] { background: var(--soft); border-radius: 8px; }
     .name-input[type=text]:focus { box-shadow: 0 0 0 3px var(--accent-soft); }
     .segmented { background: var(--soft); border-radius: 10px; }
-    .segmented button[aria-checked=true] { color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(20, 22, 40, .12); }
+    .segmented button[aria-checked=true] { color: var(--accent); background: var(--seg-on, var(--bg)); font-weight: 600; box-shadow: 0 1px 3px rgba(20, 22, 40, .12); }
     .result .tile { background: var(--primary); color: var(--on-primary); box-shadow: var(--glow); }
     .switch input:checked + span { background: var(--primary); }
     .empty .tile { background: var(--soft); }
@@ -3213,6 +3218,8 @@
   const ICONS = {
     settings: ["M20 7h-9", "M14 17H5", ["circle", { cx: 17, cy: 17, r: 3 }], ["circle", { cx: 7, cy: 7, r: 3 }]],
     close: ["M18 6 6 18", "m6 6 12 12"],
+    server: [["rect", { x: 3, y: 4, width: 18, height: 7, rx: 2 }], ["rect", { x: 3, y: 13, width: 18, height: 7, rx: 2 }], "M7 7.5h.01", "M7 16.5h.01"],
+    monitor: [["rect", { x: 3, y: 4, width: 18, height: 12, rx: 2 }], "M8 20h8", "M12 16v4"],
     folder: ["M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l2 2h8.8A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"],
     folderPlus: ["M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l2 2h8.8A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z", "M12 11v5", "M9.5 13.5h5"],
     lock: [["rect", { x: 5, y: 11, width: 14, height: 10, rx: 2 }], "M8 11V8a4 4 0 0 1 8 0v3"],
@@ -3379,6 +3386,7 @@
   }
 
   /** 面板贴着悬浮按钮所在的一侧；按钮在下半屏时向上展开，否则向下展开。 */
+  const PANEL_MAX = 840, PANEL_ROOM = 640;
   function placePanel() {
     if (!panel) return;
     const fabRect = fab && fab.style.display !== "none" ? fab.getBoundingClientRect() : null;
@@ -3395,13 +3403,18 @@
     panel.style[left ? "left" : "right"] = "12px";
     if (!fabRect) {
       panel.style.bottom = "20px";
-      panel.style.maxHeight = `${Math.min(760, innerHeight - 40)}px`;
+      panel.style.maxHeight = `${Math.min(PANEL_MAX, innerHeight - 40)}px`;
+    } else if (Math.max(fabRect.top - 24, innerHeight - fabRect.bottom - 24) < Math.min(PANEL_ROOM, innerHeight - 24) && innerWidth >= 480 + FAB + EDGE * 3) {
+      // 按钮停在屏幕中部时上下都不够高：面板改到按钮旁边，用满视口高度。
+      panel.style[left ? "left" : "right"] = `${EDGE + FAB + 12}px`;
+      panel.style[fabRect.top + FAB / 2 > innerHeight / 2 ? "bottom" : "top"] = "12px";
+      panel.style.maxHeight = `${Math.min(PANEL_MAX, innerHeight - 24)}px`;
     } else if (fabRect.top + FAB / 2 > innerHeight / 2) {
       panel.style.bottom = `${innerHeight - fabRect.top + 12}px`;
-      panel.style.maxHeight = `${Math.min(760, fabRect.top - 24)}px`;
+      panel.style.maxHeight = `${Math.min(PANEL_MAX, fabRect.top - 24)}px`;
     } else {
       panel.style.top = `${fabRect.bottom + 12}px`;
-      panel.style.maxHeight = `${Math.min(760, innerHeight - fabRect.bottom - 24)}px`;
+      panel.style.maxHeight = `${Math.min(PANEL_MAX, innerHeight - fabRect.bottom - 24)}px`;
     }
     panel.style.setProperty("--panel-available", panel.style.maxHeight);
   }
@@ -3519,6 +3532,7 @@
     currentContext = context || platformOf(location.href);
     frame("Tessera", [
       h("div", { className: "banner-host" }),
+      onTessera() ? null : runnerChoice(),
       currentContext ? platformCard(currentContext) : null,
       cloudOf() ? cloudCard(cloudOf()) : null,
       !onTessera() ? h("div", { className: "section" }, h("button", { type: "button", className: "btn ghost", onclick: openWebSnapshot }, svg("file"), "保存此网页")) : null,
@@ -3560,9 +3574,40 @@
       h("button", { type: "button", className: "text-btn", onclick: () => setSiteEnabled(!active) }, active ? "在此网站隐藏" : "在此网站启用"));
   }
 
+  const RUNNER_HINT = {
+    server: "服务器在后台下载，可以关掉网页。YouTube 与 M3U8 除外。",
+    desktop: "这台电脑下载后上传并生成封面，请保持桌面版运行。",
+  };
+
+  /** 主面板顶部的保存方式：决定下面所有「下载」按钮交给谁，与确认页的执行位置是同一个选择，会被记住。 */
+  function runnerChoice() {
+    const now = runnerOf();
+    const seg = (value, icon, label) => h("button", { type: "button", role: "radio", "aria-checked": String(now === value), tabindex: now === value ? "0" : "-1",
+      onclick: () => chooseRunner(value),
+      onkeydown: event => { if (/^Arrow(?:Left|Right|Up|Down)$/.test(event.key)) { event.preventDefault(); chooseRunner(now === "server" ? "desktop" : "server"); } } }, svg(icon, 15), label);
+    return h("div", { className: "section runner-choice" },
+      h("div", { className: "segmented", role: "radiogroup", "aria-label": "保存方式" }, seg("server", "server", "服务器下载"), seg("desktop", "monitor", "桌面版下载")),
+      h("p", { className: "hint" }, RUNNER_HINT[now]));
+  }
+
+  function chooseRunner(value) {
+    if (value !== runnerOf()) saveSettings({ runner: value });
+    const choice = panel?.querySelector(".runner-choice");
+    if (!choice) return;
+    const focused = choice.contains(shadow.activeElement);
+    const next = runnerChoice();
+    choice.replaceWith(next);
+    if (focused) next.querySelector('[aria-checked="true"]').focus({ preventScroll: true });
+    const card = panel.querySelector(".platform-card");
+    if (card && currentContext) card.replaceWith(platformCard(currentContext));
+    // 行尾按钮的名称随保存方式变化，重建行元素。
+    rowCache.clear();
+    renderList();
+  }
+
   function platformCard(context) {
     const youtube = context.platform === "youtube";
-    return h("div", { className: "hero" },
+    return h("div", { className: "hero platform-card" },
       h("div", { className: "hero-head" },
         h("span", { className: "hero-mark" }, svg(youtube ? "youtube" : "x", 18)),
         h("div", { className: "hero-text" }, h("strong", {}, context.label), h("div", { className: "sub" }, context.url))),
@@ -3572,7 +3617,7 @@
         iconButton("link", "复制链接", () => copy(context.url, "已复制链接")),
         iconButton("terminal", "复制 curl 命令", async () => copy(await curlFor(context.url), "已复制 curl 命令"))),
       h("p", { className: "hint" }, youtube
-        ? "桌面版确认清晰度和保存位置后在本机下载。开启「附带登录 Cookie」时，一并交接脚本可读取的登录参数。"
+        ? `${runnerOf() === "server" ? "YouTube 视频只能用桌面版下载。" : ""}在桌面版确认清晰度和保存位置后开始。开启「附带登录 Cookie」时，会一并交接脚本可读取的登录参数。`
         : "交给桌面版时，可通过「附带登录 Cookie」一起发送脚本可读取的登录参数。已识别的媒体直链可在下方查看。"));
   }
 
@@ -5078,8 +5123,8 @@
     const seg = (value, label) => h("button", { type: "button", role: "radio", "aria-checked": String(current.mode === value),
       onclick: () => switchRunner(current, value) }, label);
     return h("div", { className: "section runner-row" },
-      h("div", { className: "section-head" }, h("h2", {}, "执行位置")),
-      h("div", { className: "segmented", role: "radiogroup", "aria-label": "执行位置" }, seg("server", "Tessera 服务器"), seg("desktop", "桌面版（有封面）")));
+      h("div", { className: "section-head" }, h("h2", {}, "保存方式")),
+      h("div", { className: "segmented", role: "radiogroup", "aria-label": "执行位置" }, seg("server", "服务器下载"), seg("desktop", "桌面版下载")));
   }
 
   async function switchRunner(current, mode) {

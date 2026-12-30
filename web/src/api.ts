@@ -103,6 +103,8 @@ let thumbnailBucketId: number | null = null;
 function setBucket(id: number | null) { thumbnailBucketId = id; if (id !== null) claimRecords(id); }
 /** 播放位置、阅读位置等本机记录的键：当前账号加内容版本。 */
 export const localRecordKey = (etag: string) => recordKey(thumbnailBucketId, etag);
+/** 当前账号的存储桶编号；没有登录时为 null。 */
+export const currentBucket = () => thumbnailBucketId;
 let thumbnailSessionEpoch = 0;
 export function setCsrf(value: string) { csrfToken = value; }
 /** Worker 创建受限缓存任务时复用当前网页会话的 CSRF 校验。 */
@@ -480,6 +482,20 @@ export type MediaSaved = { path: string; name: string; etag: string; size: numbe
 /** 保存了在线找到的歌词或字幕：detail 为 { media: 音视频路径, asset: 新文件路径 }，打开的预览据此重新读取并选中它。 */
 export const MEDIA_ASSETS_EVENT = "tessera:media-assets-changed";
 export const announceMediaAssets = (media: string, asset?: string) => window.dispatchEvent(new CustomEvent(MEDIA_ASSETS_EVENT, { detail: { media, asset } }));
+/* ---------- 字幕翻译（assistant/subtitles.py） ---------- */
+export type SubtitleOptions = { available: boolean; reason: string | null; models: { id: number; display_name: string | null; model: string; channel_name: string | null }[]; default_model: number | null;
+  usage: { today: number; limit: number | null } };
+export type SubtitleEstimate = { cues: number; lines: number; tokens: number };
+export type SubtitleJob = { id: string; status: "queued" | "running" | "completed" | "failed" | "cancelled"; total: number; done: number; missed: number; error: string | null; target: string;
+  /** 原文与译文的资源编号；path 为影片现在的位置。 */ asset: string; result: string | null; path: string | null; created_at: number; updated_at: number };
+export const subtitleOptions = () => request<SubtitleOptions>("/api/user/v1/subtitles/options");
+export const subtitleEstimate = (path: string, asset: string, signal?: AbortSignal) =>
+  request<SubtitleEstimate>(`/api/user/v1/subtitles/estimate?path=${encodeURIComponent(path)}&asset=${encodeURIComponent(asset)}`, { signal });
+export const subtitleJobs = async (path = "") => (await request<{ jobs: SubtitleJob[] }>(`/api/user/v1/subtitles/jobs${path ? `?path=${encodeURIComponent(path)}` : ""}`)).jobs;
+export const translateSubtitle = (body: { path: string; asset: string; model_id: number | null; terms: string }) =>
+  request<SubtitleJob>("/api/user/v1/subtitles/translate", { method: "POST", body: JSON.stringify(body) });
+export const controlSubtitleJob = (id: string, action: "cancel" | "resume") => request<SubtitleJob>(`/api/user/v1/subtitles/jobs/${id}/${action}`, { method: "POST", body: "{}" });
+
 /** 歌词与字幕附件，以及文件标签（音乐播放器用标签里的歌名与歌手）。 */
 export type PreviewAssetList = { assets: PreviewAsset[]; tags?: MediaTags | null };
 const mediaQuery = (path: string, extra = "") => `?path=${encodeURIComponent(path)}${extra}`;
@@ -604,6 +620,13 @@ export const setLibraryPolicy = async (paths: string[], policy: LibraryPolicy) =
 export const libraryRules = (signal?: AbortSignal) =>
   request<{ folders: { path: string; policy: LibraryPolicy }[]; limit: number }>("/api/user/v1/library/rules", { signal });
 export type LibraryItem = FileItem & { taken_at?: number; library?: { policy: LibraryPolicy; effective: LibraryPolicy; included: boolean } };
+/** 跨设备续播（服务端 progress.py）：position／total 视频与音频为秒，PDF 为页码，EPUB 为章节；age 是多少秒以前记下的。 */
+export type ProgressItem = { etag: string; position: number; total: number; age: number };
+export type UnfinishedItem = LibraryItem & { progress: { position: number; total: number; at: number } };
+export const viewProgress = (etag: string, signal?: AbortSignal) => request<{ position: number; total: number; age: number }>(`/api/user/v1/progress?etag=${encodeURIComponent(etag)}`, { signal });
+export const saveViewProgress = (items: ProgressItem[]) => post<{ saved: number }>("/api/user/v1/progress", { items });
+export const unfinished = (view: LibraryView, signal?: AbortSignal) =>
+  request<{ objects: UnfinishedItem[] }>(`/api/user/v1/progress/unfinished?view=${view}`, { signal }).then(value => value.objects);
 /** 媒体库的一页文件：q 按相对路径（音乐另含歌名、艺人、专辑）筛选；folder 给出时只列这个文件夹直接包含的文件（"" 为根目录）；
  * album 只用于音乐，列出这张专辑的歌曲（"" 为没有专辑的歌曲）。 */
 export const library = (view: LibraryView, options: { cursor?: string; limit?: number; q?: string; folder?: string; album?: string; collection?: LibraryCollection } = {}, signal?: AbortSignal) => {
@@ -616,12 +639,14 @@ export const library = (view: LibraryView, options: { cursor?: string; limit?: n
 };
 export type LibraryFolder = { path: string; count: number; size: number; latest: number; samples: LibraryItem[] };
 /** 相册、影视与书籍按文件夹分组（按最近时间倒序），每组带最多 4 个样本用作封面。 */
-export const libraryFolders = (view: "photos" | "videos" | "books", q = "", signal?: AbortSignal, collection: LibraryCollection = "included") =>
-  request<{ folders: LibraryFolder[]; truncated: boolean }>(`/api/user/v1/library/folders?${new URLSearchParams({ view, q, collection })}`, { signal });
+/** 分组接口按段返回：total 为全部分组数，files 为全部文件数，next 为下一段的 offset。 */
+type GroupPage = { total: number; files: number; next: number | null };
+export const libraryFolders = (view: "photos" | "videos" | "books", signal?: AbortSignal, collection: LibraryCollection = "included", offset = 0, limit = 120) =>
+  request<{ folders: LibraryFolder[] } & GroupPage>(`/api/user/v1/library/folders?${new URLSearchParams({ view, collection, offset: String(offset), limit: String(limit) })}`, { signal });
 /** 一张专辑：标签里专辑名相同的歌曲（不区分艺人）；album 为 "" 的一项是没有专辑的歌曲。samples 按曲目号排在最前的 4 首。 */
 export type LibraryAlbum = { album: string; count: number; size: number; duration: number; latest: number; artist: string | null; year: string | null; samples: LibraryItem[] };
-export const libraryAlbums = (q = "", signal?: AbortSignal, collection: LibraryCollection = "included") =>
-  request<{ albums: LibraryAlbum[]; /** 没有专辑的歌曲，按所在文件夹分组。 */ folders: LibraryFolder[]; truncated: boolean }>(`/api/user/v1/library/albums?${new URLSearchParams({ q, collection })}`, { signal });
+export const libraryAlbums = (signal?: AbortSignal, collection: LibraryCollection = "included", offset = 0, limit = 120) =>
+  request<{ albums: LibraryAlbum[]; /** 没有专辑的歌曲，按所在文件夹分组，排在全部专辑之后。 */ folders: LibraryFolder[]; total_albums: number; loose_files: number } & GroupPage>(`/api/user/v1/library/albums?${new URLSearchParams({ collection, offset: String(offset), limit: String(limit) })}`, { signal });
 /** Telegram 交互机器人（用户）：available 为管理员已启用；link 是当前账号绑定的私聊与它的设置（保存位置、下载提醒）。 */
 export type TelegramLink = { tg_username: string | null; tg_name: string | null; folder: string; effective_folder: string; folder_follows_inbox: boolean; notify: boolean; created_at: number };
 export type TelegramStatus = { available: boolean; bot_username: string | null; assistant: boolean; link: TelegramLink | null };
@@ -720,6 +745,10 @@ export const fileInfo = (path: string, signal?: AbortSignal) => request<FileItem
 export type Favorite = { path: string; icon: string | null; private: boolean; locked?: boolean; missing: boolean };
 export const favorites = (signal?: AbortSignal) => request<{ items: Favorite[]; limit: number }>("/api/user/v1/favorites", { signal });
 /** 整体保存收藏的顺序与图标（icon 为 null 表示默认文件夹图标）。 */
+/** 各账号选定的「保存两份」文件夹；只在管理员按文件夹开放时可以设置。 */
+export type ReplicaFolders = { enabled: boolean; mode: "all" | "folders"; paths: string[]; limit: number };
+export const replicaFolders = (signal?: AbortSignal) => request<ReplicaFolders>("/api/user/v1/replica-folders", { signal });
+export const setReplicaFolder = (path: string, enabled: boolean) => post<ReplicaFolders>("/api/user/v1/replica-folders", { path, enabled });
 export const saveFavorites = (items: { path: string; icon: string | null }[]) => request<{ items: Favorite[]; limit: number }>("/api/user/v1/favorites", { method: "PUT", body: JSON.stringify({ items }) });
 export type InboxPreference = { path: string | null; available: boolean };
 export const getInbox = (signal?: AbortSignal) => request<InboxPreference>("/api/user/v1/inbox", { signal });
@@ -1195,8 +1224,12 @@ export const setAdminClientStatus = (id: number, status: "active" | "disabled") 
 export const adminBots = (signal?: AbortSignal) => request<BotConfig[]>("/api/admin/v1/bots", { signal });
 export const createAdminBot = (name: string, token: string, channelId: string) => post<BotConfig>("/api/admin/v1/bots", { name, token, channel_id: channelId });
 export const checkAdminBot = (id: number) => post<{ id: number; ok: boolean; status: string }>(`/api/admin/v1/bots/${id}/check`);
-export const reclaimStatus = (id: number) => request<{ chunks: number; gc: number }>(`/api/admin/v1/bots/${id}/reclaim`);
+export const reclaimStatus = (id: number) => request<{ chunks: number; gc: number; replicas?: number }>(`/api/admin/v1/bots/${id}/reclaim`);
 export const reclaimBot = (id: number, limit = 200) => post<{ reclaimed: number; failed: number; rebound_gc: number; remaining: number; errors: { reason: string; count: number }[] }>(`/api/admin/v1/bots/${id}/reclaim`, { limit }, 15 * 60000);
+/** 双频道副本：total／copied 是分片数，bytes 是需要两份的加密容量，unreadable 是读不出来又没有第二份的分片。 */
+export type ReplicaStatus = { enabled: boolean; mode: "all" | "folders"; channels: number; total: number; copied: number; bytes: number; pending_bytes: number; state: string; error: string | null; unreadable: number };
+export const replicaStatus = () => request<ReplicaStatus>("/api/admin/v1/replicas");
+export const saveReplicas = (enabled: boolean, mode: ReplicaStatus["mode"]) => post<ReplicaStatus>("/api/admin/v1/replicas", { enabled, mode });
 export const setAdminBotStatus = (id: number, status: "active" | "disabled") => post<void>(`/api/admin/v1/bots/${id}/status`, { status });
 export type AdminObjectSummary = { total: number; public_total: number };
 export const adminObjectSummary = (signal?: AbortSignal) => request<AdminObjectSummary>("/api/admin/v1/objects/summary", { signal });

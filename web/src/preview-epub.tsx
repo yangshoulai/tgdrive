@@ -1,5 +1,6 @@
 /** EPUB 阅读器：一次显示一章，纸张排版与 Markdown 预览一致；目录抽屉、上一章／下一章、字号调节，记住读到的位置。
  * 书里的脚本、表单与样式都不加载（见 preview-book-engine.ts），外部链接在新标签页打开。 */
+import { viewProgress } from "./view-progress";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadBookEngine } from "./preview-runtime";
@@ -11,16 +12,24 @@ const BOOK_LIMIT = 160 * 1024 * 1024;
 const FONT_KEY = "tessera:epub-font", POSITION_KEY = "tessera:epub-position", POSITION_LIMIT = 200;
 const FONT_SIZES = [14, 15, 16, 17, 18, 20, 22, 24];
 /** 私密文件只在本页内存里记阅读位置，不写入浏览器存储。 */
-const sessionPositions = new Map<string, { chapter: number; ratio: number }>();
+type Position = { chapter: number; ratio: number; at?: number };
+const sessionPositions = new Map<string, Position>();
 
-function savedPositions(): Record<string, { chapter: number; ratio: number }> {
+function savedPositions(): Record<string, Position> {
   try { const value = JSON.parse(localStorage.getItem(POSITION_KEY) ?? "{}"); return value && typeof value === "object" ? value : {}; } catch { return {}; }
 }
 function readPosition(key: string | null, remember: boolean) {
   if (!key) return null;
   return remember ? savedPositions()[key] ?? null : sessionPositions.get(key) ?? null;
 }
-function writePosition(key: string | null, remember: boolean, value: { chapter: number; ratio: number }) {
+/** 另一台设备读得更晚时，用它的位置。 */
+async function syncPosition(key: string | null, remember: boolean) {
+  const remote = key && remember ? await viewProgress.lookup(key) : null;
+  if (!key || !remote || (savedPositions()[key]?.at ?? 0) >= remote.at) return;
+  const chapter = Math.floor(remote.position);
+  writePosition(key, true, { chapter, ratio: remote.position - chapter, at: remote.at });
+}
+function writePosition(key: string | null, remember: boolean, value: Position) {
   if (!key) return;
   if (!remember) { sessionPositions.set(key, value); return; }
   const entries = Object.entries(savedPositions()).filter(([item]) => item !== key);
@@ -47,7 +56,7 @@ export function EpubPreview({ initialChapter, url, positionKey, remember, onErro
         const response = await fetch(url, { credentials: "include", signal: controller.signal });
         if (!response.ok) throw new Error(`无法读取电子书（${response.status}）`);
         if (Number(response.headers.get("content-length") || 0) > BOOK_LIMIT) { await response.body?.cancel(); throw new Error(`电子书超过 ${formatBytes(BOOK_LIMIT)}，请下载后阅读`); }
-        const [engine, buffer] = await Promise.all([loadBookEngine(), response.arrayBuffer()]);
+        const [engine, buffer] = await Promise.all([loadBookEngine(), response.arrayBuffer(), initialChapter ? null : syncPosition(positionKey, remember)]);
         opened = engine.openBook(buffer);
         if (controller.signal.aborted) { opened.dispose(); return; }
         const saved = initialChapter ? { chapter:initialChapter-1, ratio:0 } : readPosition(positionKey, remember);
@@ -87,12 +96,16 @@ export function EpubPreview({ initialChapter, url, positionKey, remember, onErro
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         const range = scroller.scrollHeight - scroller.clientHeight;
-        writePosition(positionKey, remember, { chapter: index, ratio: range > 0 ? Math.min(1, scroller.scrollTop / range) : 0 });
+        const ratio = range > 0 ? Math.min(1, scroller.scrollTop / range) : 0;
+        writePosition(positionKey, remember, { chapter: index, ratio, at: Date.now() });
+        // 刚打开还在开头时不上传；最后一章读到底算读完。
+        const at = index + Math.min(ratio, 0.999);
+        if (positionKey && remember && at >= 0.02) viewProgress.record(positionKey, at > book.spine.length - 0.02 ? 0 : at, book.spine.length);
       }, 400);
     };
     save();
     scroller.addEventListener("scroll", save, { passive: true });
-    return () => { window.clearTimeout(timer); scroller.removeEventListener("scroll", save); };
+    return () => { window.clearTimeout(timer); scroller.removeEventListener("scroll", save); void viewProgress.flush(); };
   }, [book, index, positionKey]);
   useEffect(() => { try { localStorage.setItem(FONT_KEY, String(fontSize)); } catch { /* 忽略 */ } }, [fontSize]);
   const go = (next: number, anchor = "") => {

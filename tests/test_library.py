@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from tests.test_public_links import Client
-from tgdrive import exif
+from tgdrive import exif, library
 from tgdrive.app import create_app
 from tgdrive.objects import Scope
 
@@ -175,6 +175,47 @@ class LibraryTests(unittest.TestCase):
         trip = body["folders"][1]
         self.assertEqual([item["key"] for item in trip["samples"]], ["trip/5.jpg", "trip/4.jpg", "trip/3.jpg", "trip/2.jpg"], "样本取最新的 4 张")
         self.assertEqual(trip["size"], 6 * 68)
+
+    def test_groups_are_paged_with_totals(self):
+        now = time.time()
+        for index in range(5):
+            self.put(f"集{index}/a.mp4", b"\x00\x00\x00\x18ftypisom" + bytes([index]) * 64, "video/mp4", now - index)
+        seen, offset = [], 0
+        while offset is not None:
+            body = self.get(f"/api/user/v1/library/folders?view=videos&offset={offset}&limit=2")
+            self.assertEqual((body["total"], body["files"]), (5, 5))
+            seen += [item["path"] for item in body["folders"]]
+            self.assertTrue(all(len(item["samples"]) == 1 for item in body["folders"]))
+            offset = body["next"]
+        self.assertEqual(seen, [f"集{index}/" for index in range(5)])
+        self.assertEqual(self.get("/api/user/v1/library/folders?view=videos&offset=9")["next"], None)
+        for index, album in enumerate(("乙", "甲", None, None)):
+            self.put(f"音{index}/{index}.mp3", b"ID3" + bytes([index]) * 64, "audio/mpeg", now)
+            if album:
+                self.tag(f"音{index}/{index}.mp3", album=album)
+        first = self.get("/api/user/v1/library/albums?limit=3")
+        self.assertEqual((first["total"], first["total_albums"], first["files"], first["loose_files"], first["next"]), (4, 2, 4, 2, 3))
+        self.assertEqual((len(first["albums"]), [item["path"] for item in first["folders"]]), (2, ["音2/"]), "专辑在前，文件夹在后")
+        last = self.get("/api/user/v1/library/albums?limit=3&offset=3")
+        self.assertEqual((last["albums"], [item["path"] for item in last["folders"]], last["next"]), ([], ["音3/"], None))
+
+    def test_search_matches_path_or_tags_literally(self):
+        self.put("music/100%_a.mp3", b"ID3" + b"\x01" * 64, "audio/mpeg")
+        self.put("music/1000xa.mp3", b"ID3" + b"\x02" * 64, "audio/mpeg")
+        self.put("music/b\\c.txt", b"x", "text/plain")
+        self.tag("music/1000xa.mp3", title="Winter Song", artist="歌手甲")
+        search = lambda query, extra="": [item["key"] for item in self.get(f"/api/user/v1/search?q={quote(query)}{extra}")["objects"]]
+        self.assertEqual(search("0%_A"), ["music/100%_a.mp3"], "% 与 _ 按字面匹配，不区分 ASCII 大小写")
+        self.assertEqual(search("b\\c"), ["music/b\\c.txt"])
+        self.assertEqual(search("winter 歌手甲"), ["music/1000xa.mp3"], "多个词都命中标签")
+        self.assertEqual(search("winter 1000"), ["music/1000xa.mp3"], "一个词命中标签、一个词命中文件名")
+        self.assertEqual(search("winter 100%"), [])
+        self.assertEqual(search("music", "&prefix=" + quote("music/")), [], "只匹配所选文件夹之下的相对路径")
+        with self.app.metadata.transaction() as db:
+            db.execute("UPDATE file_metadata SET overrides=? WHERE auto_fields LIKE '%Winter%'", (json.dumps({"title": "改名"}, ensure_ascii=False),))
+        self.assertEqual((search("winter"), search("改名")), ([], ["music/1000xa.mp3"]), "手动修改的标签优先，索引随之更新")
+        plan = [row[3] for row in self.app.metadata.db.execute("EXPLAIN QUERY PLAN " + library.TAG_MATCH, (1, "x"))]
+        self.assertTrue(any(library.TAG_INDEX in line for line in plan), plan)
 
     def tag(self, key, **fields):
         # 音乐库只读文件级元数据（首次解析字段），不再读取按 Blob 的解析缓存 media_info。

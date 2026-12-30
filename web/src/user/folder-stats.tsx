@@ -5,6 +5,7 @@ import { FileTile, baseName, getFileKind, parentPath } from "../files";
 import { Button, EmptyState, Icon, Modal, SkeletonRows, formatBytes, formatDate } from "../ui";
 import { cachedItems } from "../cache-client";
 import { useCacheQueue } from "./cache";
+import { ReplicaFolderSwitch } from "./replica-folder";
 import { KIND_LABEL, KIND_ORDER } from "./stat-kinds";
 
 type LocalCache = { total: number; bytes: number; manual: number; complete: number };
@@ -50,6 +51,7 @@ export function FolderStatsDialog({ prefix, title, onClose, onOpenFolder}: { pre
               <small>{[`手动 ${local.manual.toLocaleString("zh-CN")} 个`, `自动 ${(local.total - local.manual).toLocaleString("zh-CN")} 个`, local.total - local.complete ? `${(local.total - local.complete).toLocaleString("zh-CN")} 个只缓存了一部分` : ""].filter(Boolean).join(" · ")}；不占用你的空间</small></>
               : <><span>这台设备还没有缓存这个文件夹里的文件</span><small>勾选文件后选择「缓存到本机」，之后打开更快</small></>}</span>
           </section>}
+          <ReplicaFolderSwitch path={prefix} />
           {stats.files === 0 ? <p className="muted">这个文件夹里还没有文件。</p> : <>
             <section className="folder-stats-section">
               <header><h3>类型构成</h3>

@@ -132,3 +132,11 @@
 .stale-cache-path { flex: 1; min-width: 0; overflow: hidden; color: var(--ink-2); text-overflow: ellipsis; white-space: nowrap; }
 .stale-cache-tags { display: flex; flex: none; gap: 4px; }
 .stale-cache-list li > strong { flex: none; min-width: 64px; color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
+
+/* 「保存两份」开关（user/replica-folder.tsx）与存储通道页的副本面板（admin/replicas.tsx）。 */
+.replica-folder { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-md, 10px); }
+.stack-panels { display: grid; gap: 16px; }
+.replica-panel { display: grid; gap: 16px; }
+.replica-panel p { margin: 0; }
+.replica-scope, .replica-progress { display: grid; gap: 8px; justify-items: start; }
+.replica-progress > .progress { width: 100%; }

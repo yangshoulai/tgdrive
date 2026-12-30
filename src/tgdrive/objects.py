@@ -17,7 +17,7 @@ from sqlite3 import Connection
 from typing import Callable
 
 from .blobengine import BlobEngine
-from . import favorites, library
+from . import favorites, library, replicas
 from .errors import InvalidStateError, NotFoundError, QuotaExceededError, ShareExpiredError, VersionConflict
 from .filekinds import kind_clause, objects_by_kind
 from .fingerprint import combine, is_fingerprint
@@ -1741,6 +1741,7 @@ class ObjectService:
                                (scope.bucket_id, scope.bucket_id, old, new))
                 # 侧栏收藏随文件夹一起移动；移入回收站时移除（favorites.moved）。
                 favorites.moved(db, scope.bucket_id, old, new)
+                replicas.moved(db, scope.bucket_id, old, new)
                 library.moved(db, scope.bucket_id, old, new, actual_moves, self._PREFIX_END)
             if scope.authorize is not None:
                 scope.authorize()

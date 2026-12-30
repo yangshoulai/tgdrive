@@ -111,6 +111,10 @@ class Limiter:
         self.limit, self._active = limit, 0
         self._condition = asyncio.Condition()
 
+    @property
+    def active(self) -> int:
+        return self._active
+
     def set_limit(self, limit: int) -> None:
         if limit < 1:
             raise ValueError("并发必须为正数")

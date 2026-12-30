@@ -5,6 +5,8 @@
   删除权限或超过 Telegram 删除时限时，GC 会把它记为失败，可在控制台查看原因，不影响已认领的分片。
 - 引用替换在事务里按旧引用精确匹配：期间分片被删除或已被替换时，新转发的消息交给 GC，不会遗留。
 - 等待删除的 GC 条目里属于失效 Bot 的，直接改由新 Bot 删除，不必转发。
+- 有双频道副本（replicas.py）的分片：可用的 Bot 只剩副本所在的那个，或转发失败时，完整校验副本后直接用它顶替。
+  失效 Bot 保存的副本直接移除，由后台重新补一份。
 - 转发前后核对 file_unique_id（同一个文件对所有 Bot 相同），防止转发到别的消息。
 """
 
@@ -26,8 +28,9 @@ def ref_prefix(bot_id: str) -> str:
 
 
 class BotReclaimer:
-    def __init__(self, metadata, pool_factory) -> None:
-        self.metadata, self.pool_factory = metadata, pool_factory
+    def __init__(self, metadata, pool_factory, repair=None) -> None:
+        # repair：async (分片, old_ref=…) -> bool，用另一个频道里的副本顶替（BlobEngine.repair_chunk）。
+        self.metadata, self.pool_factory, self.repair = metadata, pool_factory, repair
 
     def _pool(self):
         pool = self.pool_factory() if callable(self.pool_factory) else self.pool_factory
@@ -39,7 +42,31 @@ class BotReclaimer:
         like = ref_prefix(source).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         chunks = self.metadata.db.execute("SELECT COUNT(DISTINCT blob_ref) FROM chunks WHERE blob_ref LIKE ? ESCAPE '\\'", (like,)).fetchone()[0]
         gc = self.metadata.db.execute("SELECT COUNT(*) FROM gc_queue WHERE blob_ref LIKE ? ESCAPE '\\'", (like,)).fetchone()[0]
-        return {"chunks": int(chunks), "gc": int(gc)}
+        copies = self.metadata.db.execute("SELECT COUNT(*) FROM chunk_replicas WHERE blob_ref LIKE ? ESCAPE '\\'", (like,)).fetchone()[0]
+        return {"chunks": int(chunks), "gc": int(gc), "replicas": int(copies)}
+
+    @staticmethod
+    def _rebind(ref: TelegramRef, bot: str) -> str:
+        """换一个 Bot 来删除原消息；这条引用只用于删除，file_id 不会被读取。"""
+        return TelegramRef(bot, ref.chat, ref.message, ref.file_id, ref.file_unique_id).encode()
+
+    async def _use_replica(self, old: str, bot: str) -> bool:
+        if self.repair is None:
+            return False
+        rows = self.metadata.db.execute("SELECT c.* FROM chunks c JOIN chunk_replicas r ON r.blob_uuid=c.blob_uuid AND r.part_no=c.part_no "
+                                        "AND r.sub_idx=c.sub_idx WHERE c.blob_ref=?", (old,)).fetchall()
+        done = [await self.repair(self.metadata._chunk(row), old_ref=self._rebind(TelegramRef.decode(old), bot)) for row in rows]
+        return bool(done) and all(done)
+
+    def _replica_bots(self, old: str) -> set[str]:
+        bots = set()
+        for row in self.metadata.db.execute("SELECT r.blob_ref FROM chunk_replicas r JOIN chunks c ON r.blob_uuid=c.blob_uuid AND r.part_no=c.part_no "
+                                            "AND r.sub_idx=c.sub_idx WHERE c.blob_ref=?", (old,)):
+            try:
+                bots.add(TelegramRef.decode(row[0]).bot)
+            except ValueError:
+                continue
+        return bots
 
     async def run_once(self, source: str, *, limit: int = 200) -> dict[str, object]:
         source = str(source)
@@ -64,8 +91,16 @@ class BotReclaimer:
                         continue
                     target = targets[row["id"] % len(targets)]
                     db.execute("UPDATE gc_queue SET blob_ref=?, attempts=0, last_error=NULL WHERE id=?",
-                               (TelegramRef(target, ref.chat, ref.message, ref.file_id, ref.file_unique_id).encode(), row["id"]))
+                               (self._rebind(ref, target), row["id"]))
                     rebound_gc += 1
+        # 失效 Bot 保存的副本：主副本还在，移除后由后台重新补一份即可。
+        copies = self.metadata.db.execute("SELECT blob_uuid,part_no,sub_idx,blob_ref FROM chunk_replicas WHERE blob_ref LIKE ? ESCAPE '\\' LIMIT 5000",
+                                          (like,)).fetchall()
+        with self.metadata.transaction() as db:
+            for index, row in enumerate(copies):
+                db.execute("DELETE FROM chunk_replicas WHERE blob_uuid=? AND part_no=? AND sub_idx=? AND blob_ref=?", tuple(row))
+                db.execute("INSERT INTO gc_queue(blob_ref,enqueued_at) VALUES(?,?)",
+                           (self._rebind(TelegramRef.decode(row["blob_ref"]), targets[index % len(targets)]), now))
         refs = [row[0] for row in self.metadata.db.execute(
             "SELECT DISTINCT blob_ref FROM chunks WHERE blob_ref LIKE ? ESCAPE '\\' LIMIT ?", (like, limit))]
         reclaimed = failed = 0
@@ -77,7 +112,14 @@ class BotReclaimer:
                 failed += 1
                 errors["引用格式无效"] = errors.get("引用格式无效", 0) + 1
                 continue
-            bot = await pool.acquire_for_upload(exclude={source})
+            # 主副本不能转到副本所在的频道，否则两份又在同一处；没有别的频道可用时直接用副本顶替。
+            excluded = {source} | self._replica_bots(old)
+            if not set(targets) - excluded:
+                if await self._use_replica(old, targets[0]):
+                    reclaimed += 1
+                    continue
+                excluded = {source}
+            bot = await pool.acquire_for_upload(exclude=excluded)
             try:
                 sent = await bot.client.forward_message(bot.channel_id, ref.chat, ref.message)
             except TelegramRateLimitError as exc:
@@ -86,6 +128,9 @@ class BotReclaimer:
                 errors["Telegram 限流，稍后重试"] = errors.get("Telegram 限流，稍后重试", 0) + 1
                 break
             except (TelegramAuthError, TelegramError, OSError) as exc:
+                if await self._use_replica(old, bot.id):
+                    reclaimed += 1
+                    continue
                 failed += 1
                 reason = self._reason(exc)
                 errors[reason] = errors.get(reason, 0) + 1
@@ -102,14 +147,13 @@ class BotReclaimer:
                 changed = db.execute("UPDATE chunks SET blob_ref=? WHERE blob_ref=?", (new.encode(), old)).rowcount
                 if changed:
                     # 原消息由新 Bot 删除；这条引用只用于删除，file_id 不会被读取。
-                    db.execute("INSERT INTO gc_queue(blob_ref,enqueued_at) VALUES(?,?)",
-                               (TelegramRef(bot.id, ref.chat, ref.message, ref.file_id, ref.file_unique_id).encode(), now))
+                    db.execute("INSERT INTO gc_queue(blob_ref,enqueued_at) VALUES(?,?)", (self._rebind(ref, bot.id), now))
                 else:
                     db.execute("INSERT INTO gc_queue(blob_ref,enqueued_at) VALUES(?,?)", (new.encode(), now))
             reclaimed += 1 if changed else 0
         return {"reclaimed": reclaimed, "failed": failed, "rebound_gc": rebound_gc,
                 "errors": [{"reason": reason, "count": count} for reason, count in errors.items()],
-                "remaining": self.pending(source)["chunks"]}
+                "replicas": len(copies), "remaining": sum(self.pending(source)[key] for key in ("chunks", "replicas"))}
 
     @staticmethod
     def _reason(exc: Exception) -> str:

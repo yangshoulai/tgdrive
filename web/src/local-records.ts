@@ -1,5 +1,5 @@
-/** 按内容版本记在本机的观看记录（播放位置、电子书阅读位置、视频旋转）：键带账号的存储桶编号，几个账号共用一台电脑时互不影响。 */
-const STORES = ["tessera:media-position", "tessera:epub-position", "tessera:video-rotation"];
+/** 按内容版本记在本机的观看记录（播放位置、电子书与 PDF 阅读位置、视频旋转）：键带账号的存储桶编号，几个账号共用一台电脑时互不影响。 */
+const STORES = ["tessera:media-position", "tessera:epub-position", "tessera:pdf-position", "tessera:video-rotation"];
 
 /** 没有登录（查看分享）时为 0。 */
 export const recordKey = (bucket: number | null, etag: string) => `${bucket ?? 0}:${etag}`;

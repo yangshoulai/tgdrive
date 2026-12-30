@@ -161,7 +161,9 @@ button.metadata-cover-frame:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--a
 .metadata-track-detail { display: grid; grid-template-rows: auto auto auto minmax(140px, 1fr) auto; gap: 12px; min-width: 0; padding: 14px 16px 12px; }
 .metadata-track-form { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; }
 .metadata-track-options { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.metadata-track-options > .btn { margin-inline-end: -8px; color: var(--ink-2); }
+.metadata-track-options > .metadata-track-check { margin-inline-end: auto; }
+.metadata-track-options > .btn:last-child { margin-inline-end: -8px; }
+.metadata-track-options > .btn { color: var(--ink-2); }
 .metadata-track-check { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font-size: var(--text-sm); cursor: pointer; }
 .metadata-track-detail > textarea.metadata-text-area { min-height: 140px; height: 100%; resize: none; }
 .metadata-subtitles-empty { display: grid; align-content: center; justify-items: center; gap: 8px; min-height: calc(var(--metadata-height) - 2 * var(--metadata-pad)); color: var(--ink-3); text-align: center; }
@@ -265,3 +267,12 @@ button.metadata-cover-frame:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--a
   th .media-info-mobile-label { margin-inline-start: 6px; }
   .media-info-desktop-label { display: none; }
 }
+
+/* 翻译字幕（user/subtitle-translate.tsx） */
+.subtitle-translate-note { margin: 0; font-size: var(--text-sm); line-height: 1.6; color: var(--ink-2); }
+.subtitle-translate-progress { display: grid; gap: 10px; }
+.subtitle-translate-progress > div:first-child { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.subtitle-translate-progress span { font-size: var(--text-sm); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.subtitle-translate-progress p { margin: 0; font-size: var(--text-sm); line-height: 1.6; color: var(--ink-2); }
+.subtitle-translate-empty { display: grid; gap: 12px; justify-items: start; }
+.subtitle-translate-empty > .notice { width: 100%; }

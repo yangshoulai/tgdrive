@@ -227,6 +227,8 @@
   .dk-storage-actions { flex-wrap: wrap; }
 }
 .dk-task-filter :is(.dk-button,.dk-icon-button):focus-visible,
-.dk-folder-tabs button:focus-visible, .dk-organize-list button:focus-visible {
+.dk-organize-list button:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
+/* 标签条会裁剪溢出，焦点框画在按钮内侧。 */
+.dk-folder-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

@@ -1,6 +1,8 @@
 /** PDF 预览：pdf.js 绘制、界面自绘，与文本预览同一套跟随主题的画布与浮动头部。
  * 页面纵向连续排列，只绘制视口附近的页（离开后释放画布）；默认适合宽度，可缩放、翻页、跳页和打开目录。文字层可以选择复制。 */
+import { readPage, syncPage, writePage } from "./pdf-position";
 import { PreviewMatch, type MatchRect } from "./preview-match";
+import { viewProgress } from "./view-progress";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { errorMessage } from "./api";
@@ -14,9 +16,10 @@ const GAP = 16;
 const OUTLINE_OVERLAY_WIDTH = 760;
 type Zoom = "fit" | "page" | number;
 
-export function PdfPreview({ url, name, match, initialPage, fitPage = false, onError }: { match?:MatchRect; initialPage?: number; url: string; name: string; fitPage?: boolean; onError: (message: string, retryable: boolean) => void }) {
+export function PdfPreview({ url, name, match, initialPage: givenPage, fitPage = false, positionKey = null, remember = true, onError }: { /** 按内容版本记住读到的页；remember 为假时只记在本页内存里（私密文件）。 */ positionKey?: string | null; remember?: boolean; match?:MatchRect; initialPage?: number; url: string; name: string; fitPage?: boolean; onError: (message: string, retryable: boolean) => void }) {
   const initialZoom = fitPage ? "page" : "fit";
   const tools = useContext(PreviewToolsContext);
+  const located = useRef("");
   const reader = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -30,6 +33,9 @@ export function PdfPreview({ url, name, match, initialPage, fitPage = false, onE
   const [outline, setOutline] = useState<PdfOutline[] | null>(null);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const errorRef = useRef(onError); errorRef.current = onError;
+  const [savedPage, setSavedPage] = useState<number | undefined>();
+  // 从搜索结果或引用打开时跳到指定页，否则接着上次读到的页。
+  const initialPage = givenPage ?? savedPage;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -39,7 +45,8 @@ export function PdfPreview({ url, name, match, initialPage, fitPage = false, onE
       opened = value;
       if (controller.signal.aborted) { value.destroy(); return; }
       // 页面尺寸：先量第一页，其余先按第一页占位，再在后台逐页校正（不阻塞首屏）。
-      const first = await value.size(1);
+      const [first] = await Promise.all([value.size(1), givenPage ? null : syncPage(positionKey, remember)]);
+      setSavedPage(givenPage ? undefined : readPage(positionKey, remember, value.pages));
       if (controller.signal.aborted) return;
       setBase(Array.from({ length: value.pages }, () => first));
       setDoc(value);
@@ -94,6 +101,13 @@ export function PdfPreview({ url, name, match, initialPage, fitPage = false, onE
     setCurrent(low + 1);
   }, [pageTops]);
   useEffect(() => { setPageInput(String(current)); }, [current]);
+  // 恢复之后才开始记，否则打开时的第 1 页会盖掉上次的位置。
+  useEffect(() => {
+    if (!doc || !positionKey || initialPage && located.current !== url) return;
+    const timer = window.setTimeout(() => writePage(positionKey, remember, current, doc.pages), 600);
+    return () => window.clearTimeout(timer);
+  }, [doc, current, positionKey, remember, initialPage, url]);
+  useEffect(() => () => { void viewProgress.flush(); }, [url]);
   const goTo = useCallback((page: number) => {
     const node = scroller.current;
     if (!node || !pageTops.length) return;
@@ -101,7 +115,6 @@ export function PdfPreview({ url, name, match, initialPage, fitPage = false, onE
     node.scrollTo({ top: pageTops[target - 1] - GAP / 2 });
     setCurrent(target);
   }, [pageTops]);
-  const located = useRef("");
   useLayoutEffect(() => {
     if (initialPage && pageTops.length >= initialPage && located.current !== url) {
       located.current = url; goTo(initialPage);

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from .filekinds import GENERIC_TYPES, ensure_index, kind_clause, kind_of, literal, objects_by_kind
 
@@ -80,6 +81,24 @@ BOOK_INDEX = "objects_by_book_" + hashlib.sha256(_BOOK_COLUMNS.encode()).hexdige
 
 def ensure_book_index(db) -> None:
     ensure_index(db, "objects_by_book_", BOOK_INDEX, _BOOK_COLUMNS, f"{BOOK_SQL}>0")
+
+
+# 搜索用的标签文字（歌名、艺人、专辑，已转小写）。每个文件都有元数据行，但只有音视频带标签：
+# 部分索引只收有标签的行并存好拼接结果，搜索时先从索引一次取出命中的编号，不必逐个文件关联并解析 JSON。
+_TAG_TEXT = "lower(" + "||char(10)||".join(f"coalesce({field_sql(name)},'')" for name in ("title", "artist", "album")) + ")"
+_TAGGED = "(f.auto_fields<>'{}' OR f.overrides<>'{}')"
+_TAG_COLUMNS, _TAG_WHERE = f"bucket_id, id, {_TAG_TEXT}".replace("f.", ""), _TAGGED.replace("f.", "")
+TAG_INDEX = "file_metadata_tags_" + hashlib.sha256((_TAG_COLUMNS + _TAG_WHERE).encode()).hexdigest()[:12]
+TAG_MATCH = f"SELECT f.id FROM file_metadata f INDEXED BY {TAG_INDEX} WHERE f.bucket_id=? AND {_TAGGED} AND instr({_TAG_TEXT},lower(?))>0"
+
+
+def ensure_tag_index(db) -> None:
+    ensure_index(db, "file_metadata_tags_", TAG_INDEX, _TAG_COLUMNS, _TAG_WHERE, "file_metadata")
+
+
+def like(text: str) -> str:
+    """LIKE 的字面匹配（配合 ESCAPE '\\'）；与 lower() 一样只忽略 ASCII 大小写，但不必先转换整个路径。"""
+    return re.sub(r"([\\%_])", r"\\\1", text)
 
 
 def category(key: str, content_type: str | None) -> str | None:
