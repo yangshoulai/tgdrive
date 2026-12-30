@@ -59,15 +59,18 @@ function Crumb({ label, onOpen, dropPath }: { label: string; onOpen: () => void;
 
 /** 只在打开多个普通文件夹时显示。 */
 export function FolderTabs({ paths, current, onSelect, onClose, onNew }: { paths: string[]; current: number; onSelect: (index: number) => void; onClose: (index: number) => void; onNew: () => void }) {
-  const strip = useRef<HTMLElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
   useEffect(() => { strip.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [current, paths.length]);
-  return <nav ref={strip} className="dk-folder-tabs" aria-label="文件夹标签">
-    {paths.map((path,i) => <div key={i} className={`dk-folder-tab${i === current ? " is-active" : ""}`}
-      onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(i); } }}>
-      <button type="button" className="dk-folder-tab-open" aria-current={i===current ? "page" : undefined} title={"/"+path} onClick={() => onSelect(i)}>
-        <Icon name="folder" size={14}/><span>{baseName(path) || "全部文件"}</span></button>
-      <button type="button" className="dk-folder-tab-close" title="关闭标签页" aria-label={"关闭标签 "+(baseName(path)||"全部文件")} onClick={() => onClose(i)}><Icon name="x" size={12}/></button>
-    </div>)}
-    <button type="button" className="dk-folder-tab-new" aria-label="新建标签页" title="新建标签页" onClick={onNew}><Icon name="plus" size={15}/></button>
+  return <nav className="dk-folder-tabs" aria-label="文件夹标签">
+    {/* 标签放不下时可以用普通滚轮左右移动。 */}
+    <div ref={strip} className="dk-folder-tab-list" onWheel={event => { if (!event.deltaX) event.currentTarget.scrollLeft += event.deltaY; }}>
+      {paths.map((path, i) => <div key={i} className={`dk-folder-tab${i === current ? " is-active" : ""}`}
+        onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(i); } }}>
+        <button type="button" className="dk-folder-tab-open" aria-current={i === current ? "page" : undefined} title={"/" + path} onClick={() => onSelect(i)}>
+          <Icon name="folder" size={14} /><span>{baseName(path) || "全部文件"}</span></button>
+        <button type="button" className="dk-folder-tab-close" title="关闭标签页" aria-label={"关闭标签 " + (baseName(path) || "全部文件")} onClick={() => onClose(i)}><Icon name="x" size={14} /></button>
+      </div>)}
+    </div>
+    <button type="button" className="dk-folder-tab-new" aria-label="新建标签页" title="新建标签页" onClick={onNew}><Icon name="plus" size={15} /></button>
   </nav>;
 }

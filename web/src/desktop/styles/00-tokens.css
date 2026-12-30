@@ -63,6 +63,8 @@
   --nav-active: #FFFFFF;
   --nav-active-line: #D5DDE8;
   --nav-hover: color-mix(in srgb, #2A4C86 6%, var(--bg-side));
+  /* 悬停的文件夹标签：介于标签条与内容面板之间。 */
+  --tab-hover: color-mix(in srgb, var(--bg) 55%, var(--bg-side));
   /* 内容面板：嵌在窗口底色上，只有很浅的边与投影。 */
   --panel-shadow: 0 0 0 1px rgba(28, 44, 72, .08), 0 1px 2px rgba(28, 44, 72, .04), 0 6px 20px rgba(28, 44, 72, .05);
 
@@ -192,6 +194,7 @@
   --nav-active: #29313E;
   --nav-active-line: #3A4454;
   --nav-hover: color-mix(in srgb, #B9CCEE 6%, var(--bg-side));
+  --tab-hover: color-mix(in srgb, #B9CCEE 7%, var(--bg-side));
   --panel-shadow: 0 0 0 1px rgba(255, 255, 255, .055), 0 6px 20px rgba(0, 0, 0, .18);
 
   --success: #86CAA0;

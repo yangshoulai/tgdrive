@@ -371,29 +371,39 @@ html[data-shell] .is-sidebar-collapsed .dk-nav { overflow-y: auto; scrollbar-wid
 .dk-memory-note p { margin: 0 0 5px; line-height: 1.5; }
 .dk-memory-note [role="status"]:not(:empty) { margin-top: 9px; color: var(--accent); }
 
-/* 文件夹标签：仅在打开多个普通文件夹时占用一行。标签条比内容面板略深，当前标签与下方内容同色并连成一片。 */
-.dk-folder-tabs { --tab-strip: color-mix(in srgb, var(--bg-side) 70%, var(--bg)); display: flex; align-items: flex-end; flex: none; min-width: 0; height: 40px; padding: 6px 12px 0;
-  background: var(--tab-strip); box-shadow: inset 0 -1px var(--rule-soft); overflow-x: auto; overflow-y: hidden; }
-html[data-shell] .dk-folder-tabs { scrollbar-width: none; }
-.dk-folder-tabs button { display: flex; align-items: center; justify-content: center; color: inherit; border: 0; background: transparent; font-size: var(--t-sm); cursor: pointer; }
-.dk-folder-tab { position: relative; display: flex; align-items: center; flex: 0 1 184px; min-width: 104px; height: 34px; padding-inline-end: 6px; color: var(--ink-3); border: 1px solid transparent; border-bottom: 0; border-radius: var(--r-md) var(--r-md) 0 0; }
-/* 悬停底是缩进的圆角块，不与下边线相接；相邻的未选标签之间一条短线，悬停与当前标签旁隐去。 */
-.dk-folder-tab:not(.is-active)::before { content: ""; position: absolute; inset: 2px 3px 5px; border-radius: var(--r-sm); background: transparent; transition: background-color var(--duration-fast) var(--ease-out); }
-.dk-folder-tab:not(.is-active):hover { color: var(--ink); }
-.dk-folder-tab:not(.is-active):hover::before { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+/* 文件夹标签：仅在打开多个普通文件夹时占用一行。标签条与窗口底色相同，当前标签与下方内容同色并连成一片。
+   悬停的标签与当前标签同形，底色介于标签条与内容之间，像是即将被选中；不另画一块灰底。 */
+.dk-folder-tabs { --tab-strip: var(--bg-side); display: flex; align-items: flex-end; flex: none; min-width: 0; height: 40px; padding: 6px 12px 0; background: var(--tab-strip); box-shadow: inset 0 -1px var(--rule-soft); }
+.dk-folder-tabs button { display: flex; align-items: center; justify-content: center; padding: 0; color: inherit; border: 0; background: transparent; font-size: var(--t-sm); cursor: pointer; }
+/* 标签放不下时只有这一段横向滚动，新建按钮始终留在右侧；还有内容的一侧淡出，滚到头时不淡出。 */
+@property --tabs-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --tabs-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes dk-tabs-start { from { --tabs-start: 0px; } to { --tabs-start: 28px; } }
+@keyframes dk-tabs-end { from { --tabs-end: 28px; } to { --tabs-end: 0px; } }
+.dk-folder-tab-list { display: flex; align-items: flex-start; flex: 0 1 auto; min-width: 0; height: 34px; overflow-x: auto; overflow-y: hidden; scroll-padding-inline: 32px;
+  mask-image: linear-gradient(to right, transparent, #000 var(--tabs-start), #000 calc(100% - var(--tabs-end)), transparent);
+  animation: dk-tabs-start linear both, dk-tabs-end linear both; animation-timeline: scroll(self inline); animation-range: 0 28px, calc(100% - 28px) 100%; }
+html[data-shell] .dk-folder-tab-list { scrollbar-width: none; }
+.dk-folder-tab { position: relative; display: flex; align-items: center; flex: 0 1 auto; width: 184px; min-width: 124px; height: 33px; padding-inline-end: 7px; color: var(--ink-3); border: 1px solid transparent; border-bottom: 0;
+  border-radius: var(--r-md) var(--r-md) 0 0; transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
+.dk-folder-tab:not(.is-active):hover { color: var(--ink); background: var(--tab-hover); border-color: var(--rule-soft); }
+.dk-folder-tab.is-active { height: 34px; padding-block-end: 1px; color: var(--ink); background: var(--bg); border-color: var(--rule-soft); }
+/* 相邻的未选标签之间一条短线，悬停与当前标签旁隐去。 */
 .dk-folder-tab:not(.is-active) + .dk-folder-tab:not(.is-active)::after { content: ""; position: absolute; inset-inline-start: -1px; top: 9px; height: 14px; width: 1px; background: var(--line-strong); }
 .dk-folder-tab:hover::after, .dk-folder-tab:hover + .dk-folder-tab::after { visibility: hidden; }
-.dk-folder-tab.is-active { color: var(--ink); background: var(--bg); border-color: var(--rule-soft); }
-.dk-folder-tab > button { position: relative; }
-.dk-folder-tab-open { flex: 1; min-width: 0; height: 100%; gap: 7px; justify-content: flex-start !important; padding: 0 4px 2px 12px; border-radius: var(--r-sm); }
+.dk-folder-tabs .dk-folder-tab-open { flex: 1; min-width: 0; height: 100%; gap: 7px; justify-content: flex-start; padding-inline: 12px 4px; }
 .dk-folder-tab-open > span { flex: 1; min-width: 0; overflow: hidden; text-align: start; white-space: nowrap; text-overflow: ellipsis; }
 .dk-folder-tab.is-active .dk-folder-tab-open { font-weight: 550; }
 .dk-folder-tab.is-active .dk-folder-tab-open svg { color: var(--accent-text); }
-.dk-folder-tab-close { flex: none; width: 20px; height: 20px; margin-block-end: 2px; border-radius: var(--r-xs); opacity: 0; }
-.dk-folder-tab:is(:hover, .is-active) .dk-folder-tab-close, .dk-folder-tab-close:focus-visible { opacity: 1; }
-.dk-folder-tab-close:hover { background: color-mix(in srgb, var(--ink) 9%, transparent); }
-.dk-folder-tabs .dk-folder-tab-new { flex: none; width: 28px; height: 28px; margin: 0 0 5px 6px; color: var(--ink-3); border-radius: var(--r-sm); }
-.dk-folder-tabs .dk-folder-tab-new:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.dk-folder-tab-close { flex: none; width: 20px; height: 20px; border-radius: var(--r-xs); opacity: 0; }
+.dk-folder-tabs .dk-folder-tab-close { color: var(--ink-3); }
+.dk-folder-tab:is(:hover, .is-active, :focus-within) .dk-folder-tab-close { opacity: 1; }
+.dk-folder-tabs .dk-folder-tab-close:hover { color: var(--ink); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.dk-folder-tabs .dk-folder-tab-new { flex: none; width: 26px; height: 26px; margin: 0 0 4px 6px; color: var(--ink-3); border-radius: var(--r-sm); }
+.dk-folder-tabs .dk-folder-tab-new:hover { color: var(--ink); background: var(--tab-hover); }
+/* 焦点框沿标签外形画在内侧，不被滚动区裁掉。 */
+.dk-folder-tabs .dk-folder-tab-open:focus-visible { outline: none; }
+.dk-folder-tab:has(> .dk-folder-tab-open:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .dk-organize-list > div > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .dk-organize-body { display:grid; gap:14px; min-width:0; font-size:var(--t-md); }
 .dk-organize-body p { margin:0; color:var(--ink-3); line-height:1.65; overflow-wrap:anywhere; }
