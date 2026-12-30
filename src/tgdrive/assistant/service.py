@@ -37,13 +37,14 @@ from ..objects import PRIVATE_PREFIX, Scope
 from ..offline.http import TransientError
 from ..offline.request import checked_url
 from ..telegram.client import TelegramTransientError
-from . import client_tools, document_tools, export, http_tools, image_tools, knowledge, library_tools, media_tools, prompts, providers, recall_tools, text_tools, tool_args, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
+from . import client_tools, desktop_tools, document_tools, export, http_tools, image_tools, knowledge, library_tools, media_tools, prompts, providers, recall_tools, subtitle_tools, text_tools, tool_args, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
 from . import download_progress
 from .attachments import PREFIX as ATTACHMENT_PREFIX, AttachmentStore, drawing_name, export_name
 from .actions import DANGER_KINDS, KINDS, ActionExecutor, Progress, media_choices, share_options
 from .catalog import CatalogStore
 from .channels import ChannelStore
 from .config import DRAWING_NOTICE, HTTP_APPROVAL_TIMEOUT, LIMITS, PRIVATE_MARKED, PRIVATE_NOTICE, AssistantConfig, billable, result_bytes
+from . import toolkits
 from .planning import META_TOOLS, Plan, display_plan
 from .guard import SecretGuard
 from .providers import ProviderError, ToolCall, ToolDef
@@ -181,6 +182,7 @@ class RunState:
     action_revision: int = 0
     seen_action_revision: int = 0
     download_submitted: bool = False  # 本轮提交后不再让模型轮询任务表。
+    kits: set = field(default_factory=set)  # 本轮已准备的工具组（§60）
     # 本轮读取过的不可信外部内容；仅作为来源标记，不改变访问模式。
     tainted: str | None = None
     listeners: int = 0
@@ -365,7 +367,7 @@ class AssistantService:
         self.trace.interrupt_stale_runs()
         # 字幕翻译：共用模型渠道、用量与额度，独立于对话。
         from .subtitles import SubtitleTranslator
-        self.subtitles = SubtitleTranslator(self)
+        self.subtitles = self.executor.subtitles = SubtitleTranslator(self)
 
     # ---------- 会话与权限 ----------
 
@@ -540,10 +542,29 @@ class AssistantService:
         tools = tools_for(self._user_tools(state.user_id), self._terminal(state), getattr(state, "environment", None))
         if state.private:
             tools.pop("image_generation", None)
-            tools = {name: tool for name, tool in tools.items() if tool.requires not in client_tools.LOCAL_CONTENT}
+            tools = {name: tool for name, tool in tools.items() if tool.requires not in (*client_tools.LOCAL_CONTENT, "local_folders", "folder_sync")}
         if self._knowledge_only(state):
             tools = {name: spec for name, spec in tools.items() if name in ("knowledge_search", "knowledge_read", "knowledge_files")}
         return tools
+
+    def _prepare_kits(self, state) -> None:
+        """按用户最近的话、对话里用过的工具和附件提前准备工具组（§60），多数任务不用再多请求一次模型。"""
+        texts, used, attachments = self.trace.recent_use(state.conversation_id)
+        state.kits |= toolkits.guess(texts, used, attachments=attachments)
+
+    def _load_kits(self, state, names: list[str]) -> dict[str, list[str]]:
+        found = toolkits.available(self._terminal_tools(state))
+        loaded = {name: found[name] for name in dict.fromkeys(names) if name in found}
+        state.kits |= toolkits.expand(loaded)
+        return loaded
+
+    def _offered(self, state, tools: dict) -> dict:
+        """这次请求实际带上的工具定义。没带上的仍有权使用：模型直接点名调用时照常执行并加载所在的组。"""
+        if self._knowledge_only(state):
+            return tools
+        if not self.config.setting("on_demand_tools"):
+            return {name: spec for name, spec in tools.items() if name != toolkits.LOADER}
+        return toolkits.offer(tools, state.kits)
 
     @staticmethod
     def _local_hint(state) -> list[str]:
@@ -564,7 +585,7 @@ class AssistantService:
                 if "fetch" in (environment.get("capabilities") or ()):
                     actions += ("local_fetch",)
             if not state.private:
-                actions += ("copy", "attachment_download")
+                actions += ("copy", "attachment_download", "folder_upload")
         return actions
 
     def _choose_model(self, requested: object, fallback: int | None, *, private: bool = False) -> int:
@@ -2717,7 +2738,7 @@ class AssistantService:
                                   conversation_id=state.conversation_id, limits=limits, propose=propose, trace=self.trace,
                                   analyze=analyze, client=client, taint=taint,
                                   public_config=knowledge.public_config(self.settings, state.environment), environment=state.environment,
-                                  redact=self.guard.redact,
+                                  redact=self.guard.redact, load_kits=lambda names: self._load_kits(state, names),
                                   plan=plan,
                                   http_guard=self.http_guard, http_authorize=http_authorize, auto_approve=auto_approve, download_allowed=download_allowed,
                                   attachments=shared.setdefault("attachments", self.attachments.for_conversation(state.conversation_id)),
@@ -2727,7 +2748,7 @@ class AssistantService:
                                   url_allowed=self._url_allowed(state.conversation_id),
                                   require_private=lambda: self._private_call(state, spec),
                                   private_state=lambda: self._private_state(state),
-                                  media=self.media, draw=lambda fields, source, count: self._draw_many(state, fields, source, count, shared),
+                                  media=self.media, subtitles=self.subtitles, draw=lambda fields, source, count: self._draw_many(state, fields, source, count, shared),
                                   drawing=self._drawing(self._tool_settings()) if call.name == "image_generation" else None,
                                   search=self.search.search if self.search is not None and self.search.configured() else None, memory=self.memory,
                                   **area)
@@ -2979,6 +3000,7 @@ class AssistantService:
             if candidate:
                 candidate = display_plan(candidate, self.trace.actions(state.conversation_id), active=False)
             state.plan = Plan(state.id, candidate)
+            self._prepare_kits(state)
             forced_final: str | None = None
             # 长任务分段（§32）：预算按段计算；计划仍有可执行步骤且本段有进展时，在同一轮中自动开始下一段。
             segment, segment_tokens, segment_done, segment_ok = 1, 0, state.plan.completed, 0
@@ -2986,6 +3008,7 @@ class AssistantService:
                 self._validate(state)
                 if state.inbox and forced_final is None:
                     await self._deliver(state)
+                    self._prepare_kits(state)
                     if strict:
                         evidence.clear()
                         places.clear()
@@ -3008,6 +3031,7 @@ class AssistantService:
                 await self._publish_plan(state)
                 if not can_see:
                     tools.pop("view_image", None)
+                permitted, tools = tools, self._offered(state, tools)
                 conversation = self.trace.conversation(state.user_id, state.conversation_id, include_hidden=True)
                 scope_root = conversation["scope_root"]
                 if forced_final is None:
@@ -3052,11 +3076,11 @@ class AssistantService:
                 usage = self.objects.metadata.db.execute("SELECT quota_bytes, used_bytes FROM buckets WHERE id=?",
                                                          (state.bucket_id,)).fetchone()
                 system = prompts.system_prompt(date=now.strftime("%Y-%m-%d"), timezone=str(now.tzinfo), scope_root=display(scope_root),
-                                               can_write=any(spec.level in ("write", "danger") for spec in tools.values()),
+                                               can_write=any(spec.level in ("write", "danger") for spec in permitted.values()),
                                                can_read_text="read_text_file" in tools, can_read_documents="read_document" in tools, can_web="analyze_page" in tools,
                                                can_download="propose_downloads" in tools,
-                                               can_danger=any(spec.level == "danger" for spec in tools.values()),
-                                               can_share="propose_share" in tools, terminal=self._terminal(state),
+                                               can_danger=any(spec.level == "danger" for spec in permitted.values()),
+                                               can_share="propose_share" in permitted, terminal=self._terminal(state),
                                                guides=client_guides(tools) + self._local_hint(state), tool_names=set(tools),
                                                can_http="http_request" in tools, can_view_images=can_see,
                                                public_config=knowledge.public_config(self.settings, state.environment), environment=state.environment,
@@ -3065,7 +3089,7 @@ class AssistantService:
                                                # 能处理私密空间：管理员开放且当前模型允许（是否已解锁见上下文块）。
                                                private=self._availability(state.user_id, private=True)[0]
                                                and self.channels.is_usable(state.model_id, private=True),
-                                               can_move_private="propose_move_to_private" in tools,
+                                               can_move_private="propose_move_to_private" in permitted, permitted=set(permitted),
                                                drawing_blocked=state.private and "image_generation" in tools_for(
                                                    self._user_tools(state.user_id), self._terminal(state), state.environment),
                                                can_plan="update_plan" in tools, can_inspect="inspect_page" in tools,
@@ -3169,6 +3193,7 @@ class AssistantService:
                 steps += 1
                 self._validate(state)
                 calls = _unique_calls(reply.tool_calls) if not forced_final else []
+                state.kits |= toolkits.expand(toolkits.available(call.name for call in calls))
                 retry_evidence = False
                 cite_hint: str | None = None
                 verified_answer = None

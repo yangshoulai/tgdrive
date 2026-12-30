@@ -51,7 +51,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 67,  // 用 Touch ID／Windows Hello 登录（biometricLogin）。66：智能索引直接读取同步文件夹，本机图片上限 64 MB。65：多账号切换（accounts）。64：文件夹同步本机回收站入口。63：文件夹同步（folderSync）。62：Windows 文档窗口的标题栏按钮跟随明暗。61：智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
+  version: 68,  // 允许助手查看指定的本机文件夹（assistantLocal 的 folder_*）；供其他 AI 应用读取的 MCP 服务（mcp）。67：用 Touch ID／Windows Hello 登录（biometricLogin）。66：智能索引直接读取同步文件夹，本机图片上限 64 MB。65：多账号切换（accounts）。64：文件夹同步本机回收站入口。63：文件夹同步（folderSync）。62：Windows 文档窗口的标题栏按钮跟随明暗。61：智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
   /** 多账号（v65）：同一服务器上保存的账号；switch(null) 打开登录页添加账号。切换会重新载入页面。 */
   accounts: {
     list: () => ipcRenderer.invoke("accounts:list"),
@@ -84,6 +84,11 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   /** 设备诊断页回到工作区（只接受诊断页调用）。 */
   leaveDiagnose: () => ipcRenderer.invoke("diagnose:leave"),
   copyExternalLink: (key: string, format: string) => ipcRenderer.invoke("external-link:copy", key, format),
+  /** 供这台电脑上其他 AI 应用使用的只读服务（v68，docs/mcp-design.md）：读取状态与更改设置，只接受设置窗口调用。 */
+  mcp: {
+    state: () => ipcRenderer.invoke("mcp:state"),
+    save: (change: unknown) => ipcRenderer.invoke("mcp:save", change),
+  },
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */

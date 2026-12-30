@@ -1873,14 +1873,21 @@ class UserApi:
             return [] if limit is None else {"clients": [], "total": 0, "next_cursor": None}
         return self.clients.list_clients(owner_user_id=session.user_id, limit=limit, cursor=cursor)
 
-    def create_client(self, token: str, csrf: str, name: str) -> dict[str, object]:
+    def create_client(self, token: str, csrf: str, name: str, perms: str = "rw", prefix: str = "") -> dict[str, object]:
+        """perms 为 ro 时只能读取；prefix 只允许访问一个文件夹（省略为全部普通文件）。"""
+        if perms not in ("ro", "rw") or not isinstance(prefix, str):
+            raise ValueError("权限只能是只读或读写")
+        prefix = normalize_user_path(prefix.lstrip("/"), directory=True) if prefix.strip("/") else ""
         session = self._session(token, csrf=csrf, mutation=True)
         account = self.accounts.account_for_session(session)
         if self.clients is None or account.bucket_id is None:
             raise NotReadyError("客户端密钥服务尚未启用")
+        if not isinstance(name, str) or not name.strip() or len(name) > 128:
+            raise ValueError("名称需要在 1 到 128 个字符之间")
+        name = self.clients.free_name(name.strip())
         client_id, access_key, secret = self.clients.create_client_with_key(
-            name, owner_user_id=account.id, grants=[(account.bucket_id, "", "rw")])
-        return {"id": client_id, "access_key_id": access_key, "secret": secret}
+            name, owner_user_id=account.id, grants=[(account.bucket_id, prefix, perms)])
+        return {"id": client_id, "name": name, "access_key_id": access_key, "secret": secret}
 
     def _own_key(self, token: str, csrf: str, access_key_id: str) -> None:
         """只能操作自己创建的密钥。"""

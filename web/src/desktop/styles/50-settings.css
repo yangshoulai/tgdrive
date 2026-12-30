@@ -72,6 +72,14 @@
 .dk-settings-inline-form .input { width: min(100%, 360px); }
 .dk-settings-inline-form .dk-setting-actions { max-width: none; justify-content: flex-end; }
 .dk-settings-group > :is(.inline-note, .form-alert) { margin: 0 var(--setting-padding) var(--setting-padding); }
+/* 其他 AI 应用的连接方式：选择应用、配置片段与说明。 */
+.dk-mcp { gap: 10px; padding-top: var(--setting-padding); }
+.dk-mcp > :is(.segmented, .code-block, p) { margin: 0 var(--setting-padding); }
+.dk-mcp > .segmented { justify-self: start; }
+.dk-mcp > .code-block { min-width: 0; }
+.dk-mcp pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dk-mcp pre:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dk-settings-content .dk-mcp > .dk-setting { margin-top: 4px; border-top: 1px solid var(--rule-soft); }
 .dk-settings-about { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
 .dk-settings-about > span { display: grid; gap: 2px; }
 .dk-settings-about small { color: var(--ink-3); font-variant-numeric: tabular-nums; }

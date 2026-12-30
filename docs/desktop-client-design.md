@@ -628,6 +628,14 @@ preload v40 的 `store.page` 在存储线程按完整清单筛选、排序，每
 - 本机数据原本就按「服务器、命名空间、存储桶」分目录。平台登录（X、YouTube）与 Touch ID 的文件按账号的 `slot` 分开，第一个账号沿用旧文件名。新增按账号保存的文件时要放进账号目录或使用 `slotted()`。
 - 退出登录会把账号从列表移除（启用了 Touch ID／Windows Hello 登录的，登录页仍列出，见 §4.6）；会话过期则保留，登录页直接填好邮箱。移除其他账号时同时让服务器上的登录失效。更换服务器清空列表。
 
+### 7.12 文件助手查看本机文件夹（v68）
+
+助手可以查看用户选定的本机文件夹里的文件名、大小和修改时间，并按要求上传，看不到内容，也不能改动。授权在 `accounts/<账号>/assistant-folders.json`，由 `assistant-folders.ts` 核对：不能选磁盘根目录、主目录、系统与应用数据、隐藏文件夹；不经过符号链接；每次读取都重新核对路径。选择经系统窗口，完整路径只在「设置 → 文件助手」里显示，不发给服务器。工具见 `docs/assistant-design.md` §61。
+
+### 7.13 供其他 AI 应用读取（v68）
+
+默认关闭的本机 MCP 服务，见 `docs/mcp-design.md`。`mcp:state`、`mcp:save` 只接受设置窗口的调用。
+
 ## 8. 工程与发布
 
 - 目录：`desktop/`（package.json、electron-builder 配置、`src/main/*`、`src/preload.ts`、`connect/`、`DESIGN.md`）；桌面界面代码在 `web/src/desktop/`（§7.5）。与 `web/` 共用的 TypeScript 模块（加密、条目规则）放在 `web/src/shared/`，或直接相对导入，实现时再定。

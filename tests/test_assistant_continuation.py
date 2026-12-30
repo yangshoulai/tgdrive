@@ -48,6 +48,7 @@ def memory_trace():
     trace.append.side_effect = append
     trace.messages.side_effect = messages
     trace.latest_plan.side_effect = latest_plan
+    trace.recent_use.return_value = ([], set(), False)
     trace.latest_summary.side_effect = lambda cid: next((m for m in reversed(messages(cid))
                                                         if m["role"] == "event" and m.get("type") == "summary"), None)
     trace.message.side_effect = lambda cid, seq: next((m for m in messages(cid, after=seq - 1, limit=1) if m["seq"] == seq), None)

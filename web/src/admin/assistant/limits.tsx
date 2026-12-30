@@ -66,6 +66,10 @@ export function LimitsTab({ settings, onSaved }: { settings: ai.AssistantSetting
     try { onSaved(await ai.updateAdminSettings({ [key]: value ? 1 : 0 })); toast.success(value ? "已设为完全访问下自动执行" : "已改为需要用户确认"); }
     catch (reason) { toast.error(api.errorMessage(reason, "保存失败")); }
   }
+  async function setOnDemand(value: boolean) {
+    try { onSaved(await ai.updateAdminSettings({ on_demand_tools: value ? 1 : 0 })); toast.success(value ? "已改为按需加载工具" : "已改为每次带上全部工具"); }
+    catch (reason) { toast.error(api.errorMessage(reason, "保存失败")); }
+  }
   async function setFullAccess(value: boolean) {
     try { onSaved(await ai.updateAdminSettings({ full_access: value })); toast.success(value ? "已允许用户使用完全访问模式" : "已关闭完全访问模式"); }
     catch (reason) { toast.error(api.errorMessage(reason, "保存失败")); }
@@ -85,6 +89,10 @@ export function LimitsTab({ settings, onSaved }: { settings: ai.AssistantSetting
       <Panel title="私密对话" description="用户解锁私密空间后，助手可以处理私密文件。涉及私密的对话保存在历史中，锁定后需解锁才能查看；管理员看不到内容。">
         <Switch label="允许用户使用私密对话" checked={settings.private} onChange={value => void setPrivate(value)}
           description="还需要至少一个在模型配置中「允许用于私密对话」的模型；可在“用户”页按人单独允许或禁止。关闭时立即停止所有进行中的私密任务。" />
+      </Panel>
+      <Panel title="工具加载" description="助手有几十个工具，全部带上会占用较多上下文，也更容易选错。">
+        <Switch label="按需加载工具" checked={settings.on_demand_tools !== 0} onChange={value => void setOnDemand(value)}
+          description="每次只带上常用工具，其余根据用户的要求加载。某个模型经常找不到该用的工具时可以关闭。" />
       </Panel>
       <SearchPanel />
       <Panel title="额度与保留期" description="每个用户的默认额度可在“用户”页按人覆盖。">

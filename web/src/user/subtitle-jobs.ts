@@ -37,6 +37,10 @@ function schedule() {
   }, POLL);
 }
 export function trackSubtitleJob(job: api.SubtitleJob) { put(job); changed(); schedule(); }
+/** 助手提交了一批翻译：接手跟踪进行中的任务，完成时照常提醒。 */
+export function followSubtitleJobs() {
+  void api.subtitleJobs().then(items => { items.filter(isActive).forEach(put); changed(); schedule(); }).catch(() => undefined);
+}
 export function forgetSubtitleJob(id: string) { jobs = jobs.filter(job => job.id !== id); changed(); schedule(); }
 
 export async function subtitleOptions(fresh = false): Promise<api.SubtitleOptions> {

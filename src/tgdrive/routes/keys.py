@@ -4,14 +4,27 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import urlsplit
 
 from ..authn import hash_password
 from ..errors import NotFoundError, NotReadyError
+from ..mcp import valid_zone
 from ..objects import PRIVATE_PREFIX
 from ..private_keys import PrivateKeyPrincipal
 
 
 class KeyRoutes:
+    async def _key_mcp(self, send, method, query, headers, body, principal):
+        """MCP 的 Streamable HTTP 端点（mcp.py）：没有会话，也不主动推送，所以只接受 POST。"""
+        origin = headers.get("origin")
+        if origin and urlsplit(origin).netloc.lower() != headers.get("host", "").lower():
+            raise PermissionError("不接受其他网站发起的请求")
+        if method != "POST":
+            await self._send(send, 405, {"error": {"code": "method_not_allowed", "message": "MCP 端点只接受 POST"}}, {"Allow": "POST"})
+            return
+        status, result = await self.mcp.handle(self.keys.mcp_access(principal), headers, body, valid_zone(query.get("timezone", [""])[0]))
+        await self._send(send, status, result, {"Cache-Control": "no-store"})
+
     async def _key_api(self, send, method, route, query, headers, body_stream, ip=None):
         """访问密钥 API：不读取 Cookie、不校验 CSRF，权限完全由密钥授权决定。"""
         if self.keys is None:
@@ -44,6 +57,9 @@ class KeyRoutes:
                 await self._send(send, 413, {"error": {"code": "body_too_large", "message": "JSON 请求体过大"}})
                 return
             data.extend(chunk)
+        if route == "/mcp":
+            await self._key_mcp(send, method, query, headers, bytes(data), principal)
+            return
         payload = json.loads(data) if data else {}
         if not isinstance(payload, dict):
             raise ValueError("JSON 请求体必须为对象")

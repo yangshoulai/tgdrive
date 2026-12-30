@@ -55,7 +55,7 @@ class LibraryToolTests(ActionHelpers, AssistantCase):
             self.assertEqual([item["path"] for item in one["result"]["songs"]], ["/其他/夜曲.mp3", "/音乐/晴天.mp3"], "按歌单顺序")
             [rest] = await self.ask(user, conversation, call("browse_library", view="music", query="周杰伦", limit=2, cursor=songs["result"]["next_cursor"]))
             self.assertEqual(len({item["path"] for item in songs["result"]["items"] + rest["result"]["items"]}), 3, "翻页不重复不遗漏")
-            self.assertIn("歌单是用户在音乐页整理的歌曲列表", self.model.calls[0]["system"])
+            self.assertIn("歌单是用户在音乐页整理的歌曲列表", [c for c in self.model.calls if c["tools"]][1]["system"], "点名使用后带上这组工具的说明")
         self.run_async(run())
 
     def test_missing_filter_finds_files_to_complete(self):

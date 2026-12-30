@@ -1032,7 +1032,8 @@ export const storageUsage = (signal?: AbortSignal) => request<StorageUsage>("/ap
 
 export type ClientPage = { clients: AdminClient[]; total: number; next_cursor: number | null };
 export const userClientsPage = (cursor: string | null) => request<ClientPage>(`/api/user/v1/clients?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
-export const createUserClient = (name: string) => post<CreatedClient>("/api/user/v1/clients", { name });
+/** perms 为 ro 时只能读取；prefix 只允许访问一个文件夹，省略为全部文件。 */
+export const createUserClient = (name: string, perms: "ro" | "rw" = "rw", prefix = "") => post<CreatedClient>("/api/user/v1/clients", { name, perms, prefix });
 export const disableUserKey = (accessKeyId: string) => post<void>("/api/user/v1/client-keys/disable", { access_key_id: accessKeyId });
 /** 永久删除：立即失效，无法恢复。 */
 export const deleteUserKey = (accessKeyId: string) => post<void>("/api/user/v1/client-keys/delete", { access_key_id: accessKeyId });

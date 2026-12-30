@@ -59,6 +59,11 @@ class ClientAuthStore:
                        (access_key, client_id, encrypted, time.time()))
         return access_key, secret
 
+    def free_name(self, name: str) -> str:
+        """名称在全部用户之间唯一：已被占用时加编号，不告诉用户是谁占用的。"""
+        taken = lambda value: self.metadata.db.execute("SELECT 1 FROM clients WHERE name=?", (value,)).fetchone() is not None
+        return name if not taken(name) else next(value for number in range(2, 100_000) if not taken(value := f"{name[:118]} ({number})"))
+
     def create_client_with_key(self, name: str, *, owner_user_id: int | None = None,
                                grants: list[tuple[int, str, str]] = ()) -> tuple[int, str, str]:
         """在一个事务中创建客户端、密钥与授权；任一步失败（例如系统锁定）都不会留下半成品。"""

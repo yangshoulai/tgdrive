@@ -37,6 +37,7 @@ from .share import ShareAccess
 from .work import WorkBusyError
 from .routes.common import Call, SharePasswordRequired, _REQUEST_AGENT, log
 from .routes.admin import AdminRoutes
+from .mcp import McpService
 from .routes.audit_log import AuditRoutes
 from .routes.keys import KeyRoutes
 from .routes.public import PublicRoutes
@@ -73,6 +74,7 @@ class TgDriveASGI(AdminRoutes, UserRoutes, PublicRoutes, KeyRoutes, AuditRoutes,
         self.media = MediaService(user.objects, admin.accounts.keystore, resources)
         # 写入完成后读取媒体信息（封面由客户端生成，见 thumbnails.py）。
         user.objects.on_commit = self.media.committed
+        self.mcp = McpService(user.objects, self.media)
         self.passkeys = self.private_space.passkeys
         self.client_cache = ClientCache(user, self.private_space)
         self.folder_sync = FolderSync(user)

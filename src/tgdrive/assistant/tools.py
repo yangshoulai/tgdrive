@@ -31,6 +31,7 @@ from .config import batch_limit
 from .providers import ToolDef
 from .knowledge import HELP
 from .planning import Plan, STATUSES, brief
+from .toolkits import KITS
 
 END = "\U0010ffff"
 MAX_MENTIONS = 20
@@ -99,6 +100,9 @@ class ToolContext:
     url_allowed: Callable[[str, str], bool] | None = None
     # 本轮或对话中是否读取过外部内容（返回原因），用于来源标记。
     tainted: Callable[[], str | None] | None = None
+    subtitles: object | None = None  # 字幕翻译任务（subtitles.py）
+    # 工具按需加载（§60）：加载工具组，返回这次可用的组 → 工具名。
+    load_kits: Callable[[list[str]], dict[str, list[str]]] | None = None
     # HTTP：跨对话频率／并发限制，以及确认后发送前的权限复核。
     http_guard: object | None = None
     http_authorize: Callable[[], None] | None = None
@@ -389,6 +393,7 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
     "ask_user": ("allow", None),
     "update_plan": ("allow", None),
     "recall_result": ("allow", "只读取本对话已有的结果"),
+    "load_tools": ("allow", None),
     "request_scope": ("na", "作用域只针对普通文件；私密空间解锁后整体可用"),
     **{name: ("allow", "只在私密空间内") for name in ("list_folder", "folder_tree", "get_file_info", "search_files", "storage_stats",
                                                      "find_large_files", "find_empty_folders", "list_recent")},
@@ -431,12 +436,14 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
     "desktop_open_url": ("allow", "打开任务所需的公共网页"),
     "desktop_copy": ("limited", "卡片显示完整文本，提示可能进入剪贴板历史"),
     **{name: ("allow", "只作用于私密空间；需设备已信任且已解锁") for name in ("local_status", "local_keep", "local_remove")},
-    **{name: ("never", "仅查本机普通空间，需逐次授权") for name in ("index_status", "search_content", "find_similar", "read_evidence", "local_search", "local_similar")},
+    **{name: ("never", "仅查本机普通空间，需逐次授权") for name in ("local_search", "local_similar")},
     **{name: ("never", "知识库只包含普通文件") for name in ("knowledge_search", "knowledge_read", "knowledge_files")},
+    **{name: ("never", "私密空间的影片暂不支持翻译字幕") for name in ("propose_translate_subtitles", "list_subtitle_jobs")},
     **{name: ("never", "媒体库与歌单只包含普通文件") for name in ("browse_library", "list_playlists", "propose_playlist")},
     "music_play": ("never", "私密空间的歌曲请在私密空间页面打开"),
     "music_control": ("na", "只控制播放器正在播放的音乐"),
     "local_upload": ("never", "不能由助手上传到私密空间"),
+    **{name: ("never", "只处理普通文件") for name in ("local_folders", "request_local_folder", "list_local_files", "upload_local_files", "sync_status", "sync_control")},
     "local_parse_download": ("allow", "支持任务所需的公共链接或请求配置"),
     "local_propose_downloads": ("allow", "保存到私密空间时由用户点击卡片，锁定期间等待解锁再上传"),
     "local_fetch_status": ("allow", "area=private 时只查看近期私密下载任务"),
@@ -710,11 +717,26 @@ async def update_plan(ctx: ToolContext, args: dict) -> ToolOutput:
 
 
 # 读取不可信内容的工具；内容只作为数据，不改变当前访问模式。
-TAINT_TOOLS = {"read_evidence": "读取过索引片段", "local_search": "读取过本机内容", "local_similar": "读取过本机内容", "knowledge_search": "读取过知识库内容", "knowledge_read": "读取过知识库内容", "read_text_file": "读取过文件内容", "read_document": "读取过文件内容", "analyze_page": "分析过网页", "inspect_page": "分析过网页结构", "collect_gallery": "分析过网页",
+TAINT_TOOLS = {"local_search": "读取过本机内容", "local_similar": "读取过本机内容", "knowledge_search": "读取过知识库内容", "knowledge_read": "读取过知识库内容", "read_text_file": "读取过文件内容", "read_document": "读取过文件内容", "analyze_page": "分析过网页", "inspect_page": "分析过网页结构", "collect_gallery": "分析过网页",
                "collect_links": "分析过网页", "parse_download_source": "解析过外部链接", "http_request": "读取过外部 HTTP 响应",
                "local_parse_download": "解析过外部链接",
                "view_image": "查看过图片内容", "propose_media_assets": "读取过第三方媒体信息",
                "read_media_text": "读取过歌词或字幕"}
+
+
+@tool("load_tools", "准备工具", "context", "meta",
+      "加载这次任务需要、但当前工具列表里没有的工具，加载后立即可以调用。一次可以加载多组。",
+      {"kits": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "要加载的工具组"}}, ("kits",), fixed=True)
+async def load_tools(ctx: ToolContext, args: dict) -> ToolOutput:
+    names = args.get("kits")
+    names = [names] if isinstance(names, str) else names
+    if ctx.load_kits is None or not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
+        raise ToolError("请在 kits 里写出要加载的工具组")
+    loaded = ctx.load_kits(names)
+    if not loaded:
+        raise ToolError("没有这些工具组，或管理员没有启用其中的工具。请按 load_tools 说明里的名称填写")
+    labels = "、".join(KITS[name].label for name in loaded)
+    return ToolOutput({"loaded": loaded, "note": "这些工具已经可以调用，请直接继续任务"}, f"已准备：{labels}", len(loaded))
 
 
 @tool("recall_result", "找回工具结果", "context", "meta",

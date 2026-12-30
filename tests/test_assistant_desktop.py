@@ -66,26 +66,6 @@ class DesktopEnvironmentTests(unittest.TestCase):
         self.assertEqual(terminal_of("web", {"client": "web"}), "web")
         self.assertEqual(terminal_of(None, None), "web")
 
-    def test_local_content_requires_opt_in_and_scoped_evidence(self):
-        names = {"index_status", "search_content", "find_similar", "read_evidence"}
-        enabled = client_environment({"client": "desktop", "capabilities": ["smart_index"]})
-        self.assertFalse(names.intersection(tools_for(TOOLS, "desktop", DESKTOP)))
-        self.assertFalse(names.intersection(tools_for(TOOLS, "web", enabled)))
-        self.assertLessEqual(names, set(tools_for(TOOLS, "desktop", enabled)))
-        service = object.__new__(AssistantService)
-        service._user_tools = lambda uid: TOOLS
-        state = SimpleNamespace(user_id=1, environment=enabled, channel="web", private=True)
-        self.assertFalse(names.intersection(service._terminal_tools(state)))
-        client = AsyncMock(return_value={"path": "/Other/a.txt", "text": "越界"})
-        ctx = ToolContext(1, 1, "Docs/", Mock(), None, "files", "Docs/", {}, {}, client=client,
-                          environment=enabled, conversation_id="conv")
-        with self.assertRaises(ToolError):
-            asyncio.run(TOOLS["read_evidence"].handler(ctx, {"ref": "r", "reference": "e"}))
-        client.return_value = {"total": 7, "covered": 5, "path": "unexpected", "text": "unexpected"}
-        output = asyncio.run(TOOLS["index_status"].handler(ctx, {}))
-        self.assertEqual(output.result, {"total": 7, "covered_or_partial": 5})
-        self.assertEqual(client.await_args.args[1]["root"], "Docs/")
-
     def test_knowledge_needs_a_selection_and_citations_come_from_verified_files(self):
         names = {"knowledge_search", "knowledge_read", "knowledge_files"}
         enabled = client_environment({"client": "desktop", "capabilities": ["knowledge"]})
@@ -204,7 +184,7 @@ class DesktopEnvironmentTests(unittest.TestCase):
         client.return_value["items"] = [{**entry, "path": "/.tgdrive/private/合同.pdf"}]
         with self.assertRaises(ToolError):
             run("knowledge_files", {})
-        ctx.environment = client_environment({"client": "desktop", "capabilities": ["smart_index"]})
+        ctx.environment = client_environment({"client": "desktop", "capabilities": ["transfers"]})
         with self.assertRaises(ToolError):
             run("knowledge_files", {})
 
@@ -213,7 +193,6 @@ class DesktopEnvironmentTests(unittest.TestCase):
         enabled = client_environment({"client": "desktop", "capabilities": ["local_search"]})
         self.assertFalse(names & set(tools_for(TOOLS, "desktop", DESKTOP)))
         self.assertLessEqual(names, set(tools_for(TOOLS, "desktop", enabled)))
-        self.assertNotIn("search_content", tools_for(TOOLS, "desktop", enabled), "新外壳不再使用先给编号的旧工具")
         service = object.__new__(AssistantService)
         service._user_tools = lambda uid: TOOLS
         state = lambda env, private=False: SimpleNamespace(user_id=1, environment=env, channel="web", private=private)
@@ -468,6 +447,7 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
     def test_desktop_tools_reach_the_model_only_from_the_desktop(self):
         async def run():
             _, user, conversation = await self.ready(["Docs/a.txt"])
+            self.service.config.write_raw("on_demand_tools", 0)
             self.model.replies = [answer("好")]
             await self.send(user, conversation, "你好")
             self.assertFalse(DESKTOP_ONLY & set(self.model.calls[-1]["tools"]))

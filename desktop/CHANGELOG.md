@@ -2,6 +2,15 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.91] - 2026-12-30
+
+适用于 [Tessera 2.43.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.43.0)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。
+
+- 设置里新增「文件助手」。
+- 可以允许文件助手查看指定的本机文件夹：它能看到文件名、大小和修改时间，按你的要求挑选、改名并上传。看不到内容，也不能改动或删除电脑上的文件。
+- 文件助手可以查看文件夹同步的状态和冲突，立即检查、暂停或继续。
+- 可以让同一台电脑上的 Claude、Cursor 等 AI 应用只读访问你的文件和知识库。默认关闭，私密空间不可用。
+
 ## [1.0.0-beta.90] - 2026-12-29
 
 适用于 [Tessera 2.41.2](https://github.com/yangshoulai/tgdrive/releases/tag/v2.41.2)，服务器 2.20.0 及以上也可以使用。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上操作验证。

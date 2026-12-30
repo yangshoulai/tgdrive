@@ -23,9 +23,11 @@ HELP = {
     "library": ("媒体库与歌单", "/docs/files#playlists", "侧栏「媒体库」按音乐、相册、影视、书籍归类普通空间的文件，可用「收录规则」决定哪些文件夹展示。"
                 "音乐页有「专辑」和「歌单」：歌单可以新建、改名、加歌、调整顺序、分享，只记录歌曲位置，不复制文件，歌曲移动或改名后仍在歌单里。"
                 "助手可以查看媒体库、歌单和收藏，新建歌单、改名与增减歌曲（按访问模式确认）；删除歌单、调整顺序与分享在歌单页操作。"),
+    "mcp": ("连接 AI 应用", "/docs/mcp", "Claude、Cursor 等支持 MCP 的应用可以只读访问普通文件，不能修改，也看不到私密空间。同一台电脑上在桌面版「设置 → 文件助手」打开「允许其他 AI 应用读取」，"
+            "复制对应应用的配置，还能检索知识库；其他情况新建只读的访问密钥，地址是 网站地址/api/v1/mcp。claude.ai 网页版暂不支持。"),
     "desktop": ("桌面版", "/docs/desktop", "macOS 与 Windows 应用：文件列表显示仅云端／本机可用／始终保留，右键「保留在本机」完整保存文件或文件夹；"
                 "右键「下载」保存到下载位置（文件夹保持目录结构），拖入窗口上传，任务在后台进行、退出重开后续传；右键「用本机应用打开」，保存修改后可上传为新版本；"
-                "音乐播放器最小化后停靠为窗口底部的播放条，视频在独立窗口播放；Mac 上可用 Touch ID 解锁私密空间；⌘T 新建标签页、⌘W 关闭标签页、右键文件夹「在新标签页中打开」；右键「复制 Tessera 链接」生成 tessera:// 链接，在装有桌面版的电脑上点开即跳到对应位置，网页分享页可「在 Tessera 桌面版中打开」；复制网址后回到应用会提示「从剪贴板离线下载」；⌘, 打开设置；新版本在后台下载，重启或下次退出时自动安装。桌面版的文件助手另外能下载到这台电脑、管理本机存储与传输任务、在应用里播放音乐，上传本机文件时由用户在卡片里选择。"
+                "音乐播放器最小化后停靠为窗口底部的播放条，视频在独立窗口播放；Mac 上可用 Touch ID 解锁私密空间；⌘T 新建标签页、⌘W 关闭标签页、右键文件夹「在新标签页中打开」；右键「复制 Tessera 链接」生成 tessera:// 链接，在装有桌面版的电脑上点开即跳到对应位置，网页分享页可「在 Tessera 桌面版中打开」；复制网址后回到应用会提示「从剪贴板离线下载」；⌘, 打开设置；新版本在后台下载，重启或下次退出时自动安装。桌面版的文件助手另外能下载到这台电脑、管理本机存储与传输任务、在应用里播放音乐，上传本机文件时由用户在卡片里选择，或查看用户在「设置 → 文件助手」允许的本机文件夹（只有文件名，看不到内容）。"
                 "断网时应用照常打开，可以浏览去过的文件夹、打开本机可用的文件，侧栏显示「离线」，连上后自动恢复；离线时的重命名、移动、移到回收站、新建文件夹记在「传输 → 待同步」，联网后按顺序提交，冲突时可重试或放弃。管理功能请在浏览器中使用。"),
     "knowledge": ("知识库与智能索引", "/docs/desktop#knowledge", "桌面版（macOS、Windows）的功能，网页版没有。智能索引在这台电脑上分析文件，之后可以按文档正文、图片里的文字、歌词字幕、录音里的话和图片画面查找；"
                   "在「设置 → 智能索引」点「启用智能索引」，选择文件夹后点「开始分析」，之后在侧栏「智能索引」查找，或按 ⌘K（Windows 为 Ctrl+K）。"
@@ -99,9 +101,9 @@ OPERATING_SYSTEMS = {"Windows", "macOS", "iOS", "Android", "Linux", "ChromeOS", 
 CLIENTS = {"web", "desktop"}
 # 桌面端能力（docs/desktop-client-design.md §7.8）：local_store 本机存储，transfers 传输队列，local_open 用本机应用打开，
 # music 音乐播放器，upload 上传本机文件，fetch 本机下载任务，
-# smart_index 查询本机索引的旧协议（beta.60 及更早的外壳，每次确认、先给编号），local_search 查询本机内容（直接给片段），
+# folder_sync 已开启文件夹同步，local_folders 可以请用户允许查看本机文件夹（preload v68），local_search 查询本机内容（直接给片段），
 # local_search_off 装了智能索引但用户没有打开「查询本机内容」，knowledge 本条消息选用了个人知识库。
-CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload", "fetch", "fetch_batch", "smart_index", "local_search", "local_search_off", "knowledge")
+CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload", "fetch", "fetch_batch", "folder_sync", "local_folders", "local_search", "local_search_off", "knowledge")
 
 
 def client_environment(value: object) -> dict:

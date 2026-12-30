@@ -21,7 +21,7 @@ import { usePrivateAccess } from "./private-session";
 import type { AssistantDockStatus } from "./assistant-hooks";
 import { assistantEnvironment } from "./assistant-environment";
 import { KnowledgeBar, type KnowledgePicker } from "./assistant-knowledge";
-import { AssistantClientContext, type AssistantClient } from "./assistant-client";
+import { AssistantClientContext, AssistantReplyContext, type AssistantClient } from "./assistant-client";
 import { PRIVATE_LABEL, commonFolder, mentionLabel, useMentions } from "./assistant-mentions";
 import { PrivateUnlockDialog } from "./private-unlock";
 import { AssistantComposer, type ComposerHandle } from "./assistant-composer";
@@ -29,6 +29,7 @@ import { recall, recallEntries, type Recall } from "./assistant-recall";
 import { lockAssistantPage, watchAssistantViewport } from "./assistant-layout";
 import { FolderPicker } from "./folders";
 import { playlistsChanged } from "./playlists";
+import { followSubtitleJobs } from "./subtitle-jobs";
 import { useCacheQueue } from "./cache";
 import { cacheStats, cacheSupported, type CacheFile } from "../cache-client";
 import { ShortcutsDialog } from "./dialogs";
@@ -905,6 +906,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     // 保存了歌词或字幕：已打开的播放器重新读取同名文件。
     for (const action of detail.actions) {
       if (action.kind === "save_attachment" && !ACTIVE_ACTION.has(action.status) && known.get(action.id) !== action.status && ACTIVE_ACTION.has(known.get(action.id) ?? "pending")) reloadDetail();
+      if (action.kind === "subtitle" && !ACTIVE_ACTION.has(action.status) && known.get(action.id) !== action.status && action.result?.ok) followSubtitleJobs();
       if (action.kind === "playlist" && !ACTIVE_ACTION.has(action.status) && known.get(action.id) !== action.status) playlistsChanged();
       if (action.kind !== "media" || ACTIVE_ACTION.has(action.status) || known.get(action.id) === action.status || !action.result?.ok) continue;
       for (const path of new Set((action.payload?.samples ?? []).filter(item => item.want !== "cover").map(item => item.path ?? ""))) if (path) api.announceMediaAssets(path);
@@ -1072,6 +1074,8 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
       addFiles([...event.dataTransfer.files]); input.current?.focus(); },
   };
   const dropOverlay = dragging && <div className="assistant-drop" aria-hidden="true"><span><Icon name="paperclip" size={22} />松开以添加为附件</span></div>;
+  // 卡片选择完成后继续对话；引用保持不变，避免每次输入都重绘消息。
+  const [reply] = useState(() => (text: string) => void sendRef.current(text));
   const modelLabel = (id: number | null | undefined) => config.models.find(model => model.id === id)?.label ?? "文件助手";
   // 下载对话的明文留痕；涉及私密的对话锁定时先解锁，解锁后自动继续下载。
   async function exportConversation(item: ai.Conversation, format: ai.ExportFormat) {
@@ -1114,10 +1118,10 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
             if (knowledge?.selected.length && !inPrivatePage) appendSuggestion(text);
             else { setDraft(text); input.current?.focus(); }
           }} />
-          : <PathOpenContext.Provider value={pathActions}>
+          : <PathOpenContext.Provider value={pathActions}><AssistantReplyContext.Provider value={reply}>
             <Thread detail={detail} live={live} liveModel={selectedModel?.label} modelLabel={modelLabel} runId={runId} httpApprovals={httpApprovals}
               onRetry={retryFrom} onReview={focusReview} onActionChanged={reloadDetail} onFilesChanged={onFilesChanged} />
-          </PathOpenContext.Provider>}
+          </AssistantReplyContext.Provider></PathOpenContext.Provider>}
         {reconnecting && <p className="ai-notice" role="status"><Icon name="refresh" size={14} /><span>重新连接中…</span></p>}
       </div>
     </div>

@@ -182,6 +182,7 @@
 .files-view .file-table .data-head .file-checkbox { height: 40px; }
 .shared-table { --cols: minmax(0, 1fr) 80px 88px 72px 104px 76px; }
 .keys-table { --cols: minmax(120px, 1fr) minmax(0, 1.4fr) 90px 110px 76px; }
+.keys-limits { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); font-size: var(--text-xs); font-weight: 400; }
 .users-table { --cols: minmax(160px, 1.2fr) minmax(160px, 1fr) 90px 110px 120px; }
 .cell-note { font-size: var(--text-xs); white-space: nowrap; }
 .objects-table { --cols: minmax(0, 2fr) minmax(80px, .7fr) 88px 90px 110px 44px; }

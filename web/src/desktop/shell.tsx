@@ -135,7 +135,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   useEffect(()=>{ if (!indexOn) setExcerpt(undefined); },[indexOn]);
   const knowledge = useKnowledge(session, indexOn, section === "knowledge" || assistantVisible);
   const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void upload.begin(files, target), indexOn ? indexAccess : undefined,
-    knowledge.on ? knowledge.list?.bases.filter(base => knowledge.selected.includes(base.id)) : undefined, knowledge.only && !!assistant.config?.knowledge_only, knowledge.question?.focus);
+    knowledge.on ? knowledge.list?.bases.filter(base => knowledge.selected.includes(base.id)) : undefined, knowledge.only && !!assistant.config?.knowledge_only, knowledge.question?.focus, syncSetting === true);
   usePlayerBridge();
   useEffect(() => onVideoSample?.(value => deliverVideoSample(value)), []);
   usePlaybackCapture(session, indexOn);

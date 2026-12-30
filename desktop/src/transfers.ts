@@ -12,6 +12,8 @@ import type { TransferConfig } from "./config.js";
 import type { Upstream } from "./engine/keys.js";
 import { directoryUnder } from "./local-paths.js";
 import { checkAssistantOpen, normalPath, verifiedFiles } from "./assistant-access.js";
+import { AssistantFolders, type FolderFilter } from "./assistant-folders.js";
+import { contentType } from "./content-types.js";
 import { OpenManager } from "./open.js";
 import type { Protection } from "./open-storage.js";
 import type { LocalStore } from "./store.js";
@@ -38,6 +40,8 @@ type Options = {
   log: (level: "warn" | "error", detail: string) => void;
   profile: string; openRoot: string; editProtection: Protection; downloadsDefault: string; upstream: Upstream; session: Session;
   config: () => TransferConfig; save: (next: TransferConfig) => void; connections: () => number; store: () => LocalStore | null;
+  /** 允许助手查看的本机文件夹：不能选择的位置，以及系统的文件夹选择窗口（取消时为 null）。 */
+  protectedPaths: () => string[]; home: string; chooseFolder: (event: IpcMainInvokeEvent) => Promise<string | null>;
   window: () => BrowserWindow | null; showWindow: () => void; fromDesktop: (event: IpcMainInvokeEvent) => boolean;
   /** 通知设置（§6）：transfers 完成、failures 失败、changes 本机修改待上传、offline 下载任务完成。 */
   notifyAllowed?: (kind: "transfers" | "failures" | "changes" | "offline") => boolean;
@@ -71,6 +75,7 @@ export class Transfers {
   readonly opens: OpenManager;
   readonly fetches: FetchQueue;
   private readonly magnets: MagnetManager;
+  private readonly folders: AssistantFolders;
   private history?: { worker: Worker; rpc: Channel; idle?: NodeJS.Timeout; busy: number };
   private readonly browser = new Map<string, BrowserDownload>();
   private blocker: number | null = null;
@@ -96,6 +101,7 @@ export class Transfers {
   }
 
   constructor(private readonly options: Options) {
+    this.folders = new AssistantFolders({ file: path.join(options.profile, "assistant-folders.json"), home: options.home, protectedPaths: options.protectedPaths });
     this.downloads = new DownloadQueue({
       db: path.join(options.profile, "transfers.sqlite"), upstream: options.upstream,
       settings: () => ({ connections: options.connections(), limit: options.config().downloadLimitKiB * 1024, filesAtOnce: 3 }),
@@ -509,6 +515,30 @@ export class Transfers {
       case "reveal":
         if (!args.task_id) { run("transfer:reveal"); return { shown: "folder" }; }
         break;
+      // 允许助手查看的本机文件夹（§7.12）。选择与移除只由用户在卡片或设置窗口里点击，助手的客户端工具不会发出这两个操作。
+      case "folders": return this.folders.list(args.full === true);
+      case "folder_choose": {
+        const picked = await this.options.chooseFolder(event);
+        check();
+        return picked ? this.folders.add(picked) : null;
+      }
+      case "folder_remove": this.folders.remove(args.id); return this.folders.list(true);
+      case "folder_scan": {
+        const { sort, descending, offset, limit } = args;
+        return this.folders.scan(args.id, (args.filter ?? {}) as FolderFilter, {
+          sort: sort === "size" || sort === "modified" ? sort : "name", descending: descending === true,
+          offset: Number.isSafeInteger(offset) && Number(offset) > 0 ? Number(offset) : 0,
+          limit: Number.isSafeInteger(limit) ? Math.min(1000, Math.max(1, Number(limit))) : 200 }, account.current);
+      }
+      case "folder_check": return this.folders.resolve(args.id, args.files).map(({ path: file, size, modified }) => ({ path: file, size, modified }));
+      case "folder_upload": {
+        const target = args.target, items = Array.isArray(args.items) ? args.items as { from?: unknown; path?: unknown }[] : [];
+        if (!normalPath(target) || target && !target.endsWith("/") || !items.length || items.length > 1000
+          || !items.every(item => normalPath(item?.path, target) && item.path && !item.path.endsWith("/"))) throw new Error("上传位置不正确");
+        const files = this.folders.resolve(args.id, items.map(item => item.from));
+        await run("upload:add", { items: files.map((file, index) => ({ local: file.local, path: items[index].path, type: contentType(file.path) })), destination: target });
+        return { ok: files.length };
+      }
       case "status": case "control": break;
       default: throw new Error("不支持此操作");
     }

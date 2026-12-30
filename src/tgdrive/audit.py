@@ -88,7 +88,7 @@ class AuditLog:
             "media.providers.update": {"enabled", "configured", "error"},
             "assistant.attachment.save": {"bytes", "error"},
             "client.grant": {"bucket_id", "perms", "error"},
-            "key.create": {"error"},
+            "key.create": {"perms", "error"},
         }
         if action in ("object.public", "share.save", "assistant.attachment.save", "archive.extract", "archive.compress", "media.save", "media.edit", "subtitle.translate"):
             target = None

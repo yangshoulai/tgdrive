@@ -1,12 +1,13 @@
 /** 设置窗口的分区目录与搜索。 */
 import { type IconName } from "../ui";
-import { biometricLabel, biometricLogin, folderSync, smartIndex, type AppSettings } from "./native";
+import { assistantFolders, biometricLabel, biometricLogin, folderSync, smartIndex, type AppSettings } from "./native";
 
 export const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; icon: IconName }[] }[] = [
   { label: "这台电脑", items: [
     { key: "general", label: "通用", icon: "settings" },
     { key: "appearance", label: "外观", icon: "palette" },
     { key: "notifications", label: "通知", icon: "bell" },
+    ...(assistantFolders ? [{ key: "assistant", label: "文件助手", icon: "sparkle" as const }] : []),
     ...(smartIndex ? [{key:"index", label:"智能索引",icon:"search" as const}] : []),
     ...(folderSync ? [{ key: "sync", label: "文件夹同步", icon: "refresh" as const }] : []),
     { key: "storage", label: "本机存储", icon: "hardDrive" },
@@ -31,6 +32,7 @@ const SEARCH_ITEMS: Record<string, [string, string?][]> = {
   general: [["关闭窗口时", "托盘 菜单栏 退出"], ["开机时启动", "自启动"], ["在状态栏显示 CPU 和内存占用", "资源用量"], ["提示下载剪贴板中的链接", "复制"]],
   appearance: [["主题", "深色 浅色 暗色 系统"], ["列表密度", "紧凑 行高"]],
   notifications: [["文件传输完成"], ["下载任务完成"], ["任务失败"], ["本机修改待上传"], ["文件助手"]],
+  assistant: [["允许查看的本机文件夹", "授权 权限 目录 电脑"], ["允许其他 AI 应用读取", "MCP Claude Cursor 知识库 连接"]],
   index: [["分析范围", "文件夹 搜索 正文"],["中文搜图", "模型 相似图片"],["资源限制", "线程 电池"],["运行诊断","索引 核对 检索 重试 耗时"] as [string,string]],
   sync: [["启用文件夹同步", "双向 备份 电脑之间 目录"]],
   storage: [["预览时自动保存", "缓存 离线"], ["私密文件也保存到本机"], ["最多占用", "容量 上限"], ["下载连接数", "并发 分片"], ["存储位置", "搬移 路径"]],

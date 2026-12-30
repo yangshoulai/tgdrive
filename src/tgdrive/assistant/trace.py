@@ -167,6 +167,16 @@ class TraceStore:
         found = self.messages(conversation_id, after=seq - 1, limit=1)
         return found[0] if found and found[0]["seq"] == seq else None
 
+    def recent_use(self, conversation_id: str, *, messages: int = 3) -> tuple[list[str], set[str], bool]:
+        """用户最近几条消息的文字、对话近期用过的工具名，以及最近消息里有没有附件（工具按需加载据此提前准备）。"""
+        rows = self.metadata.db.execute("SELECT seq,body FROM assistant_messages WHERE conversation_id=? AND role='user' ORDER BY seq DESC LIMIT ?",
+                                        (conversation_id, messages)).fetchall()
+        bodies = [self._open(row["body"], f"assistant:{conversation_id}:{row['seq']}") for row in rows]
+        used = {row[0] for row in self.metadata.db.execute(
+            "SELECT DISTINCT tool_name FROM (SELECT tool_name FROM assistant_messages WHERE conversation_id=? AND role='tool' "
+            "ORDER BY seq DESC LIMIT 60)", (conversation_id,)) if row[0]}
+        return [str(body.get("text") or "") for body in bodies], used, any(body.get("attachments") for body in bodies)
+
     def first_user_message(self, conversation_id: str, run_id: str) -> dict | None:
         """从本对话恢复计划的原始请求，只读取一条用户消息，兼容没有原话引用的旧摘要。"""
         row = self.metadata.db.execute(

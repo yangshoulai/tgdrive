@@ -34,7 +34,7 @@ KINDS = {
     "restore": "从回收站恢复", "purge": "彻底删除", "unshare": "取消公开", "share": "公开分享", "downloads": "离线下载",
     "download_control": "下载任务操作", "save_attachment": "保存附件", "move_out": "移出私密空间", "move_in": "移入私密空间",
     "media": "完善媒体信息", "text": "编辑文本文件", "copy": "复制", "extract": "解压", "compress": "压缩",
-    "playlist": "整理歌单",
+    "playlist": "整理歌单", "subtitle": "翻译字幕",
 }
 MEDIA_LABELS = {"info": "信息", "cover": "封面", "lyrics": "歌词", "subtitle": "字幕"}
 MOVE_KINDS = ("rename", "move", "organize")
@@ -205,7 +205,7 @@ class ActionExecutor:
             return None
         undo: dict[str, list] = {"moves": [], "trash": [], "mkdir": [], "unshare": [], "created": []}
         items = payload.get("items", [])
-        share = share_options(payload, confirm) if kind == "share" else {}
+        share = share_options(payload, confirm) if kind == "share" else payload.get("options") or {} if kind == "subtitle" else {}
         if kind == "downloads":
             await self._downloads(user_id, scope_root, payload, progress, on_progress, authorized,
                                   scope if scope_root.startswith(PRIVATE_PREFIX) else None)
@@ -469,6 +469,13 @@ class ActionExecutor:
                 undo["moves"].append([target, source, {"etag": row["etag"], "modified_at": row["modified_at"]} if row else {}])
             else:
                 undo["moves"].append([target, source, {"directory_version": directory_version(self.db, bucket_id, target)[0]}])
+        elif kind == "subtitle":
+            reason = self._check_source(bucket_id, scope_root, item, item["path"])
+            if reason:
+                progress.skip(display(item["path"]), reason)
+                return
+            await self.subtitles.create(user_id, scope, item["path"], {"asset": item["asset"], "terms": share.get("terms")}, resume=True)
+            progress.ok += 1
         elif kind == "copy":
             await self._copy(bucket_id, scope_root, scope, item, progress, undo)
         elif kind in ("extract", "compress"):

@@ -12,11 +12,11 @@ import { attachmentContentUrl, type BrowserEvent } from "../assistant-api";
 import type { AssistantClient } from "../user/assistant-client";
 import { Button, Icon, downloadFile, formatBytes, toast, type IconName } from "../ui";
 import type { PlaybackMode } from "../preview-playlist";
-import { smartIndex, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
+import { folderSync, assistantFolders, smartIndex, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
 
 type Invoke = <T = Record<string, unknown>>(op: string, args: Record<string, unknown>) => Promise<T>;
 type Item = { path: string; etag?: string | null; size?: number; folder?: boolean };
-type Navigate = (section: "storage" | "uploads" | "downloads", prefix?: string) => void;
+type Navigate = (section: "storage" | "uploads" | "downloads" | "sync", prefix?: string) => void;
 /** 上传本机文件：交给外壳的上传流程（同名时询问），target 是云端目录。 */
 type Upload = (files: FileList, target: string) => void;
 
@@ -28,11 +28,13 @@ export const CAPABILITIES = [
   ...(musicWindow ? ["music"] : []),
   "upload",
   ...(assistantLocal && localFetch ? ["fetch", "fetch_batch"] : []),
+  ...(assistantLocal && assistantFolders ? ["local_folders"] : []),
 ];
 
 /** 助手面板收起后仍可执行：只涉及本机存储、传输与播放，不操作页面；查询本机内容的授权随面板收起撤销，不在此列。 */
 const BACKGROUND = new Set(["ui_cache_status", "ui_cache_files", "ui_clear_cache", "ui_download", "ui_generate_thumbnails", "transfer_status", "transfer_control",
-  "local_fetch_parse", "local_fetch_add", "local_fetch_status", "music_play", "music_control"]);
+  "local_fetch_parse", "local_fetch_add", "local_fetch_status", "music_play", "music_control",
+  "local_folders", "local_folder_scan", "local_folder_check", "local_folder_upload", "sync_list", "sync_detail", "sync_control"]);
 
 const baseName = (path: string) => path.replace(/\/$/, "").split("/").pop() || path;
 const display = (path: string) => "/" + path.replace(/^\//, "");
@@ -223,8 +225,32 @@ async function fetchStatus(invoke: Invoke, args: Record<string, unknown>) {
   })) };
 }
 
+/** 允许助手查看的本机文件夹（§7.12）：主进程只返回编号、名称与文件夹内的相对路径。 */
+async function folderUpload(invoke: Invoke, args: Record<string, unknown>) {
+  const list = (Array.isArray(args.items) ? args.items : []) as { from: string; path: string }[];
+  const { ok } = await invoke<{ ok: number }>("folder_upload", { id: args.folder, target: args.target, items: list.map(({ from, path }) => ({ from, path })) });
+  return { ok, skipped: 0, note: "已加入上传队列，在「传输」页可以查看进度" };
+}
+
+/** 文件夹同步：只交出名称与云端位置，不带本机完整路径；处理冲突与确认删除只在「同步」页进行。 */
+async function syncTool(name: string, args: Record<string, unknown>) {
+  if (!folderSync) throw new Error("这台电脑不能使用文件夹同步");
+  if (name === "sync_list") {
+    const pairs = await folderSync.list();
+    return { pairs: pairs?.map(({ local, rules, ...pair }) => ({ ...pair, name: local.replace(/\\/g, "/").replace(/\/$/, "").split("/").pop() || local })) ?? null };
+  }
+  if (name === "sync_detail") {
+    const { issues, conflicts, held, activity } = await folderSync.detail(String(args.id));
+    const side = (value: typeof held.local) => value && { count: value.count, paths: value.paths.slice(0, 10) };
+    return { issues: issues.slice(0, 50), conflicts: conflicts.slice(0, 30), held: { local: side(held.local), remote: side(held.remote) }, activity: activity.slice(0, 20) };
+  }
+  const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
+  for (const id of ids) await (args.action === "now" ? folderSync.now(id) : folderSync.pause(id, args.action === "pause"));
+  return { ok: ids.length };
+}
+
 /** 桌面界面的助手客户端。section、navigate 与 upload 通过 ref 读取最新值，客户端对象本身保持不变。 */
-export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload, indexAccess: boolean | undefined = undefined, knowledge: Base[] = [], only=false, focus?:Focus[]): AssistantClient {
+export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload, indexAccess: boolean | undefined = undefined, knowledge: Base[] = [], only=false, focus?:Focus[], syncOn=false): AssistantClient {
   const current = useRef({ section, navigate, upload, indexAccess });
   current.current = { section, navigate, upload, indexAccess };
   const { csrf_token: csrf, bucket_id: bucket } = session;
@@ -244,7 +270,7 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
   };
   const useBases = !!smartIndex && knowledge.length > 0;
   return useMemo<AssistantClient>(() => ({
-    environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(!smartIndex || indexAccess === undefined ? [] : indexAccess ? ["local_search"] : ["local_search_off"]), ...(useBases ? ["knowledge"] : [])], knowledge_only:useBases && only },
+    environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(syncOn && folderSync ? ["folder_sync"] : []), ...(!smartIndex || indexAccess === undefined ? [] : indexAccess ? ["local_search"] : ["local_search_off"]), ...(useBases ? ["knowledge"] : [])], knowledge_only:useBases && only },
     background: BACKGROUND,
     captureRun: () => runs.capture(focus),
     knowledgeOutcome(run,seq,verified) {
@@ -267,7 +293,7 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
       signal?.throwIfAborted();
       const { section: now, navigate: go } = current.current;
       switch (name) {
-        case "index_status": case "search_content": case "read_evidence": case "find_similar": case "local_search": case "local_similar":
+        case "local_search": case "local_similar":
           if (!current.current.indexAccess || !indexAccess || !smartIndex || !bucket || now==="private") throw new Error("本次未允许检索本机内容");
           return smartIndex({csrf,bucket,op:"assistant",value:{...args,name}}).then(result=>{
             check(); signal?.throwIfAborted();
@@ -287,8 +313,10 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
           // 桌面独有的页面：网页实现只认识文件页，这里报告页面名称（服务端按名称显示）。
           if (now === "storage") return Promise.resolve({ view: "storage" });
           if (now === "uploads") return Promise.resolve({ view: "transfers" });
+          if (now === "sync") return Promise.resolve({ view: "sync" });
           return undefined;
         case "ui_navigate":
+          if (args.view === "sync") { if (!syncOn) throw new Error("还没有开启文件夹同步，可在「设置 → 文件夹同步」里开启"); go("sync"); return Promise.resolve({ ok: true }); }
           if (args.view === "storage" || args.view === "transfers") { go(args.view === "storage" ? "storage" : "uploads"); return Promise.resolve({ ok: true }); }
           return undefined;
         case "ui_cache_status": return cacheStatus(invoke, args);
@@ -303,13 +331,18 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
         case "local_reveal": return invoke("reveal", args);
         case "music_play": return musicPlay(args, () => { check(); signal?.throwIfAborted(); });
         case "music_control": return musicControl(args, () => { check(); signal?.throwIfAborted(); });
+        case "local_folders": return invoke("folders", {}).then(folders => ({ folders }));
+        case "local_folder_scan": return invoke("folder_scan", args);
+        case "local_folder_check": return invoke("folder_check", args).then(files => ({ files }));
+        case "local_folder_upload": return folderUpload(invoke, args);
+        case "sync_list": case "sync_detail": case "sync_control": return syncTool(name, args);
         case "local_fetch_parse": return fetchParse(invoke, args);
         case "local_fetch_add": return fetchAdd(invoke, args, signal);
         case "local_fetch_status": return fetchStatus(invoke, args);
         default: return undefined;
       }
     },
-    card(event: BrowserEvent): ReactNode | undefined {
+    card(event: BrowserEvent, reply): ReactNode | undefined {
       const go = (prefix?: string) => current.current.navigate("uploads", prefix);
       if (event.action === "download" && transfers && !event.private) return <DownloadCard invoke={invoke} event={event} onOpen={() => go()} />;
       if (event.action === "cache" || event.action === "uncache") return <LocalCard invoke={invoke} event={event} onOpen={() => current.current.navigate("storage")} />;
@@ -317,14 +350,18 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
       if (event.action === "copy") return <CopyCard event={event} />;
       if (event.action === "local_fetch" && localFetch) return <FetchCard invoke={invoke} event={event} onOpen={() => current.current.navigate("downloads")} />;
       if (event.action === "upload") return <UploadCard event={event} onUpload={(files, target) => { check(); current.current.upload(files, target); }} onOpen={() => go()} />;
+      if (event.action === "folder_request" && assistantFolders) return <FolderRequestCard invoke={invoke} event={event} reply={reply} />;
+      if (event.action === "folder_upload" && assistantFolders) return <FolderUploadCard invoke={invoke} event={event} onOpen={() => go()} />;
       return undefined;
     },
-  }), [csrf, bucket, indexAccess, useBases, runs, only, focus]);
+  }), [csrf, bucket, indexAccess, useBases, runs, only, focus, syncOn]);
 }
 
 /* ---------- 卡片：点击即确认，执行后显示结果 ---------- */
 
 type Phase = "idle" | "busy" | "done" | "error";
+/** 用户在系统窗口里点了取消：回到原样，不当成失败。 */
+const CANCELLED = Symbol("cancelled");
 
 function usePhase() {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -334,7 +371,7 @@ function usePhase() {
   const run = async (task: () => Promise<unknown>) => {
     if (phase === "busy") return;
     setPhase("busy"); setError("");
-    try { await task(); if (alive.current) setPhase("done"); }
+    try { const kept = await task(); if (alive.current) setPhase(kept === CANCELLED ? "idle" : "done"); }
     catch (reason) { if (alive.current) { setError(api.errorMessage(reason, "操作失败")); setPhase("error"); } }
   };
   return { phase, error, run };
@@ -417,6 +454,38 @@ function UploadCard({ event, onUpload, onOpen }: { event: Extract<BrowserEvent, 
         onChange={change => { chosen(change.target.files); change.target.value = ""; }} />
       {count ? <Button size="sm" icon="arrowRight" onClick={onOpen}>查看传输</Button>
         : <Button size="sm" variant="primary" icon="upload" onClick={() => input.current?.click()}>{folder ? "选择文件夹" : "选择文件"}</Button>}</>} />;
+}
+
+function FolderRequestCard({ invoke, event, reply }: { invoke: Invoke; event: Extract<BrowserEvent, { action: "folder_request" }>; reply: (text: string) => void }) {
+  const { phase, error, run } = usePhase();
+  const [name, setName] = useState("");
+  const choose = () => run(async () => {
+    const picked = await invoke<{ id: string; name: string } | null>("folder_choose", {});
+    if (!picked) return CANCELLED;
+    setName(picked.name);
+    reply(`已允许查看本机文件夹「${picked.name}」，请继续。`);
+  });
+  return <Card icon="folder" title={event.reason || "选择助手可以查看的本机文件夹"} error={error}
+    subtitle="助手会看到文件名、大小和修改时间，看不到内容，也不能改动或删除"
+    foot={<><span>{phase === "done" ? `已允许查看「${name}」` : "可以随时在「设置 → 文件助手」里移除"}</span>
+      {phase !== "done" && <Button size="sm" variant="primary" icon="folder" loading={phase === "busy"} onClick={() => void choose()}>选择文件夹</Button>}</>} />;
+}
+
+function FolderUploadCard({ invoke, event, onOpen }: { invoke: Invoke; event: Extract<BrowserEvent, { action: "folder_upload" }>; onOpen: () => void }) {
+  const { phase, error, run } = usePhase();
+  const [all, setAll] = useState(false);
+  const total = event.items.length, shown = all ? event.items : event.items.slice(0, 5);
+  return <Card icon="upload" title={total === 1 ? `上传 ${baseName(event.items[0].from)}` : `上传 ${total} 个文件`} error={error}
+    subtitle={`${formatBytes(event.size)} · 从本机「${event.folder_name}」到 ${display(event.target)}`}
+    foot={<><span>{phase === "done" ? "已加入上传队列" : "电脑上的原文件不变"}</span>
+      {phase === "done" ? <Button size="sm" icon="arrowRight" onClick={onOpen}>查看传输</Button>
+        : <Button size="sm" variant="primary" icon="upload" loading={phase === "busy"} onClick={() => void run(() => folderUpload(invoke, event as unknown as Record<string, unknown>))}>上传</Button>}</>}>
+    <ul className="ai-list">{shown.map(item => {
+      const to = item.path.slice(event.target.length);
+      return <li key={item.path}><Icon name="file" size={13} /><span className="cell-truncate" title={`${item.from} → ${display(item.path)}`}>{item.from}{to !== item.from && to !== baseName(item.from) ? ` → ${to}` : ""}</span></li>;
+    })}</ul>
+    {total > 5 && <button type="button" className="ai-link" onClick={() => setAll(value => !value)}>{all ? "收起" : `查看全部 ${total} 个`}</button>}
+  </Card>;
 }
 
 function FetchCard({ invoke, event, onOpen }: { invoke: Invoke; event: Extract<BrowserEvent, { action: "local_fetch" }>; onOpen: () => void }) {

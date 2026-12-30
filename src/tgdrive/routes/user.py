@@ -11,6 +11,7 @@ from ..errors import NotFoundError
 from ..extract import MAX_VOLUMES
 from ..file_drop import FileDrops
 from ..inbox import inbox_state
+from ..mcp import Access, tool_list, valid_zone
 from ..objects import PRIVATE_PREFIX
 from ..work import background_limit
 from .common import SharePasswordRequired
@@ -138,6 +139,15 @@ class UserRoutes:
                          "read_concurrency": reads, "cache_concurrency": background_limit(reads),
                          # diagnostics：管理员是否开放本机缓存与离线下载的诊断弹窗。
                          "diagnostics": effective.get("diagnostics", True)}, {"Cache-Control": "no-store"}
+        if route.startswith("/mcp/") and not private:
+            # 桌面应用把同一组只读工具提供给这台电脑上的其他 AI 应用（mcp.py）；是否开启由用户在桌面设置里决定。
+            session = user._session(token, csrf=csrf, mutation=method != "GET")
+            account = user.accounts.account_for_session(session)
+            if route == "/mcp/tools" and method == "GET":
+                return 200, {"tools": tool_list()}, {}
+            if route == "/mcp/call" and method == "POST" and account.bucket_id is not None:
+                return 200, await self.mcp.call(Access(f"user:{account.id}", account.bucket_id, "", account.id), payload.get("name"),
+                                                payload.get("arguments", {}), valid_zone(payload.get("timezone"))), {"Cache-Control": "no-store"}
         if route.startswith("/assistant/") and self.assistant is not None:
             return await self._assistant_user(method, route[len("/assistant"):], query, payload, token, csrf,
                                               origin=origin, ip=ip)
@@ -460,7 +470,7 @@ class UserRoutes:
             return 200, await user.alist_clients(token, limit=int(query["limit"][0]) if "limit" in query else None,
                 cursor=int(query.get("cursor", ["0"])[0])), {}
         if method == "POST" and route == "/clients":
-            return 201, user.create_client(token, csrf, payload["name"]), {}
+            return 201, user.create_client(token, csrf, payload["name"], payload.get("perms", "rw"), payload.get("prefix", "")), {}
         if method == "POST" and route == "/client-keys/disable":
             user.disable_client_key(token, csrf, payload["access_key_id"])
             return 204, None, {}

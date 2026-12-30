@@ -72,6 +72,8 @@ SETTINGS: dict[str, tuple[int, int, int]] = {
     # 完全访问下是否自动执行公开分享（不含要求访问密码的分享）与彻底删除；0 为仍需确认。
     "full_auto_share": (0, 0, 1),
     "full_auto_purge": (0, 0, 1),
+    # 工具按需加载（§60）；0 为每次都带上全部工具。
+    "on_demand_tools": (1, 0, 1),
 }
 
 DRAWING_NOTICE = ("启用 AI 绘图后，生成图片会将绘图指令发送给管理员配置的绘图渠道，编辑时还会发送指定的原图。"

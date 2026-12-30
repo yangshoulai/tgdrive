@@ -125,7 +125,7 @@ class AuditRoutes:
             detail = {"quota_bytes": payload.get("quota_bytes")}
         elif action == "key.create":
             target = (result or {}).get("access_key_id") if ok else None
-            detail = {}
+            detail = {"perms": payload["perms"]} if payload.get("perms") in ("ro", "rw") else {}  # 文件夹范围属于用户信息，不记录
         elif action in ("key.disable", "key.delete"):
             target = payload.get("access_key_id")
         elif action == "client.grant":

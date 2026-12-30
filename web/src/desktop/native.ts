@@ -152,9 +152,13 @@ type Bridge = {
   onIndexUpdated: (fn:()=>void) => ()=>void;
   onIndexReset: (fn:()=>void) => ()=>void;
   assistantLocal: (request: { csrf: string; bucket: number; op: string; args: Record<string, unknown> }) => Promise<unknown>;
+  /** 供其他 AI 应用读取的本机服务（v68）；只能在设置窗口里调用，没有登录时 state 为 null。 */
+  mcp?: { state: () => Promise<McpState | null>; save: (change: { enabled?: boolean; files?: boolean; knowledge?: boolean; renew?: boolean }) => Promise<McpState> };
   store: StoreBridge;
   transfers: TransferBridge;
 };
+export type McpState = { enabled: boolean; files: boolean; knowledge: boolean; token: string; url: string; running: boolean; error: string | null;
+  /** 只支持启动程序的应用使用的转发脚本。 */ command: string; args: string[]; used: { at: number; name: string } | null; /** 允许使用的知识库数量。 */ bases: number };
 
 /** 传输（docs/desktop-client-design.md §7.4）。 */
 export type TransferStatus = "listing" | "queued" | "running" | "paused" | "done" | "failed";
@@ -305,6 +309,8 @@ export const MIN_SHELL_VERSION = 65;
 export const MIN_SHELL_RELEASE = "1.0.0-beta.71";
 /** v66：智能索引直接读取同步文件夹里的文件，本机图片上限从 32 MB 放宽到 64 MB。 */
 export const indexesSynced = Boolean(bridge && bridge.version >= 66);
+/** v68：允许文件助手查看指定的本机文件夹（assistantLocal 的 folder_* 操作）。 */
+export const assistantFolders = Boolean(bridge && bridge.version >= 68);
 export const shellOutdated = Boolean(bridge && bridge.version < MIN_SHELL_VERSION);
 export const platform: "mac" | "win" | "other" = bridge?.platform === "darwin" ? "mac" : bridge?.platform === "win32" ? "win" : /Mac/.test(navigator.platform) ? "mac" : "other";
 export const isMac = platform === "mac";
@@ -683,6 +689,7 @@ type SyncBridge = {
 export const folderSync: SyncBridge | null = bridge ? wrapErrors(bridge.folderSync) : null;
 /** 多账号切换；旧外壳没有入口。 */
 export const accountStore: AccountBridge | null = bridge ? wrapErrors(bridge.accounts) : null;
+export const mcpService = bridge?.mcp ? wrapErrors(bridge.mcp) : null;
 export const localStore: StoreBridge | null = bridge ? wrapErrors(bridge.store) : null;
 
 /** 传输；没有时界面退回浏览器下载。 */

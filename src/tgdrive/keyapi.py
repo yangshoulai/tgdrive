@@ -17,6 +17,7 @@ from .api import UserApi, apply_share, normalize_user_path
 from .authn import AuthenticationError
 from .errors import NotFoundError
 from .inbox import InboxState, inbox_destination
+from .mcp import Access
 from .objects import ObjectService, Scope
 from .s3.auth import ClientAuthStore, ClientGrant
 
@@ -81,6 +82,13 @@ class KeyApi:
             raise PermissionError("该密钥无权" + ("写入" if write else "读取") + "这个路径")
         grant = max(grants, key=lambda item: len(item.prefix))
         return Scope(bucket_id, grant.prefix, grant.perms)
+
+    def mcp_access(self, principal: KeyPrincipal) -> Access:
+        """MCP 端点的可读范围。工具一次只处理一个范围，授权多处的密钥请用户另建一个。"""
+        grants = self.clients.client_grants(principal.client_id)
+        if len(grants) != 1:
+            raise PermissionError("这个访问密钥没有授权，或授权了多个位置，不能用于 MCP。请新建一个访问密钥")
+        return Access(f"key:{principal.client_id}", grants[0].bucket_id, grants[0].prefix)
 
     def _readable(self, principal: KeyPrincipal, bucket_id: int) -> list[ClientGrant]:
         return self.clients.grants(principal.client_id, bucket_id)

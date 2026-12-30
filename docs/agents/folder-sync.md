@@ -30,3 +30,4 @@
 - 预览经 `synced-files.ts` 直接读取同步文件夹里的原件（设计 §16），同样由 `SyncHost.locate` 核对版本；对不上时返回 `null`，交给引擎处理，不要报错。回归：`desktop/test/synced-files.test.mjs`。
 - 智能索引经 `SyncHost.locate` 读取同步文件夹里的原件：只返回基线确认过、之后没有动过的文件，只读。改基线的写入时机或 `Stamp` 的含义时要同时看 `desktop/src/indexing/originals.ts` 与 `desktop/test/synced-index.test.mjs`。
 - 同步下载先用本机存储里同一版本的完整副本（`engine.ts` 的 `fromLocal`），「始终保留」、下载到文件夹和用本机应用打开先用同步文件夹的原件（`SyncedFiles.copy`），设计 §18。副本必须过指纹核对才能放进同步文件夹；新增读取原文件的途径也要先看这两处，不要直接下载。回归：`desktop/test/local-reuse.test.mjs`，随机双机测试也会混入残缺和损坏的副本。
+- 文件助手的 `sync_status`、`sync_control`（`src/tgdrive/assistant/desktop_tools.py`）只读状态、立即检查、暂停与继续，不能处理冲突或确认删除。改动 `SyncPair`、`SyncDetail` 的字段时一起更新，回归见 `tests/test_assistant_desktop_tools.py`。

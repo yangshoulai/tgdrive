@@ -315,13 +315,14 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         service._validate = Mock()
         service._acquire, service._title, service._attach_images = AsyncMock(), AsyncMock(), AsyncMock()
         service._background = set()
-        service._release = Mock()
+        service._release, service.subtitles = Mock(), None
         service._context = AsyncMock(return_value=([], 0, 0, False))
         service._model_call = AsyncMock(side_effect=replies)
         service.channels = Mock()
         service.channels.model.return_value = {"id": 1, "channel_id": 1, "context_window": 1000000, "max_output": 1000}
         service.channels.vision.return_value = False
         service.config = Mock()
+        service.config.setting.return_value = 0
         service.config.limits.return_value = {name: rule[0] for name, rule in LIMITS.items()}
         service.objects, service.guard, service.attachments, service.settings = Mock(), Mock(), Mock(), Mock()
         service.objects.metadata.db.execute.return_value.fetchone.return_value = None

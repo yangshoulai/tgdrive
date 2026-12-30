@@ -18,7 +18,7 @@ import { FolderPicker } from "./folders";
 import { diffLines, diffParts } from "../text-diff";
 import { passkeyUnavailable, privatePasskeyAssertion } from "../passkeys";
 import { useCacheQueue } from "./cache";
-import { AssistantClientContext } from "./assistant-client";
+import { AssistantClientContext, AssistantReplyContext } from "./assistant-client";
 import { TurnSources, CitationChip, CitationContext, citationPlain, citationSource, isCitation, useCitations, useRepeatedCites } from "./assistant-knowledge";
 import { cacheFileId, cacheStats, cacheSupported } from "../cache-client";
 import { Notice as InlineNotice, ButtonLink, AssistantMark, Badge, shortcutLabel, type AssistantMarkState, Button, Checkbox, Icon, Modal, Progress, SkeletonRows, copyText, formatBytes, formatDateTime, toast, type IconName, type Tone } from "../ui";
@@ -869,13 +869,17 @@ export function ScopeCard({ event, action, onScope }: { event: Extract<ai.ToolEv
 function BrowserCard({ event }: { event: ai.BrowserEvent }) {
   const [done, setDone] = useState(false);
   const client = useContext(AssistantClientContext);
-  const custom = client?.card?.(event);
+  const reply = useContext(AssistantReplyContext);
+  const custom = client?.card?.(event, reply);
   if (custom) return <>{custom}</>;
   if (event.action === "local_open") return <section className="ai-card ai-browser">
     <CardHead icon="external" title={`用本机应用打开 ${baseName(event.path)}`} subtitle="需要在 Tessera 桌面应用中打开这个对话" />
   </section>;
   if (event.action === "upload") return <section className="ai-card ai-browser">
     <CardHead icon="upload" title={event.title || `上传到 ${display(event.target)}`} subtitle="需要在 Tessera 桌面应用中打开这个对话" />
+  </section>;
+  if (event.action === "folder_request" || event.action === "folder_upload") return <section className="ai-card ai-browser">
+    <CardHead icon="folder" title={event.action === "folder_request" ? "选择本机文件夹" : `上传 ${event.items.length} 个本机文件`} subtitle="需要在 Tessera 桌面应用中打开这个对话" />
   </section>;
   if (event.action === "local_fetch") return <section className="ai-card ai-browser">
     <CardHead icon="download" title={`本机下载 ${event.items.length} 个文件`} subtitle="需要在 Tessera 桌面应用中打开这个对话" />
@@ -1045,7 +1049,7 @@ function ShareBrowserCard({ event }: { event: Extract<ai.BrowserEvent, { action:
 
 const ACTION_ICONS: Record<string, IconName> = { rename: "edit", move: "move", organize: "folder", mkdir: "folderPlus", trash: "trash",
   restore: "restore", purge: "trash", unshare: "link", share: "link", downloads: "download", download_control: "download",
-  save_attachment: "paperclip", move_out: "unlock", move_in: "lock", media: "music", text: "fileText", playlist: "music" };
+  save_attachment: "paperclip", move_out: "unlock", move_in: "lock", media: "music", text: "fileText", playlist: "music", subtitle: "globe" };
 const STATUS_LABEL: Record<string, [string, Tone]> = {
   loading: ["正在获取状态", "neutral"], pending: ["待确认", "accent"], confirmed: ["准备执行", "accent"],
   running: ["执行中", "accent"], done: ["已完成", "success"], partial: ["部分完成", "warning"],
@@ -1109,6 +1113,8 @@ function ItemRow({ kind, item, base }: { kind: string; item: ai.ActionItem; base
     {item.path ? <PathText path={item.path} base={base} /> : <span className="ai-path"><span className="ai-path-name">{item.name}</span></span>}</li>;
   if (kind === "text") return <li className="ai-diff-row"><Icon name="fileText" size={13} /><PathText path={item.path ?? ""} base={base} />
     <small className="ai-line-stats">{item.mode === "create" ? "新建 · " : ""}<ins>+{item.added ?? 0}</ins> <del>−{item.removed ?? 0}</del> 行</small></li>;
+  if (kind === "subtitle") return <li className="ai-diff-row"><Icon name="film" size={13} /><PathText path={item.path ?? ""} base={base} />
+    <small className="ai-line-stats">{item.name}{item.lines ? ` · ${item.lines.toLocaleString("zh-CN")} 条` : ""}</small></li>;
   if (kind === "download_control") return <li className="ai-diff-row"><Icon name="download" size={13} />
     <span className="ai-path" title={display(item.path ?? "")}><span className="ai-path-name">#{item.id} {baseName(item.path ?? "")}</span></span></li>;
   const files = kind === "trash" && typeof item.files === "number" ? item.files : null;
@@ -1411,6 +1417,7 @@ export function ActionCard({ id, action, fallback, onChanged, onFilesChanged }: 
       {(payload.conflicts ?? 0) > 0 && <span className="tone-warning">{payload.conflicts} 项将跳过</span>}
       {kind === "trash" && <TrashChips options={payload.options} />}
     </div>
+    {kind === "subtitle" && <p className="ai-card-note"><Icon name="info" size={13} />{pending ? "字幕文字会发送给模型，在后台依次翻译，另存为新字幕，原字幕不变。" : "已提交的影片在后台翻译，完成后会提醒你。"}</p>}
     {payload.confirm_reason && pending && <p className="ai-card-note"><Icon name="shield" size={13} />{payload.confirm_reason}</p>}
     {media && <MediaChoices action={value} pending={pending} value={mediaChoices} onChange={setMediaChoices} />}
     {!media && samples.length > 0 && <ItemList kind={kind} items={samples.slice(0, 3)} />}

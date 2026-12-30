@@ -31,6 +31,14 @@ class KeyDeleteTests(unittest.TestCase):
         self.assertEqual(status, 201, body)
         return body
 
+    def test_same_name_gets_a_number_even_across_users(self):
+        async def run():
+            names = []
+            for user in ("alice", "alice", "bob"):
+                names.append((await self.make_key(await self.client.login("user", f"{user}@example.com", f"{user} password"), "Claude"))["name"])
+            self.assertEqual(names, ["Claude", "Claude (2)", "Claude (3)"])
+        asyncio.run(run())
+
     async def key_api_status(self, key):
         status, _, _ = await self.client.request("GET", "/api/v1/me", b"", {"authorization": f"Bearer {key['access_key_id']}:{key['secret']}"})
         return status

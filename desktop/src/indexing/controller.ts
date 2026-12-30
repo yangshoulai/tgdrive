@@ -40,6 +40,8 @@ const LOGGED: Record<string,string> = {start:"保存设置并分析",trial:"试�
   knowledgeSave:"保存知识库",knowledgeDelete:"删除知识库"};
 const outline = (p:Partial<Policy>):Detail => ({roots:p.roots?.length,exclude:p.exclude?.length,kinds:p.kinds?.length,threads:p.threads,cap:p.cap,ocr:p.ocr,speech:p.speech,assets:p.assets,
   playback:p.playback,localVideo:p.localVideo,battery:p.battery,offline:p.offline});
+/** 其他 AI 应用没有对话，「每个对话询问一次」按一直开着的同一个对话处理：锁屏、改动知识库或重启后重新询问。 */
+const EXTERNAL = "external-apps";
 type Grant = { expires:number; conversation:string; root:string; hits:Hit[] };
 
 function diagnostics() {
@@ -559,7 +561,10 @@ export class IndexController {
     if (!chosen.length) throw new Error("所选知识库不允许助手使用，请用户在知识库里更改授权");
     const asking = chosen.filter(b=>b.access==="ask" && !this.approved.has(conversation+"\n"+b.id));
     if (asking.length) {
-      await this.confirm({title:"允许助手在这个对话里使用知识库？",items:[{label:"知识库",text:asking.map(b=>b.name).join("、")}],
+      await this.confirm(typeof input.external==="string" ? {title:"允许其他 AI 应用读取知识库？",
+        items:[{label:"应用自称",text:input.external},{label:"知识库",text:asking.map(b=>b.name).join("、")}],
+        detail:"找到的原文会交给这个应用，并可能发送给它使用的模型服务。锁屏、重启应用或关闭「允许其他 AI 应用读取」后需要重新允许。"} :
+        {title:"允许助手在这个对话里使用知识库？",items:[{label:"知识库",text:asking.map(b=>b.name).join("、")}],
         detail:"助手找到的原文会发送给当前所选的模型服务，并保存在对话记录里。这个对话之后不再询问，取消选择知识库即可撤销。"},conversation,()=>asking.every(b=>this.approved.has(conversation+"\n"+b.id)));
       if (revision!==this.accessRevision) throw new Error("知识库授权已撤销");
       for (const b of asking) this.approved.add(conversation+"\n"+b.id);
@@ -588,6 +593,32 @@ export class IndexController {
     } else throw new Error("工具不可用");
     if (revision!==this.accessRevision) throw new Error("知识库授权已撤销");
     return result;
+  }
+  /** 允许其他 AI 应用使用的知识库数量（docs/mcp-design.md §5）；没有索引时不为了查询而创建数据库。 */
+  async externalBases() {
+    if (!this.rpc && !this.starting && !fs.existsSync(this.file)) return 0;
+    return (await this.request({op:"knowledge"}) as {bases:Base[]}).bases.filter(b=>b.access!=="off").length;
+  }
+  /** 关闭「允许其他 AI 应用读取」时收回已经同意的授权。 */
+  revokeExternal() { for (const key of this.approved) if (key.startsWith(EXTERNAL+"\n")) this.approved.delete(key); this.declined.delete(EXTERNAL); }
+  /** 其他 AI 应用经本机 MCP 服务查询知识库：范围是用户没有设为「不允许」的全部知识库，授权方式与助手相同；结果再核对一次当前版本。 */
+  private async external(rpc:Channel, value:Record<string,unknown>) {
+    const {bases} = await rpc.call<{bases:Base[]}>("knowledge");
+    const allowed = bases.filter(b=>b.access!=="off");
+    if (!allowed.length) throw new Error("没有允许其他 AI 应用使用的知识库");
+    const result = await this.knowledge(rpc,{...value,ids:allowed.map(b=>b.id),conversation:EXTERNAL}) as {path?:string;etag?:string;state?:string;fallback?:boolean;
+      bases?:{name:string;total:number;covered:number}[];items?:({path:string;etag:string;partial?:boolean;state?:string} & Record<string,unknown>)[]} & Record<string,unknown>;
+    const named = result.bases?.map(b=>({name:b.name,files:b.total,analyzed:b.covered}));
+    if (value.name==="knowledge_files") return {knowledge_bases:named,total:result.total,files:result.items!.map(({path,kind,size,state})=>({path,type:kind,size,status:state==="ready" ? "已分析" : "没有分析完"})),next:result.next ?? undefined};
+    const rows = result.items ?? [{path:result.path!,etag:result.etag!}], paths = [...new Set(rows.map(r=>r.path.slice(1)))];
+    const versions = new Map(paths.length ? (await this.manifest({root:"",paths})).files.map(f=>[f.key,f.etag]) : []), fresh = (r:{path:string;etag:string})=>versions.get(r.path.slice(1))===r.etag;
+    if (value.name==="knowledge_read") {
+      if (!fresh(rows[0])) throw new Error("文件刚刚有更新，索引还没有跟上，请稍后再读取");
+      const {path,segments,next,pages,chapters,lines,contents,state} = result;
+      return {path,segments,next:next ?? undefined,last_page:pages,last_chapter:chapters,last_line:lines,contents,note:state==="partial" ? "这个文件只分析了一部分，可能不完整" : undefined};
+    }
+    const passages = result.items!.filter(fresh).map(({path,partial,text,page,chapter,line,second,near})=>({path,page,chapter,line,second,text,match:near ? "意思相近" : undefined,partial:partial || undefined}));
+    return {knowledge_bases:named,passages,note:!passages.length ? "没有找到。换一组关键词再试一次；仍没有时说明知识库里没有找到" : result.fallback ? "本次仅按关键词查找" : undefined};
   }
   /**
    * 助手查询本机内容：直接返回文件路径、位置和片段。完全访问的对话不询问；其余每个对话询问一次，换文件夹也不再问。
@@ -786,7 +817,8 @@ export class IndexController {
     } else if (op==="tag") {
       const {hit,labels}=value as {hit:Hit;labels:string[]};
       result=await rpc.call(op,[hit,labels]);
-    } else if (op==="assistant") {
+    } else if (op==="external") result = await this.external(rpc,value as Record<string,unknown>);
+    else if (op==="assistant") {
       const name=(value as {name?:string})?.name;
       result = name && ["knowledge_search","knowledge_read","knowledge_files"].includes(name)
         ? await this.metrics.assistant.measure(()=>this.assistant(rpc,value)) : await this.assistant(rpc,value);

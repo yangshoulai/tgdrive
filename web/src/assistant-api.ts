@@ -85,6 +85,8 @@ export type AssistantSettings = {
   private: boolean;
   /** 完全访问下自动执行公开分享（需要密码的除外）／彻底删除：1 开启，0 仍需确认 */
   full_auto_share: number; full_auto_purge: number;
+  /** 工具按需加载：1 开启（默认），0 每次带上全部工具；旧版服务器没有 */
+  on_demand_tools?: number;
 };
 export type AssistantLimits = { values: Record<string, number>; bounds: Record<string, Bound & { label: string }> };
 export type UsagePoint = { day: string; model_id: number; input_tokens: number; output_tokens: number; runs: number };
@@ -223,6 +225,10 @@ export type BrowserEvent =
   | { type: "browser"; action: "local_open"; path: string; etag: string; size: number; content_type: string | null }
   /** 上传本机文件（只有桌面端会生成，§7.8）：用户点击卡片后选择文件或文件夹，上传到 target。 */
   | { type: "browser"; action: "upload"; target: string; kind: "files" | "folder"; title: string | null }
+  /** 请用户选择允许助手查看的本机文件夹（只有桌面端会生成，§7.12）。 */
+  | { type: "browser"; action: "folder_request"; reason: string | null }
+  /** 上传已允许的本机文件夹里的文件：from 是文件夹内的相对路径，path 是云端路径。 */
+  | { type: "browser"; action: "folder_upload"; folder: string; folder_name: string; target: string; items: { from: string; path: string; size: number }[]; size: number }
   /** 本机下载任务（只有桌面端会生成，§7.8）：本机解析出的票据，用户点击后在这台电脑上下载并上传到 target。 */
   | { type: "browser"; action: "local_fetch"; items: { ticket: string; name: string; folder?: string; size?: number | null; variant?: string | null }[]; target: string; size: number; private?: boolean };
 export type HttpDecision = "approved" | "rejected" | "expired" | "cancelled";
@@ -264,7 +270,7 @@ export type MessageAttachment = { id: string; name: string; size: number; conten
 export const ACTION_KINDS: Record<string, string> = {
   rename: "批量改名", move: "移动", organize: "整理文件", mkdir: "新建文件夹", trash: "移入回收站", restore: "从回收站恢复",
   purge: "彻底删除", unshare: "取消公开", share: "公开分享", downloads: "离线下载", download_control: "下载任务操作",
-  save_attachment: "保存附件", move_out: "移出私密空间", move_in: "移入私密空间", media: "完善媒体信息", text: "编辑文本文件", playlist: "整理歌单",
+  save_attachment: "保存附件", move_out: "移出私密空间", move_in: "移入私密空间", media: "完善媒体信息", text: "编辑文本文件", playlist: "整理歌单", subtitle: "翻译字幕",
 };
 export type ActionStatus = "pending" | "confirmed" | "rejected" | "expired" | "running" | "done" | "partial" | "failed" | "cancelled"
   | "interrupted" | "undoing" | "undone";
@@ -277,7 +283,9 @@ export type ActionItem = { from?: string; to?: string; path?: string; id?: strin
   want?: MediaActionWant; kind?: "audio" | "video"; exists?: string | null; note?: string; duration?: number | null; candidates?: MediaActionCandidate[];
   best?: number | null; choice?: number | null; target?: string | null;
   /** 编辑文本文件（text）：create 新建、overwrite 整体改写、edit 局部修改；新增与删除的行数 */
-  mode?: "create" | "overwrite" | "edit"; added?: number; removed?: number; old_size?: number; summary?: string };
+  mode?: "create" | "overwrite" | "edit"; added?: number; removed?: number; old_size?: number; summary?: string;
+  /** 翻译字幕：这条字幕的条数 */
+  lines?: number };
 export type MediaActionWant = "info" | "cover" | "lyrics" | "subtitle";
 /** 媒体候选（来源引用只在服务端）；封面图与歌词、字幕全文经 actionMediaUrl 读取。 */
 export type MediaActionCandidate = { provider: string; provider_name: string; title: string; subtitle: string; synced: boolean | null;

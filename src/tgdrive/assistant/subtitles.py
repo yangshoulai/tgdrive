@@ -167,14 +167,21 @@ class SubtitleTranslator:
         self.assistant._session(token)
         _, _, _, cues = await self._source(scope, key, asset_id)
         lines = [cue.text for cue in cues if _worth(cue.text)]
+        return {"cues": len(cues), "lines": len(lines), "tokens": self.tokens(lines)}
+
+    @staticmethod
+    def tokens(lines: list[str]) -> int:
         size = sum(len(plain(line).encode()) + 8 for line in lines)
-        batches = -(-len(lines) // BATCH)
-        return {"cues": len(cues), "lines": len(lines), "tokens": int(size / 3 * 2.4 + batches * 700 + 2000)}
+        return int(size / 3 * 2.4 + -(-len(lines) // BATCH) * 700 + 2000)
 
     async def start(self, token: str, csrf: str, scope: Scope, key: str, payload: dict) -> dict[str, object]:
         _, account = self.assistant._session(token, csrf=csrf, mutation=True)
-        self.assistant._require_available(account.id)
-        self.assistant._check_budget(account.id)
+        return await self.create(account.id, scope, key, payload)
+
+    async def create(self, user_id: int, scope: Scope, key: str, payload: dict, *, resume: bool = False) -> dict[str, object]:
+        """登录会话由调用方核对。resume：同一条字幕有停下的任务时从断点继续，不重新翻译（助手批量提交时使用）。"""
+        self.assistant._require_available(user_id)
+        self.assistant._check_budget(user_id)
         target = payload.get("target", "zh-CN")
         if target not in TARGETS:
             raise ValueError("暂时只能翻译成简体中文")
@@ -193,10 +200,16 @@ class SubtitleTranslator:
             if db.execute("SELECT 1 FROM subtitle_jobs WHERE metadata_id=? AND source_id=? AND target=? AND status IN ('queued','running')",
                           (info.metadata_id, row["id"], target)).fetchone():
                 raise ValueError("这条字幕正在翻译")
+            stopped = db.execute("SELECT id FROM subtitle_jobs WHERE metadata_id=? AND source_id=? AND target=? AND status='failed' AND source_etag=? AND user_id=?",
+                                 (info.metadata_id, row["id"], target, row["etag"], user_id)).fetchone() if resume and not terms.strip() else None
+            if stopped:
+                db.execute("UPDATE subtitle_jobs SET status='queued',error=NULL,updated_at=? WHERE id=?", (now, stopped["id"]))
+                self._wake.set()
+                return self._json(self._row(stopped["id"]))
             db.execute("DELETE FROM subtitle_jobs WHERE metadata_id=? AND source_id=? AND target=?", (info.metadata_id, row["id"], target))
             db.execute("INSERT INTO subtitle_jobs(id,user_id,bucket_id,metadata_id,source_id,source_etag,target,model_id,status,total,done,missed,state_enc,created_at,updated_at) "
                        "VALUES(?,?,?,?,?,?,?,?,'queued',?,0,0,?,?,?)",
-                       (ident, account.id, info.bucket_id, info.metadata_id, row["id"], row["etag"], target, model_id,
+                       (ident, user_id, info.bucket_id, info.metadata_id, row["id"], row["etag"], target, model_id,
                         sum(_worth(cue.text) for cue in cues), self._seal(ident, {"terms": terms.strip(), "lines": {}}), now, now))
         self._wake.set()
         return self._json(self._row(ident))
@@ -208,6 +221,9 @@ class SubtitleTranslator:
             sql += " AND metadata_id=?"
             args.append(self.objects.head_object(scope, key).metadata_id)
         return [self._json(row) for row in self.metadata.db.execute(sql + " ORDER BY created_at DESC LIMIT 50", args)]
+
+    def user_jobs(self, user_id: int) -> list[dict[str, object]]:
+        return [self._json(row) for row in self.metadata.db.execute("SELECT * FROM subtitle_jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 50", (user_id,))]
 
     def control(self, token: str, csrf: str, ident: str, action: str) -> dict[str, object]:
         """cancel：停止并丢弃；resume：失败的任务从断点继续。"""

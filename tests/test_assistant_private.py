@@ -316,7 +316,7 @@ class PrivateAssistantTests(ActionHelpers, AssistantCase):
             draw = call("image_generation", operation="generate", prompt="海边", size="1024x1024")
             conversation = await self.start_conversation(user)
             self.model.replies = [answer("好")]
-            await self.send(user, conversation, "你好")
+            await self.send(user, conversation, "画一张图")
             self.assertIn("image_generation", last()["tools"])
             self.assertNotIn("AI 绘图：这个对话涉及私密空间", last()["system"])
             # 在私密空间页面发送：普通对话被永久标记，绘图不再提供。

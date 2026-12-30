@@ -11,7 +11,7 @@ MAX_ITEMS = 20
 # 进度记录（§38）：长任务需要记住的进度与编号，随计划保存，每一步都放进上下文，不受工具结果裁剪影响。
 MAX_NOTES = 2000
 STATUSES = ("pending", "in_progress", "waiting_user", "completed", "failed", "paused", "cancelled")
-META_TOOLS = frozenset(("update_plan", "get_context", "get_system_help", "recall_result"))
+META_TOOLS = frozenset(("update_plan", "get_context", "get_system_help", "recall_result", "load_tools"))
 
 
 class Plan:

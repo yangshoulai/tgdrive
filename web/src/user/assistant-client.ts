@@ -12,11 +12,13 @@ export type AssistantClient = {
   knowledgeOutcome?: (run:string,seq:number,verified:boolean)=>void;
   captureRun?: () => (runId: string) => void;
   execute?: (name: string, args: Record<string, unknown>, signal?: AbortSignal, runId?: string) => Promise<Record<string, unknown>> | undefined;
-  card?: (event: BrowserEvent) => ReactNode | undefined;
+  /** reply 以用户的名义继续对话：只在用户点击卡片完成选择之后使用。 */
+  card?: (event: BrowserEvent, reply: (text: string) => void) => ReactNode | undefined;
   /** 不操作页面、助手面板收起后仍可执行的客户端工具（本机存储、传输等）。 */
   background?: ReadonlySet<string>;
   /** 文件引用菜单里宿主补充的操作；path 为显示路径（/目录/文件）。 */
   pathActions?: (path: string) => MenuItem[];
 };
 
+export const AssistantReplyContext = createContext<(text: string) => void>(() => undefined);
 export const AssistantClientContext = createContext<AssistantClient | null>(null);

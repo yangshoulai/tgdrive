@@ -19,6 +19,7 @@ import { AccessKeysSection, AccountSection, PrivateSection } from "./settings-ac
 import { Advanced, Appearance, DiagnosticsButton, General, Notifications } from "./settings-app";
 import { SECTIONS, SETTINGS_GROUPS, searchSettings } from "./settings-catalog";
 import { SignedOut } from "./settings-fields";
+import { AssistantSection } from "./settings-assistant";
 import { ImageHostSection } from "./settings-image-host";
 import { Network, PlatformsSection, ProxySection } from "./settings-network";
 import { StorageSection, TransfersSection } from "./settings-storage";
@@ -161,6 +162,7 @@ export function SettingsApp() {
       <div className="dk-settings-body" ref={body}>
         <div className="dk-settings-content" key={`${section}:${shown}`}>
           {section === "index" && (session?.unlocked ? <IndexSettings session={session} /> : <SignedOut />)}
+          {section === "assistant" && (checking ? <FullPageLoading label="正在读取设置" /> : session?.unlocked ? <AssistantSection key={session.bucket_id} session={session} /> : <SignedOut />)}
           {section === "sync" && <SyncSettings />}
           {section === "performance" && <PerformanceSection />}
           {section === "general" && <General settings={settings} update={update} />}

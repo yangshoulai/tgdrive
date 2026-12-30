@@ -76,7 +76,7 @@ compactWelcome（桌面端）是一行小标题加一列左对齐的草稿入口
 ### 桌面智能索引
 
 - 查询本机内容：外壳 v56 起申报 `local_search`，工具为 `local_search`／`local_similar`，结果直接带片段与引用编号，由 `_verified()` 核对（与 `knowledge_search` 共用）；完全访问不询问，正常模式每个对话由主进程询问一次。装了索引但没打开开关时申报 `local_search_off`，只加一段提示（`_local_hint`）。规则见 [智能索引设计 §23](../smart-index-design.md)。
-- 更早的外壳申报 `smart_index`，可用四个本机工具。关闭授权时通过 `revokeAssistant` 撤销候选，锁定、切换账号与变更分析范围也要撤销。证据编号绑定对话和范围，有效期 15 分钟，点击拒绝也会消耗编号。确认前后都要核对版本。见 [智能索引设计](../smart-index-design.md)。
+- v55 及更早外壳的四个工具（`index_status` 等）已从服务器删除；桌面外壳 `controller.ts` 里保留对旧服务器的处理。见 [智能索引设计](../smart-index-design.md)。
 - 估算固定内容超过窗口 70% 时只在本次请求省去参数描述，保留工具用途、参数类型、数量边界和必填字段。85% 的停止保护同样适用于首轮。回归在 `tests/test_assistant_context.py` 和 `tests/test_assistant_desktop.py`。
 
 ### 执行过程与补充要求（设计 §47）
@@ -105,3 +105,6 @@ compactWelcome（桌面端）是一行小标题加一列左对齐的草稿入口
 ## 正文里的思考标记
 
 `providers.ThinkTags` 把 Chat Completions 正文里的 `<think>` 收进思考（设计 §57）。标记会被拆在几段里到达，改动时用逐字输入的测试核对：`test_think_tags_in_the_text_become_reasoning`。不要按语言或长度猜测没有标记的推理。
+- 工具按需加载（设计 §60）：分组在 `toolkits.py`，没有登记的就是每次都带的常用工具。新增只在特定场景使用的工具时登记进组，并补上触发词。提示词里「能不能做」要用 `permitted` 判断，不能用已加载的工具名。回归见 `tests/test_assistant_toolkits.py`。
+- 字幕翻译工具在 `subtitle_tools.py`，与播放器的翻译共用 `SubtitleTranslator.create`；本机文件夹与同步工具在 `desktop_tools.py`（设计 §61），页面回传的数据一律按不可信处理，完整的本机路径不能出现在工具结果里。授权与扫描在 `desktop/src/assistant-folders.ts`，选择与移除只由用户点击触发。回归见 `tests/test_assistant_desktop_tools.py`、`tests/test_assistant_subtitles.py`、`desktop/test/assistant-folders.test.mjs`。
+- MCP（`docs/mcp-design.md`）复用助手的只读工具，但说明与参数另写在 `src/tgdrive/mcp.py` 的 `CATALOG`。改动 `list_folder` 等工具的参数、返回字段或报错时，运行 `tests/test_mcp.py`。

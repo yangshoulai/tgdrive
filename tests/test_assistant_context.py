@@ -53,7 +53,7 @@ class ContextTests(AssistantCase):
             self.assertIn("short text", json.dumps(tool["result"], ensure_ascii=False))
         self.run_async(scenario())
 
-    # 下面两个用例验证超大结果时的兜底，关闭按窗口收紧；窗口按当前约 2.4 万 token 的固定开销（系统提示与工具定义）设置：三个结果超过 85%。
+    # 下面两个用例验证超大结果时的兜底，关闭按窗口收紧；窗口按带上全部工具时约 2.4 万 token 的固定开销（系统提示与工具定义）设置：三个结果超过 85%。
     @mock.patch("tgdrive.assistant.service.result_bytes", lambda setting, window, calls=1: setting)
     def test_single_run_shrinks_older_results_of_this_run(self):
         async def no_compact(*args, **kwargs):
@@ -62,6 +62,7 @@ class ContextTests(AssistantCase):
         async def scenario():
             self.service._compact = no_compact
             user, conversation = await self.prepare(78000)
+            self.service.config.write_raw("on_demand_tools", 0)
             self.model.replies = [call("read_text_file", path="/文档/a.txt"), call("read_text_file", path="/文档/b.txt"),
                                   call("read_text_file", path="/文档/c.txt"), answer("三个文件都读完了")]
             status, data = await self.send(user, conversation, "依次读三个文件")
@@ -116,9 +117,9 @@ class ContextTests(AssistantCase):
             user, conversation = await self.prepare(32000)
             self.model.replies = [answer("好")]
             environment = {"client": "desktop", "capabilities": list(CAPABILITIES)}
-            _, data = await self.send(user, conversation, "搜索本机", environment=environment)
+            _, data = await self.send(user, conversation, "搜索本机内容", environment=environment)
             self.assertEqual(self.service.runs[data["run_id"]].stop_reason, "completed")
-            self.assertIn("search_content", self.model.calls[0]["tools"])
+            self.assertIn("local_search", self.model.calls[0]["tools"])
             with mock.patch.object(self.service, "_estimate", return_value=40000):
                 before = len([r for r in self.model.calls if r["tools"]])
                 _, data = await self.send(user, conversation, "继续搜索", environment=environment)

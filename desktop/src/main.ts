@@ -18,6 +18,8 @@ import { BiometricLogin } from "./biometric-login.js";
 import { createVerifier } from "./verifier.js";
 import { DiskSpace } from "./disk-space.js";
 import { IndexController } from "./indexing/controller.js";
+import { McpServer } from "./mcp/server.js";
+import { fileSource, knowledgeSource } from "./mcp/sources.js";
 import { MEANING, ModelFiles, OCR, RERANK, SPEECH } from "./indexing/models.js";
 import type { Models } from "./indexing/runtime.js";
 import { clean, type IndexLog } from "./indexing/log.js";
@@ -46,6 +48,7 @@ import { ConfirmWindow } from "./windows/confirm.js";
 import { createFilePreviewWindow, registerFilePreviewIpc, type DocumentPayload, type FilePreviewContext, type ImagePayload } from "./windows/file-preview.js";
 import { wipeAppData } from "./reset.js";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { CONNECT_URL, CONNECTION_EDITOR_HEIGHT, CONNECTION_EDITOR_MANUAL_HEIGHT, CONNECTION_SHEET_TITLEBAR, DESKTOP_URL, DIAGNOSE_URL, LOCAL_DIR_URL, ffmpegPath, helloPath, here, proxyUrl } from "./main/paths.js";
 import { createFolderSync } from "./main/folder-sync.js";
 import { createDeepLinks } from "./main/deep-links.js";
@@ -149,6 +152,7 @@ function start() {
   /** 平台登录与 Touch ID 当前用的账号后缀。 */ let accountSlot = "";
   let transfers: Transfers | null = null;
   let indexController: IndexController | null = null;
+  let mcp: McpServer | null = null;
   /** 当前登录账号的智能索引工厂。设置里关闭智能索引时不调用它：没有工作线程、子进程和定时任务。 */
   let createIndex: (() => IndexController) | null = null;
   /** 预览直接读取同步文件夹里的原件；登录后按账号建立。 */
@@ -191,6 +195,7 @@ function start() {
   }
   function detachTransfers() {
     transferGeneration++;
+    void mcp?.close(); mcp = null;
     indexController?.close(); indexController = null; createIndex = null;
     folderSync.createSync = null; void folderSync.stopSync();
     resetPerformance();
@@ -577,6 +582,12 @@ function start() {
           },
           config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); folderSync.syncClient?.limits(folderSync.syncLimits()); },
           connections: () => config.store.connections, store: () => current() ? store : null,
+          protectedPaths: () => folderSync.syncProtected(), home: app.getPath("home"),
+          chooseFolder: async event => {
+            const parent = BrowserWindow.fromWebContents(event.sender) ?? win!;
+            const result = await dialog.showOpenDialog(parent, { title: "选择文件助手可以查看的文件夹", buttonLabel: "允许查看", properties: ["openDirectory"] });
+            return result.canceled ? null : result.filePaths[0] ?? null;
+          },
           window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath, original: async file => current() ? await syncedFiles?.copy(file) ?? null : null,
           log: (level, detail) => log.write(level, detail),
           // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
@@ -603,6 +614,14 @@ function start() {
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
           confirm:(question,signal)=>confirmWindow.ask(question,signal), ffmpeg:ffmpegPath, reset:resetIndex, updated:indexUpdated, log:indexLog });
         indexController = config.general.smartIndex ? createIndex() : null;
+        // 供这台电脑上其他 AI 应用使用的只读服务（docs/mcp-design.md §4），默认关闭。
+        const needIndex = () => { if (!indexController || !current()) throw new Error("知识库暂时不可用，请确认已登录且电脑没有锁定"); return indexController; };
+        const service: McpServer = mcp = new McpServer({ dir: accountDir, bridge: fileURLToPath(new URL("mcp/bridge.cjs", import.meta.url)), bridgeDir: app.getPath("userData"),
+          command: process.execPath, version: app.getVersion(), log: (level, text) => log.write(level, text),
+          files: fileSource(async (route, init) => { if (!current()) throw new Error("账号已切换"); return upstream(route, init); }, csrf),
+          knowledge: knowledgeSource({ available: async () => indexController && current() ? indexController.externalBases() : 0,
+            run: async value => await needIndex().request({ op: "external", value: { ...value, external: service.client } }) as Record<string, unknown> }) });
+        void service.start();
         const syncUpstream = createUpstream(ses, cookies, activeServer, currentConnection, undefined, "transfers");
         // 事件流一直占着一个连接，不能挤占上传、下载和预览的连接数。
         const syncEvents = createUpstream(coverReads, cookies, activeServer, currentConnection, undefined, "transfers");
@@ -1039,6 +1058,16 @@ function start() {
     guardedHandle(fromWorkspace)("accounts:remove", (_event, id: unknown) => {
       if (!Number.isSafeInteger(id)) throw new Error("账号不正确");
       return accountSwitch.removeAccount(id as number);
+    });
+
+    // 供其他 AI 应用读取的服务：开关与连接密钥只在设置窗口里显示和更改。
+    const fromSettings = guardedHandle(event => settings.owns(event) && fromDesktop(event));
+    fromSettings("mcp:state", async () => mcp ? { ...mcp.state(), bases: await indexController?.externalBases().catch(() => 0) ?? 0 } : null);
+    fromSettings("mcp:save", async (_event, change: unknown) => {
+      if (!mcp || !change || typeof change !== "object") throw new Error("请联网登录后再设置");
+      const state = await mcp.save(change);
+      if (!state.enabled || !state.knowledge) indexController?.revokeExternal();
+      return { ...state, bases: await indexController?.externalBases().catch(() => 0) ?? 0 };
     });
 
     /** 智能索引的开关与请求。 */
