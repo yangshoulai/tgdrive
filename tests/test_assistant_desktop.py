@@ -149,11 +149,6 @@ class DesktopEnvironmentTests(unittest.TestCase):
                          {"key": "资料/合同.pdf", "page": None, "chapter": None, "line": None, "second": None})
         with self.assertRaisesRegex(ToolError, "knowledge_files"):
             run("knowledge_read", {"path": ""})
-        head, ctx.objects.head_object = ctx.objects.head_object, Mock(side_effect=NotFoundError("对象不存在"))
-        for name, args in (("knowledge_search", {"terms": ["违约金"], "path": "/资料/家庭"}), ("knowledge_read", {"path": "/资料/家庭"})):
-            with self.assertRaisesRegex(ToolError, "只能是一个文件"):
-                run(name, args)
-        ctx.objects.head_object = head
         # 只查一个文件：旧外壳返回的其他文件片段去掉。
         client.return_value = {"items": [hit("/资料/合同.pdf", "e1", page=12), hit("/资料/旧.txt", "new")]}
         output = run("knowledge_search", {"terms": ["违约金"], "path": "/资料/合同.pdf"})
@@ -184,6 +179,55 @@ class DesktopEnvironmentTests(unittest.TestCase):
         ctx.environment = client_environment({"client": "desktop", "capabilities": ["transfers"]})
         with self.assertRaises(ToolError):
             run("knowledge_files", {})
+
+    def test_knowledge_finds_the_file_by_name_inside_the_selected_bases(self):
+        """模型只记得书名、写错文件夹或后缀时，由程序在选用的知识库里找到文件，不返回「找不到」。"""
+        library = {"书/明清/金瓶梅.epub": "e1", "书/红楼梦（上）.txt": "e2", "书/红楼梦（下）.txt": "e3", "资料/2026 租房合同.pdf": "e4"}
+        outside, calls = {"别处/日记.txt": "e5"}, []
+
+        def head(_scope, key):
+            if key not in {**library, **outside}:
+                raise NotFoundError(key)
+            return SimpleNamespace(etag={**library, **outside}[key], modified_at=0)
+
+        async def client(name, args):
+            calls.append((name, args.get("query") or args.get("key")))
+            if name == "knowledge_files":
+                found = [key for key in library if args["query"] in key]
+                return {"total": len(found), "next": None, "items": [{"path": "/" + key, "etag": library[key]} for key in found]}
+            if args.get("key") and args["key"] not in library:
+                return {"error": "文件不在所选的知识库里"}
+            key = args.get("key") or "书/明清/金瓶梅.epub"
+            if name == "knowledge_read":
+                return {"path": "/" + key, "etag": library[key], "state": "ready", "next": None, "segments": [{"text": "正文"}]}
+            return {"bases": [], "items": [{"path": "/" + key, "etag": library[key], "text": "正文"}]}
+
+        ctx = ToolContext(1, 7, "", SimpleNamespace(head_object=head), None, "files", "", {}, {}, client=client, conversation_id="conv",
+                          environment=client_environment({"client": "desktop", "capabilities": ["knowledge"]}))
+        run = lambda name, **args: asyncio.run(TOOLS[name].handler(ctx, args)).result
+        search = lambda path: run("knowledge_search", terms=["陈经济"], path=path)
+
+        for path in ("金瓶梅", "/金瓶梅", "/金瓶梅.epub", "/书/金瓶梅.txt", "/金瓶梅/"):
+            with self.subTest(path=path):
+                calls.clear()
+                result = search(path)
+                self.assertEqual(calls[-1], ("knowledge_search", "书/明清/金瓶梅.epub"), "仍只在这一本里查找")
+                self.assertIn("/书/明清/金瓶梅.epub", result["note"])
+                self.assertEqual(run("knowledge_read", path=path)["path"], "/书/明清/金瓶梅.epub")
+        self.assertEqual(run("knowledge_read", path="租房合同")["path"], "/资料/2026 租房合同.pdf", "名称的一部分只对上一个文件")
+        calls.clear()
+        self.assertNotIn("note", search("/书/明清/金瓶梅.epub"), "路径写对时不多查一次，也没有说明")
+        self.assertEqual(len(calls), 1)
+
+        # 对不上或对上好几个：查找改为整个知识库，读取列出候选。选库以外的文件不当成知识库资料。
+        for path, note in (("红楼梦", "红楼梦（上）"), ("水浒传", "没有叫"), ("/别处/日记.txt", "不在这次选用"), ("日记", "没有叫")):
+            with self.subTest(path=path):
+                result = search(path)
+                self.assertIsNone(calls[-1][1])
+                self.assertIn(note, result["note"])
+                self.assertIn("整个知识库", result["note"])
+                with self.assertRaisesRegex(ToolError, "" if "日记.txt" in path else note):
+                    run("knowledge_read", path=path)
 
     def test_local_search_returns_verified_passages_and_follows_access_mode(self):
         names = {"local_search", "local_similar"}
@@ -433,6 +477,7 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
             await self.send(user, conversation, "那第二份呢", environment=env)
             asked = next(m for m in self.model.calls[-1]["messages"] if m["role"] == "user")["content"]
             self.assertIn("助手：按原文对比", asked)
+            self.assertIn("path 用这里的完整路径：/甲.txt、/乙.txt", asked, "追问时不用再猜文件在哪里")
             self.assertNotIn("kb:", asked)
             self.assertNotIn("此前的对话资料", asked)
             self.assertIn("没有足够的可核验资料", [m for m in await self.messages(user, conversation) if m["role"] == "assistant"][-1]["text"])

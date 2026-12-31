@@ -22,6 +22,7 @@ import random
 import shlex
 import re
 import time
+import unicodedata
 from urllib.parse import urlsplit
 
 from ..errors import NotFoundError
@@ -1067,7 +1068,7 @@ LOCAL_CONTENT = ("local_search", "knowledge")
 # 整本书的问题：只看两次查找的片段就下结论，会把「没读到」说成「资料不足」。普通与仅依据知识库两种模式共用。
 _KNOWLEDGE_BOOK = (
     "- 长篇资料（小说、手册、报告）：问题涉及整份资料、主线、人物经历或结局、各部分内容时，先用 knowledge_read 加 overview=true 看目录与各部分的开头和结尾，"
-    "再从目录里挑出相关部分，用对应的 offset 细读（结局通常在最后几部分）；找具体的人或事时，用 knowledge_search 加 path 只在这份资料里查找，再读命中位置的前后文。"
+    "再从目录里挑出相关部分，用对应的 offset 细读（结局通常在最后几部分）；找具体的人或事时，用 knowledge_search 加 path 只在这份资料里查找（不知道完整路径时写文件名或书名，不要自己拼路径），再读命中位置的前后文。"
     "概览只是抽样，不能当作读过全文。还没有读到的部分要继续读；步数不够时说明已经读了哪些部分、「这部分我还没有读到」，并主动提出接着读，"
     "不能说成知识库资料不足或书里没有。只有查找和阅读过相关部分仍没有，才说资料里没有找到。")
 # 同一件事有新旧几份资料，以及表格的读法。两种模式共用。
@@ -1111,23 +1112,53 @@ def _knowledge_key(ctx: ToolContext, value: object) -> str:
     return key
 
 
-def _knowledge_path(args: dict) -> str:
-    """模型给出的文件路径。写错时说明从哪里取得，不说成桌面端返回有误。"""
-    value = _str(args, "path", limit=4096).strip().lstrip("/")
+def _bare(name: str) -> str:
+    """文件名去掉扩展名，用于按书名、文档名对照。"""
+    stem, dot, suffix = name.rpartition(".")
+    return stem if dot and stem and len(suffix) <= 5 and suffix.isascii() and suffix.isalnum() else name
+
+
+async def _knowledge_locate(ctx: ToolContext, path: str) -> tuple[str | None, list[str]]:
+    """模型只写了书名、文件名或记错了文件夹时，在用户选用的知识库里按名称找出是哪个文件：
+    返回唯一对应的键，或者有好几个时的候选。名称相同优先，其次不看扩展名，最后是唯一一个路径里含这个名称的。"""
+    name = path.rstrip("/").rsplit("/", 1)[-1].strip()
+    value = await _knowledge_call(ctx, "knowledge_files", query=(_bare(name) or name)[:256])
+    items = value.get("items")
+    keys = [_knowledge_key(ctx, item.get("path")) for item in items[:100] if isinstance(item, dict)] if isinstance(items, list) else []
+    wanted = unicodedata.normalize("NFKC", name).casefold()
+    names = {key: unicodedata.normalize("NFKC", key.rsplit("/", 1)[-1]).casefold() for key in keys}
+    for found in ([key for key in keys if names[key] == wanted], [key for key in keys if _bare(names[key]) == _bare(wanted)], keys):
+        if found:
+            # 一页最多 100 个：没有列全时不能断定只有这一个，但同名的已经找到就够用。
+            return (found[0], []) if len(found) == 1 else (None, found)
+    return None, []
+
+
+async def _knowledge_target(ctx: ToolContext, args: dict) -> tuple[str, str, str, str]:
+    """模型指定的那个文件：键、版本、修改时间，以及按名称找到时的说明。知识库的位置由程序去核对，不要求模型记得完整路径。"""
+    path = _str(args, "path", limit=4096).strip().lstrip("/")
     try:
-        return _knowledge_key(None, "/" + value)
+        key = _knowledge_key(ctx, "/" + path.rstrip("/"))
     except ToolError:
-        raise ToolError("path 需要一个文件的完整路径。先用 knowledge_files 或 knowledge_search 取得路径") from None
-
-
-def _knowledge_target(ctx: ToolContext, args: dict) -> tuple[str, str, str]:
-    """模型指定的那个文件：键、版本与修改时间。文件夹和写错的路径说明怎么改，不当成「还没有分析」。"""
-    key = _knowledge_path(args)
+        raise ToolError("path 需要一个文件的完整路径或文件名。先用 knowledge_files 或 knowledge_search 取得路径") from None
     try:
-        return key, *_knowledge_file(ctx, key)
+        return key, *_knowledge_file(ctx, key), ""
     except NotFoundError:
-        raise ToolError(f"找不到文件 /{key}。path 只能是一个文件；要看某个文件夹里有哪些资料，用 knowledge_files 并在 query 里写文件夹路径；"
-                        "要在整个知识库里找，去掉 path") from None
+        pass
+    found, others = await _knowledge_locate(ctx, key)
+    if found:
+        try:
+            return found, *_knowledge_file(ctx, found), f"没有 /{key}，已在知识库里按名称找到 /{found}，之后用这个完整路径"
+        except NotFoundError:
+            others = []
+    if others:
+        shown = "、".join("/" + item for item in others[:10])
+        raise KnowledgeMiss(f"知识库里有 {len(others)} 个文件符合「{key}」：{shown}{' 等' if len(others) > 10 else ''}。path 换成其中一个文件的完整路径")
+    raise KnowledgeMiss(f"所选知识库里没有叫「{key}」的文件。用 knowledge_files 看有哪些资料，或用 knowledge_search 在整个知识库里查找")
+
+
+class KnowledgeMiss(ToolError):
+    """指定的文件对不上知识库里的任何一个（或对上好几个）。查找时改为在整个知识库里找，不算失败。"""
 
 
 def _start(args: dict) -> dict:
@@ -1335,7 +1366,7 @@ async def local_similar(ctx: ToolContext, args: dict) -> ToolOutput:
           "terms": {"type": "array", "items": {"type": "string", "maxLength": 64}, "minItems": 1, "maxItems": 8,
                     "description": "关键词或短语，每项至少两个字。同时给出同义词能找到更多"},
           "question": {"type": "string", "maxLength": 200, "description": "用一句话写出要找的内容，用于按意思匹配。写资料里可能的说法，不要写「帮我找」"},
-          "path": {**PATH, "description": "只在这一个文件里查找（完整路径，来自之前的结果）。问某一本书、某一份资料时填写；不填时每个文件最多返回 3 段"},
+          "path": {**PATH, "description": "只在这一个文件里查找：之前结果里的完整路径，还不知道路径时写文件名或书名。问某一本书、某一份资料时填写；不填时每个文件最多返回 3 段"},
           "limit": {"type": "integer", "description": "片段数，默认 8（指定 path 时 15），最多 15"}}, ("terms",), **_KNOWLEDGE)
 async def knowledge_search(ctx: ToolContext, args: dict) -> ToolOutput:
     raw = args.get("terms")
@@ -1343,9 +1374,25 @@ async def knowledge_search(ctx: ToolContext, args: dict) -> ToolOutput:
     terms = [term.strip()[:64] for term in raw if isinstance(term, str) and len(term.strip()) > 1][:8] if isinstance(raw, list) else []
     if not terms:
         raise ToolError("terms 需要 1–8 个关键词，每个至少两个字")
-    key = _knowledge_target(ctx, args)[0] if str(args.get("path") or "").strip("/ ") else None
-    value = await _knowledge_call(ctx, "knowledge_search", terms=terms, question=_str(args, "question", limit=1000)[:200] or None,
-                                  key=key, limit=_int(args, "limit", 15 if key else 8, 1, 15))
+    key, located = None, ""
+    if str(args.get("path") or "").strip("/ "):
+        try:
+            key, _, _, located = await _knowledge_target(ctx, args)
+        except KnowledgeMiss as miss:
+            located = f"{miss}。这次已改为在整个知识库里查找"
+
+    async def search(key: str | None) -> dict:
+        return await _knowledge_call(ctx, "knowledge_search", terms=terms, question=_str(args, "question", limit=1000)[:200] or None,
+                                     key=key, limit=_int(args, "limit", 15 if key else 8, 1, 15))
+    try:
+        value = await search(key)
+    except ToolError as error:
+        # 文件在空间里，但不属于这次选用的知识库（例如上一轮选的是另一个）：在选用的知识库里找，不让这一步白费。
+        if key is None or "不在所选的知识库里" not in str(error):
+            raise
+        located = f"/{key} 不在这次选用的知识库里，已改为在整个知识库里查找"
+        key = None
+        value = await search(None)
     cites = _Citations()
     if key and isinstance(value.get("items"), list) and not any(isinstance(item, dict) and item.get("selected") for item in value["items"]):
         # 旧外壳不认识这个条件，会返回其他文件的片段。
@@ -1367,19 +1414,21 @@ async def knowledge_search(ctx: ToolContext, args: dict) -> ToolOutput:
     if not passages:
         result["note"] = ("这份资料里没有查到这些词。换一种说法再试，或用 knowledge_read 看概览后读相关部分，不要直接说资料不足。" if key else
                           "没有找到。换一组关键词再试一次；仍没有时告诉用户知识库里没有找到，不要改用其他来源。")
+    if located:
+        result["note"] = located + ("。" + result["note"] if result.get("note") else "")
     return ToolOutput(result, f"找到 {files} 个文件的 {len(passages)} 处内容" if passages else "没有找到相关内容", items=len(passages), event=cites.event())
 
 
 @tool("knowledge_read", "阅读知识库文件", "browse", "read",
       "读取知识库里一个文件的正文（PDF、Word、PPT、EPUB、表格文字、文本、图片文字、字幕等），一次最多约一万字，用 next 继续。"
       "长篇资料先用 overview=true 取得目录与各部分的开头、结尾，再按目录里的 offset 细读。", {
-          "path": {**PATH, "description": "knowledge_search 或 knowledge_files 返回的完整路径"},
+          "path": {**PATH, "description": "knowledge_search 或 knowledge_files 返回的完整路径；还不知道路径时写文件名或书名"},
           "page": {"type": "integer", "description": "从第几页（幻灯片）开始"}, "chapter": {"type": "integer", "description": "从第几章开始（EPUB）"},
           "line": {"type": "integer", "description": "从第几行开始（文本）"}, "second": {"type": "integer", "description": "从第几秒开始（音视频）"},
           "offset": {"type": "integer", "description": "上次返回的 next，或概览目录里的 offset"},
           "overview": {"type": "boolean", "description": "true 时返回整份资料的概览，忽略其他位置参数"}}, ("path",), **_KNOWLEDGE)
 async def knowledge_read(ctx: ToolContext, args: dict) -> ToolOutput:
-    key, etag, modified = _knowledge_target(ctx, args)
+    key, etag, modified, located = await _knowledge_target(ctx, args)
     # 有 next 时按它继续，否则只按给出的第一种位置定位。
     whole = args.get("overview") is True
     place = {} if whole else {"offset": _int(args, "offset", 0, 0, 2**53 - 1)} if args.get("offset") else _start(args)
@@ -1409,7 +1458,9 @@ async def knowledge_read(ctx: ToolContext, args: dict) -> ToolOutput:
     for source, name in (("pages", "last_page"), ("chapters", "last_chapter"), ("lines", "last_line")):
         if type(value.get(source)) is int:
             result[name] = value[source]
-    notes = ["这个文件只分析了一部分，可能不完整"] if value.get("state") == "partial" else []
+    notes = [located] if located else []
+    if value.get("state") == "partial":
+        notes.append("这个文件只分析了一部分，可能不完整")
     if whole and value.get("overview") is not True:
         notes.append("当前桌面应用不支持概览，这里是开头部分。请用 knowledge_search 加 path 查找，并按章节或 next 继续读；更新桌面应用后可以使用概览")
     elif whole and value.get("whole") is True:

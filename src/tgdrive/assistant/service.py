@@ -1884,6 +1884,7 @@ class AssistantService:
         """「仅依据知识库」模式下，之前几轮的问答只用来理解「那第二条呢」指的是什么（§54）。
         提问都带上；回答只带全程只查过知识库、并且引用都核对得上的，去掉引用编号，不能当作这一轮的依据。"""
         turns: dict[str, dict] = {}
+        paths: dict[str, None] = {}  # 查到过的资料，最近用到的排在后面
         for message in messages:
             run = message.get("run_id")
             if not run or run == run_id:
@@ -1893,10 +1894,14 @@ class AssistantService:
                 turn["asked"].append(str(message.get("text") or "").strip()[:500])
                 turn["clean"] = turn["clean"] and not (message.get("attachments") or message.get("attachment") or message.get("mentions"))
             elif message["role"] == "tool":
-                turn["clean"] = turn["clean"] and str(message.get("tool_name") or message.get("name") or "").startswith("knowledge_")
+                looked = str(message.get("tool_name") or message.get("name") or "").startswith("knowledge_")
+                turn["clean"] = turn["clean"] and looked
                 event = message.get("event")
                 if isinstance(event, dict) and event.get("type") == "citations":
                     turn["known"] |= {item["id"] for item in event["items"]}
+                    for item in event["items"] if looked else ():
+                        paths.pop(item["path"], None)
+                        paths[item["path"]] = None
             elif message["role"] == "assistant" and not message.get("tool_calls") and not message.get("interim"):
                 turn["answer"] = str(message.get("text") or "")
         lines = []
@@ -1906,7 +1911,8 @@ class AssistantService:
             if turn["clean"] and cites and cites <= turn["known"]:
                 lines.append("助手：" + re.sub(r"\s*`?kb:[0-9a-f]{8}`?", "", turn["answer"]).strip()[:1500])
         return ("[之前的问答] 只用来理解当前问题里的「它」「第二条」指什么，不是资料，不能作为依据；事实一律重新查找并引用：\n"
-                + "\n".join(lines)) if lines else ""
+                + "\n".join(lines)
+                + ("\n之前查到过的资料，要继续看同一份时 path 用这里的完整路径：" + "、".join(f"/{path}" for path in list(paths)[-10:]) if paths else "")) if lines else ""
 
     def _history(self, conversation_id: str, context_window: int | None, *, run_id: str | None = None,
                  can_see: bool = False, meta: dict | None = None, current_only: bool = False) -> list[dict]:

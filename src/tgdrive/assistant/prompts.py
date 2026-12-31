@@ -7,7 +7,7 @@ import re
 
 from .knowledge import OVERVIEW
 
-PROMPT_VERSION = "2026.12-p56"
+PROMPT_VERSION = "2026.12-p57"
 
 # 「仅依据知识库」只提供知识库工具（§49）。模型用标记说明用户还要求了别的操作，说明文字由程序给出，
 # 不让模型自己解释：它不知道别的工具存在，会说成系统没有这项功能。
