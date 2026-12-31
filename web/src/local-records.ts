@@ -16,3 +16,13 @@ export function claimRecords(bucket: number, storage: Pick<Storage, "getItem" | 
     } catch { /* 存储不可用或内容损坏：当作没有记录 */ }
   }
 }
+
+/** 移除一个文件在本机记下的播放与阅读位置，下次从头开始。 */
+export function forgetPosition(key: string, storage: Pick<Storage, "getItem" | "setItem"> = localStorage) {
+  for (const name of STORES.slice(0, 3)) {
+    try {
+      const { [key]: found, ...rest } = JSON.parse(storage.getItem(name) ?? "{}") as Record<string, unknown>;
+      if (found !== undefined) storage.setItem(name, JSON.stringify(rest));
+    } catch { /* 存储不可用或内容损坏：当作没有记录 */ }
+  }
+}

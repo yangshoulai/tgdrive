@@ -105,7 +105,7 @@ export function Bots() {
         </ul>
       </div></details>
       <div className="stack-panels">
-        {bots && bots.length > 0 && <ReplicasPanel revision={bots.map(bot => `${bot.id}:${bot.status}`).join()} />}
+        {bots && bots.length > 0 && <ReplicasPanel revision={bots.map(bot => `${bot.id}:${bot.status}:${bot.last_check_at}`).join()} />}
         <InteractionBotPanel />
       </div>
       {creating && <CreateBotDialog onClose={() => setCreating(false)} onCreated={bot => { setCreating(false); void check(bot, true); }} />}

@@ -197,6 +197,52 @@ class SubtitleTranslateTests(AssistantCase):
                 await translator.stop_loop()
         self.run_async(run())
 
+    def test_source_replaced_or_deleted_midway_is_not_saved_but_other_edits_are(self):
+        async def run():
+            await self.prepare()
+            edit = {"mode": "title"}
+
+            class Midway(Translator):
+                async def __call__(inner, endpoint, model, system, messages, tools, **options):
+                    mode, edit["mode"] = edit["mode"], None if "整理其中" not in system else edit["mode"]
+                    if mode and edit["mode"] is None:
+                        info = self.app.objects.head_object(self.scope, self.PATH)
+                        revision = self.records.row(info.metadata_id)["revision"]
+                        staged = [await self.records.stage_text(self.scope, info, "subtitle", srt(90), language="en", title="English", ident=self.asset)] if mode == "replace" else []
+                        self.records.commit_edit(self.scope, info, revision, {"title": "新标题"} if mode == "title" else {}, staged, remove=[self.asset] if mode == "delete" else [])
+                    return await super().__call__(endpoint, model, system, messages, tools, **options)
+            self.service.chat = self.model = Midway()
+
+            async def translate(mode):
+                edit["mode"] = mode
+                _, job = await self.start()
+                await self.service.subtitles.run(job["id"])
+                return next(item for item in await self.jobs() if item["id"] == job["id"])
+            job = await translate("title")
+            self.assertEqual(job["status"], "completed", "只改影片标题不影响保存")
+            kept = await self.body(job["result"])
+            job = await translate("replace")
+            self.assertEqual((job["status"], "另一版" in job["error"]), ("failed", True), job)
+            self.assertEqual([await self.body(item["id"]) for item in self.assets() if item["id"] != self.asset], [kept], "已有的译文保留")
+            job = await translate("delete")
+            self.assertEqual((job["status"], "删除" in job["error"]), ("failed", True), job)
+        self.run_async(run())
+
+    def test_all_active_jobs_are_listed(self):
+        async def run():
+            await self.prepare(count=3)
+            _, job = await self.start()
+            row = dict(self.app.metadata.db.execute("SELECT * FROM subtitle_jobs").fetchone())
+            with self.app.metadata.transaction() as db:
+                db.execute("UPDATE subtitle_jobs SET status='running'")
+                for i in range(120):
+                    values = {**row, "id": f"{i:024x}", "source_id": f"s{i}", "status": "queued" if i < 60 else "completed", "created_at": row["created_at"] + i + 1, "updated_at": i}
+                    db.execute(f"INSERT INTO subtitle_jobs({','.join(values)}) VALUES({','.join('?' * len(values))})", tuple(values.values()))
+            jobs = await self.jobs()
+            self.assertEqual((jobs[0]["id"], len(jobs)), (job["id"], 61 + 50), "进行中的全部返回，结束的只给最近 50 项")
+            self.assertEqual(jobs[61]["updated_at"], 119)
+        self.run_async(run())
+
     def test_permissions(self):
         async def run():
             await self.prepare(5)

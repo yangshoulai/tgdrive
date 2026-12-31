@@ -581,8 +581,8 @@ const GROUP_PAGE = 120;
 const groupsShown = new Map<string, number>();
 const groupCount = (key: string) => Math.min(2000, Math.max(GROUP_PAGE, groupsShown.get(key) ?? 0));
 
-/** 滚动到底部时续取下一段分组，合并进当前内容与短期记忆；分组在两段之间变动时按名称去重。 */
-function useMoreGroups<T extends { next: number | null }>(key: string, state: T | null, update: (value: T) => void, load: (offset: number, signal: AbortSignal) => Promise<T>, merge: (current: T, page: T) => T) {
+/** 滚动到底部时续取下一段分组，合并进当前内容与短期记忆。各段取自服务器上的同一份快照；快照过期、重新汇总时按名称去重。 */
+function useMoreGroups<T extends { next: number | null; snapshot?: string }>(key: string, state: T | null, update: (value: T) => void, load: (offset: number, signal: AbortSignal, snapshot?: string) => Promise<T>, merge: (current: T, page: T) => T) {
   const [loading, setLoading] = useState(false), request = useRef<AbortController | null>(null), latest = useRef(state);
   latest.current = state;
   const next = state?.next ?? null, total = (state as { total?: number } | null)?.total ?? 0;
@@ -594,7 +594,7 @@ function useMoreGroups<T extends { next: number | null }>(key: string, state: T 
     if (!current || current.next === null || request.current) return;
     const controller = new AbortController();
     request.current = controller; setLoading(true);
-    load(current.next, controller.signal).then(page => { if (!controller.signal.aborted && latest.current === current) update(merge(current, page)); })
+    load(current.next, controller.signal, current.snapshot).then(page => { if (!controller.signal.aborted && latest.current === current) update(merge(current, page)); })
       .catch(reason => { if (!controller.signal.aborted) toast.error(api.errorMessage(reason, "没有读取到更多内容，请稍后重试")); })
       .finally(() => { if (request.current === controller) request.current = null; setLoading(false); });
   }, [load, merge, update, next]);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -652,7 +652,7 @@ function MediaFolders({ view, onOpen }: { view: FolderMediaView; onOpen: OpenCar
   const config = VIEWS[view];
   const read = useCallback((signal: AbortSignal) => api.libraryFolders(view, signal, collection, 0, groupCount(view + ":" + collection)), [view, collection]);
   const { state, error, retry, update } = useMediaIndex(view + ":" + collection, memory?.folders, read);
-  const load = useCallback((offset: number, signal: AbortSignal) => api.libraryFolders(view, signal, collection, offset), [view, collection]);
+  const load = useCallback((offset: number, signal: AbortSignal, snapshot?: string) => api.libraryFolders(view, signal, collection, offset, undefined, snapshot), [view, collection]);
   const { loading, more } = useMoreGroups(view + ":" + collection, state, update, load, mergeFolders);
   const folders = state?.folders ?? [];
   const total = state?.files ?? 0;
@@ -929,7 +929,7 @@ function MusicAlbums({ onOpen, onMatches }: { onOpen: OpenCard; onMatches: (valu
   const read = useCallback((signal: AbortSignal) => api.libraryAlbums(signal, collection, 0, groupCount("music:" + collection)), [collection]);
   const { state, error, retry, update } = useMediaIndex(collection, memory?.albums, read);
   const albums = state?.albums ?? [];
-  const load = useCallback((offset: number, signal: AbortSignal) => api.libraryAlbums(signal, collection, offset), [collection]);
+  const load = useCallback((offset: number, signal: AbortSignal, snapshot?: string) => api.libraryAlbums(signal, collection, offset, undefined, snapshot), [collection]);
   const { loading, more } = useMoreGroups("music:" + collection, state, update, load, mergeAlbums);
   // 一段就能读完时按本地语言排序；分段读取时保持服务器的顺序，续取时已显示的不会移动。
   const folders = useMemo(() => state && state.total <= GROUP_PAGE ? [...state.folders].sort((a, b) => collator.compare(a.path, b.path)) : state?.folders ?? [], [state]);

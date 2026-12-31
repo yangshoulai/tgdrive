@@ -370,10 +370,10 @@ class UserRoutes:
             return 200, await user.unfinished(token, query.get("view", ["recent"])[0], int(query.get("limit", ["12"])[0])), {"Cache-Control": "no-store"}
         if method == "GET" and route == "/library/albums":
             return 200, await user.library_albums(token, query.get("q", [""])[0], query.get("collection", ["included"])[0],
-                                                   int(query.get("offset", ["0"])[0]), int(query.get("limit", ["2000"])[0])), {}
+                                                   int(query.get("offset", ["0"])[0]), int(query.get("limit", ["2000"])[0]), query.get("snapshot", [""])[0]), {}
         if method == "GET" and route == "/library/folders":
             return 200, await user.library_folders(token, query.get("view", [""])[0], query.get("q", [""])[0], query.get("collection", ["included"])[0],
-                                                   int(query.get("offset", ["0"])[0]), int(query.get("limit", ["2000"])[0])), {}
+                                                   int(query.get("offset", ["0"])[0]), int(query.get("limit", ["2000"])[0]), query.get("snapshot", [""])[0]), {}
         if route == "/library/rules" and method == "GET" and not private:
             return 200, user.library_rules(token), {"Cache-Control": "no-store"}
         if route == "/library/policy" and not private:

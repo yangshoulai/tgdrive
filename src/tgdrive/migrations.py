@@ -1071,6 +1071,13 @@ def _to_59(db) -> None:
     db.execute("PRAGMA user_version = 59")
 
 
+def _to_60(db) -> None:
+    # 存储通道实际对应的数字频道 ID（telegram/places.py）：用户名写法要向 Telegram 查询，NULL 表示还没有核实。
+    if "chat_id" not in {row[1] for row in db.execute("PRAGMA table_info(telegram_bots)")}:
+        db.execute("ALTER TABLE telegram_bots ADD COLUMN chat_id TEXT")
+    db.execute("PRAGMA user_version = 60")
+
+
 MIGRATIONS = {int(name[4:]): function for name, function in list(globals().items()) if name.startswith("_to_")}
 SCHEMA_VERSION = max(MIGRATIONS)
 

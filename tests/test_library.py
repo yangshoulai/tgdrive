@@ -199,6 +199,34 @@ class LibraryTests(unittest.TestCase):
         last = self.get("/api/user/v1/library/albums?limit=3&offset=3")
         self.assertEqual((last["albums"], [item["path"] for item in last["folders"]], last["next"]), ([], ["音3/"], None))
 
+    def test_pages_come_from_one_snapshot_while_files_change(self):
+        now = time.time()
+        clip = lambda name, stamp: self.put(f"{name}/a.mp4", b"\x00\x00\x00\x18ftypisom" + name.encode() * 9, "video/mp4", stamp)
+        for index in range(6):
+            clip(f"集{index}", now - index)
+        url = "/api/user/v1/library/folders?view=videos&limit=2"
+        first = self.get(url)
+        self.assertEqual(self.get(url)["snapshot"], first["snapshot"], "没有写入时直接复用")
+        # 翻页途中：排在后面的一组有了新文件（本来会跳到最前面被漏掉），新增一组，另有一组被删除。
+        self.put("集4/b.mp4", b"\x00\x00\x00\x18ftypisom" + b"b" * 64, "video/mp4", now + 10)
+        clip("新", now + 20)
+        asyncio.run(self.app.objects.delete_objects(self.scope, ["集3/a.mp4"]))
+        seen, offset = [item["path"] for item in first["folders"]], first["next"]
+        while offset is not None:
+            body = self.get(f"{url}&offset={offset}&snapshot={first['snapshot']}")
+            self.assertEqual(body["snapshot"], first["snapshot"])
+            seen += [item["path"] for item in body["folders"]]
+            offset = body["next"]
+        self.assertEqual(seen, ["集0/", "集1/", "集2/", "集4/", "集5/"], "不漏、不重，已删除的不再出现")
+        fresh = self.get(url)
+        self.assertNotEqual(fresh["snapshot"], first["snapshot"])
+        self.assertEqual([item["path"] for item in fresh["folders"]], ["新/", "集4/"], "重新打开时看到最新内容")
+        # 快照只能用于原来的查询；过期后按新的汇总继续。
+        other = self.get(f"/api/user/v1/library/folders?view=photos&offset=2&snapshot={first['snapshot']}")
+        self.assertEqual((other["total"], other["folders"]), (0, []))
+        self.app.user._snapshots._items.clear()
+        self.assertEqual(self.get(f"{url}&offset=2&snapshot={first['snapshot']}")["total"], 6)
+
     def test_search_matches_path_or_tags_literally(self):
         self.put("music/100%_a.mp3", b"ID3" + b"\x01" * 64, "audio/mpeg")
         self.put("music/1000xa.mp3", b"ID3" + b"\x02" * 64, "audio/mpeg")

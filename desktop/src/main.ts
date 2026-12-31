@@ -1066,7 +1066,7 @@ function start() {
     fromSettings("mcp:save", async (_event, change: unknown) => {
       if (!mcp || !change || typeof change !== "object") throw new Error("请联网登录后再设置");
       const state = await mcp.save(change);
-      if (!state.enabled || !state.knowledge) indexController?.revokeExternal();
+      if (!state.enabled || !state.knowledge || (change as { renew?: unknown }).renew === true) indexController?.revokeExternal();
       return { ...state, bases: await indexController?.externalBases().catch(() => 0) ?? 0 };
     });
 

@@ -34,7 +34,7 @@ export async function dropServiceWorkers(session: Session) {
 
 export type GatewayOptions = {
   localUiRoot?: string;
-  onRead?: (pathname: string, response: Response | null, elapsed: number) => void;
+  onRead?: (pathname: string, response: Response | null, elapsed: number, request: Request) => void;
   /** 读取文件内容的响应头已就绪：判断正在看的视频是否要联网（indexing/video-reads.ts）。不能读取响应体。 */
   onContent?: (request: Request, url: URL, response: Response) => void;
   /** 当前服务器地址（如 https://tessera.example.com），未配置时返回 null。每个请求都会读取，修改地址立即生效。 */
@@ -183,7 +183,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
     try {
       let response = await options.synced?.(request, url).catch(() => null) ?? (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
       if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
-      if (request.method === "GET") { reported = true; options.onRead?.(url.pathname, response, performance.now() - started); options.onContent?.(request, url, response); }
+      if (request.method === "GET") { reported = true; options.onRead?.(url.pathname, response, performance.now() - started, request); options.onContent?.(request, url, response); }
       // 引擎在连不上服务器时自己返回目录记录（x-tessera-local: offline），同样算作离线。
       const proxyDown = unreachable(response.status, response.headers.get("content-type"));
       const down = proxyDown || response.headers.get("x-tessera-local") === "offline";
@@ -238,7 +238,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
     } catch (error) {
       if (request.signal?.aborted) throw error;
       if (!stillCurrent()) return failure(503, "connection_changed", "服务器连接已更改，请重试");
-      if (request.method === "GET" && !reported) options.onRead?.(url.pathname, null, performance.now() - started);
+      if (request.method === "GET" && !reported) options.onRead?.(url.pathname, null, performance.now() - started, request);
       connectivity?.report(false, `${request.method} ${url.pathname}：${(error instanceof Error ? error.message : String(error)).replace(/\w+:\/\/\S+/g, "<地址>")}`.slice(0, 300));
       if (queued !== null && pending) {
         const captured = await pending.capture(url.pathname, queued, stillCurrent);

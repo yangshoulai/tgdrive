@@ -377,7 +377,7 @@ export class Transfers {
         const stat = await fs.promises.stat(local).catch(() => null);
         if (!stat?.isFile()) throw new Error(`「${path.basename(local)}」不是可以上传的文件`);
         items.push({ local, path: remote, size: stat.size, mtime: stat.mtimeMs, type: typeof entry.type === "string" ? entry.type.slice(0, 200) : undefined,
-          public: typeof entry.public === "boolean" ? entry.public : undefined });
+          public: typeof entry.public === "boolean" ? entry.public : undefined, ifAbsent: (["skip", "suffix"] as const).find(value => value === entry.ifAbsent) });
       }
       const share = Array.isArray(raw.share) ? (raw.share as unknown[]).filter((item): item is string => typeof item === "string" && item.endsWith("/") && item.startsWith(destination)) : [];
       check();
@@ -532,11 +532,15 @@ export class Transfers {
       }
       case "folder_check": return this.folders.resolve(args.id, args.files).map(({ path: file, size, modified }) => ({ path: file, size, modified }));
       case "folder_upload": {
-        const target = args.target, items = Array.isArray(args.items) ? args.items as { from?: unknown; path?: unknown }[] : [];
+        const target = args.target, items = Array.isArray(args.items) ? args.items as { from?: unknown; path?: unknown; size?: unknown; modified?: unknown }[] : [];
         if (!normalPath(target) || target && !target.endsWith("/") || !items.length || items.length > 1000
           || !items.every(item => normalPath(item?.path, target) && item.path && !item.path.endsWith("/"))) throw new Error("上传位置不正确");
         const files = this.folders.resolve(args.id, items.map(item => item.from));
-        await run("upload:add", { items: files.map((file, index) => ({ local: file.local, path: items[index].path, type: contentType(file.path) })), destination: target });
+        // 卡片上确认的是生成方案时的那些文件：之后变过的要重新确认。旧版界面不带大小与时间，不核对。
+        const changed = files.find((file, index) => typeof items[index].size === "number" && (file.size !== items[index].size
+          || typeof items[index].modified === "number" && items[index].modified !== 0 && file.modified !== items[index].modified));
+        if (changed) throw new Error(`「${path.basename(changed.local)}」在列出之后被修改过，请让助手重新查看后再上传`);
+        await run("upload:add", { items: files.map((file, index) => ({ local: file.local, path: items[index].path, type: contentType(file.path), ifAbsent: args.conflict === "suffix" ? "suffix" : "skip" })), destination: target });
         return { ok: files.length };
       }
       case "status": case "control": break;

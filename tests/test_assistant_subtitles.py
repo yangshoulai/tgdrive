@@ -68,6 +68,27 @@ class SubtitleToolTests(AssistantCase):
             self.assertIn("已有中文字幕", str(again), "译文已存在时不重复翻译")
         self.run_async(run())
 
+    def test_videos_are_found_behind_many_other_files_and_large_folders_continue(self):
+        async def run():
+            user, conversation = await self.ready()
+            await self.video("大/zz.mkv", ("en", srt(3)))
+            row = dict(self.app.metadata.db.execute("SELECT * FROM objects WHERE key='大/zz.mkv'").fetchone())
+
+            def add(keys, content_type):
+                with self.app.metadata.transaction() as db:
+                    db.executemany(f"INSERT INTO objects({','.join(row)}) VALUES({','.join('?' * len(row))})",
+                                   [tuple({**row, "key": key, "content_type": content_type, "metadata_id": None}.values()) for key in keys])
+            add((f"大/{i:05d}.jpg" for i in range(5001)), "image/jpeg")
+            [tool] = await self.tools(user, conversation, call("propose_translate_subtitles", paths=["/大/"]))
+            self.assertEqual((tool["status"], tool["result"]["count"]), ("ok", 1), tool)
+            add((f"大/a{i:03d}.mkv" for i in range(500)), "video/x-matroska")
+            [tool] = await self.tools(user, conversation, call("propose_translate_subtitles", paths=["/大/"]))
+            self.assertEqual(tool["status"], "error")
+            self.assertIn('after="/大/a499.mkv"', str(tool), "前 500 部都没有字幕时说明从哪里继续")
+            [tool] = await self.tools(user, conversation, call("propose_translate_subtitles", paths=["/大/"], after="/大/a499.mkv"))
+            self.assertEqual(tool["result"]["count"], 1)
+        self.run_async(run())
+
     def test_stopped_job_resumes_and_scope_is_respected(self):
         async def run():
             user, conversation = await self.ready()

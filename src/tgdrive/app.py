@@ -131,6 +131,11 @@ def create_app(data_dir: str | Path = "./data", *, static_dir: str | Path | None
     app.assistant = assistant
     app.telegram_bot = telegram_bot
     app.replicator = replicator if run_scheduler else None
+
+    def committed(info, scope=None) -> None:
+        app.media.committed(info, scope)
+        replicator.committed(info.key)
+    objects.on_commit = committed
     return app
 
 

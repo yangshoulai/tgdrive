@@ -1,6 +1,8 @@
 """工具按需加载（docs/assistant-design.md §60）：常用工具常驻，其余按用户的话提前准备或由模型加载。"""
+import json
 import unittest
 
+from tests.eval import toolkit_report
 from tests.test_assistant import AssistantCase, answer, call
 from tgdrive.assistant import service as _service  # noqa: F401  注册全部工具
 from tgdrive.assistant import toolkits
@@ -40,7 +42,39 @@ class KitTests(unittest.TestCase):
         self.assertIn("download", toolkits.guess(["上网查一下"]), "上网常接着下载，一起准备")
         self.assertEqual(toolkits.guess(["把 /a.txt 改名为 b.txt"]), set())
         self.assertIn("images", toolkits.guess(["看看"], attachments=True))
+        # 文件夹的名字不代表要做的事；同一句话里真正说了要做什么时照常准备。
+        self.assertEqual(toolkits.guess(["/下载/ 里一共有多少个文件？", "把 /相册导入/ 里的截图挪到 /相册导入/截图/", "看看/音乐收藏/2024/里面"]), set())
+        self.assertEqual(toolkits.guess(["把 /下载/ 打包成 zip"]), {"archive"})
+        self.assertIn("computer", toolkits.guess(["把 /照片/ 下载到电脑"]))
+        self.assertIn("download", toolkits.guess(["https://example.com/a/b/"]))
+        self.assertEqual(toolkits.guess(["每组只留修改时间最新的，其余放进回收站"]), set())
+        self.assertIn("cleanup", toolkits.guess(["回收站里有什么"]))
         self.assertEqual(toolkits.guess(["继续"], {"find_duplicates", "list_folder"}), {"cleanup"}, "对话里用过的组继续带上")
+
+
+class EvaluationTests(unittest.TestCase):
+    """评测用例的真实问法都要能提前准备好工具；改提示词、工具或 KITS 后不用跑真实模型就能发现猜漏。"""
+    INDIRECT = {"t-indirect"}  # 故意说得很绕，用来测模型自己加载
+
+    def test_offline_report_prepares_every_direct_request_and_stays_small(self):
+        cases = json.loads(toolkit_report.CASES.read_text())
+        for terminal in ("web", "desktop", "telegram"):
+            with self.subTest(terminal=terminal):
+                turns = toolkit_report.simulate(cases, terminal)
+                self.assertEqual({turn.case for turn in turns if turn.missed}, self.INDIRECT)
+                result = toolkit_report.summarize(turns)
+                self.assertGreaterEqual(result["needing"], 20)
+                self.assertLess(result["tools_offered"], result["tools_all"] * 0.6)
+                self.assertGreater(result["net_saved"], 0)
+                self.assertLess(result["unused_kits"], 0.8, "提前准备了太多用不到的工具")
+
+    def test_cases_only_name_existing_tools(self):
+        for case in json.loads(toolkit_report.CASES.read_text()):
+            for turn in case.get("turns") or [case]:
+                with self.subTest(case=case["id"]):
+                    names = {*turn.get("tools_any", []), *turn.get("tools_all", []), *turn.get("tools_none", [])}
+                    self.assertLessEqual(names, set(TOOLS))
+                    self.assertIn(turn.get("kit", "share"), toolkits.KITS)
 
 
 class OnDemandTests(AssistantCase):

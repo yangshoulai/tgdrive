@@ -2,7 +2,7 @@
 // 协议与网页端相同（web/src/user/uploads.tsx）：
 // - 秒传：≥ 64 KiB 的文件先算内容指纹（与 src/tgdrive/fingerprint.py 一致），≥ 8 MiB 的先按大小预检；命中时不传输数据。
 // - ≤ 64 MiB 单次 PUT /files；更大的分段上传（/uploads），已完成的分段记在任务里，续传有效期 7 天（与服务端清理一致）。
-// - 同名文件替换原文件（服务端保留已有的公开链接）；文件夹上传后公开时，全部成功后再公开顶层文件夹。
+// - 同名文件默认替换原文件（服务端保留已有的公开链接）；带 ifAbsent 的任务（助手发起的上传）从开始到提交都只新建，不替换；文件夹上传后公开时，全部成功后再公开顶层文件夹。
 // 源文件在排队后被移动、删除或修改时任务失败并说明原因。本机路径只来自 preload（用户选择或拖入的文件），不接受页面传来的路径字符串。
 // 不依赖 Electron（回源由外壳注入），便于在 Node 中测试（desktop/test/upload.test.mjs）。
 import { createHash, randomBytes } from "node:crypto";
@@ -42,14 +42,18 @@ export type UploadJob = {
   status: UploadStatus; phase: string | null; bytes: number; error: string | null; upload_id: string | null; upload_at: number; part_size: number;
   parts: [number, string][]; instant: boolean; waiting: boolean; created_at: number; updated_at: number;
   /** 只在云端当前版本是这个 ETag 时覆盖（优化视频后作为新版本传回）；不符时失败，不覆盖。 */ if_match: string | null;
+  /** 只新建，绝不替换云端已有的文件：skip 重名时失败，suffix 自动改名为「名称 (1)」。随任务保存，重试与重启后仍然有效。 */ if_absent: IfAbsent | null;
 };
 export type UploadSummary = {
   id: string; name: string; destination: string; private: boolean; status: UploadStatus; files: number; doneFiles: number; failedFiles: number; instantFiles: number;
   bytes: number; size: number; speed: number; error: string | null; waitingAccess: boolean; created_at: number; phase: string | null;
 };
-export type UploadItem = { local: string; path: string; size: number; mtime: number; type?: string; public?: boolean; ifMatch?: string };
+export type UploadItem = { local: string; path: string; size: number; mtime: number; type?: string; public?: boolean; ifMatch?: string; ifAbsent?: IfAbsent };
+export type IfAbsent = "skip" | "suffix";
 
 class Fatal extends Error {}
+/** 云端的文件与写入条件不符。 */
+class Conflict extends Fatal {}
 class Cancelled extends Error {}
 
 export class UploadQueue {
@@ -83,6 +87,8 @@ export class UploadQueue {
     // 旧版数据库补上 if_match 列。
     if (!(this.db.prepare("PRAGMA table_info(uploads)").all() as { name: string }[]).some(column => column.name === "if_match"))
       this.db.exec("ALTER TABLE uploads ADD COLUMN if_match TEXT");
+    if (!(this.db.prepare("PRAGMA table_info(uploads)").all() as { name: string }[]).some(column => column.name === "if_absent"))
+      this.db.exec("ALTER TABLE uploads ADD COLUMN if_absent TEXT");
     this.bucket = new TokenBucket(() => this.options.settings().limit);
     this.db.exec("UPDATE uploads SET status='queued', phase=NULL WHERE status='running'");
     // 私密空间的上传需要页面带来的访问凭据（只在内存中）：重启后先暂停，解锁私密空间后继续。
@@ -109,12 +115,12 @@ export class UploadQueue {
     const name = items.length === 1 ? path.basename(items[0].path) : tops.size === 1 && items[0].path.slice(destination.length).includes("/") ? [...tops][0] : `${items.length} 个文件`;
     this.db.prepare("INSERT INTO upload_batches(id,name,destination,share,created_at) VALUES(?,?,?,?,?)")
       .run(batch, name, destination, options.share?.length ? JSON.stringify(options.share) : null, now);
-    const insert = this.db.prepare("INSERT INTO uploads(id,batch,local,path,size,mtime,type,public,status,waiting,created_at,updated_at,if_match) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    const insert = this.db.prepare("INSERT INTO uploads(id,batch,local,path,size,mtime,type,public,status,waiting,created_at,updated_at,if_match,if_absent) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     for (const item of items) {
       const isPrivate = item.path.startsWith(PRIVATE_PREFIX);
       const waiting = isPrivate && !this.privateAccess;
       insert.run(newId(), batch, item.local, item.path, item.size, item.mtime, item.type || "application/octet-stream",
-        isPrivate || item.public === undefined ? null : item.public ? 1 : 0, waiting ? "paused" : "queued", waiting ? 1 : 0, now, now, item.ifMatch ?? null);
+        isPrivate || item.public === undefined ? null : item.public ? 1 : 0, waiting ? "paused" : "queued", waiting ? 1 : 0, now, now, item.ifMatch ?? null, item.ifAbsent ?? null);
     }
     this.changed();
     this.pump();
@@ -126,11 +132,13 @@ export class UploadQueue {
 
   /** 云端路径是否已有文件（本机下载任务重名时加序号）。私密空间锁定时抛出错误。 */
   async exists(remote: string): Promise<boolean> {
-    const job = { path: remote } as UploadJob;
-    const response = await this.request(job, `/files/info?path=${encodeURIComponent(remote)}`, { method: "GET" });
-    if (response.status === 404) { await response.body?.cancel(); return false; }
-    await this.result(response);
-    return true;
+    return Boolean(await this.info({ path: remote } as UploadJob));
+  }
+
+  private async info(job: UploadJob, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+    const response = await this.request(job, `/files/info?path=${encodeURIComponent(job.path)}`, { method: "GET" }, signal);
+    if (response.status === 404) { await response.body?.cancel(); return null; }
+    return this.result(response);
   }
 
   batchSummary(id: string) {
@@ -308,9 +316,16 @@ export class UploadQueue {
     try {
       await this.checkSource(job);
       let result: Record<string, unknown> | null = null;
-      // 有条件覆盖时不走秒传（秒传接口不检查版本）。
-      if (job.size >= INSTANT_MIN_SIZE && !job.upload_id && !job.if_match) result = await this.tryInstant(job, signal);
-      if (!result) result = job.size > (this.options.multipartThreshold ?? MULTIPART_THRESHOLD) ? await this.multipart(job, signal) : await this.single(job, signal);
+      for (let attempt = 0; !result; attempt++) {
+        if (job.if_absent) result = await this.claim(job, signal);
+        if (result) break;
+        try { result = await this.send(job, signal); }
+        catch (error) {
+          // 传输期间别处写入了同名文件，或者上一次其实已经成功、只是没有收到回应：重新核对一次云端。
+          if (!job.if_absent || !(error instanceof Conflict) || attempt >= 3) throw error;
+          Object.assign(job, this.job(job.id));
+        }
+      }
       if (signal.aborted) return;
       this.update(job.id, { status: "done", phase: null, bytes: job.size, error: null, upload_id: null, parts: "[]" });
       this.options.onDone?.(this.job(job.id) ?? job, result);
@@ -321,6 +336,31 @@ export class UploadQueue {
       if (error instanceof Fatal && /私密空间/.test(error.message)) { this.update(job.id, { status: "paused", waiting: 1, phase: null, error: error.message }); return; }
       this.update(job.id, { status: "failed", phase: null, error: message(error) });
       this.checkFinished(job.batch);
+    }
+  }
+
+  private async send(job: UploadJob, signal: AbortSignal) {
+    // 有条件覆盖时不走秒传。
+    const instant = job.size >= INSTANT_MIN_SIZE && !job.upload_id && !job.if_match ? await this.tryInstant(job, signal) : null;
+    return instant ?? (job.size > (this.options.multipartThreshold ?? MULTIPART_THRESHOLD) ? await this.multipart(job, signal) : await this.single(job, signal));
+  }
+
+  /** 只新建的任务：云端没有同名文件时返回 null，可以上传；已有的正是这个文件时返回它的信息，不必再传；
+   *  是别的文件时按设置改名后重新核对，或者失败。 */
+  private async claim(job: UploadJob, signal: AbortSignal): Promise<Record<string, unknown> | null> {
+    const wanted = job.path;
+    for (let number = 1; ; number++) {
+      const found = await this.info(job, signal);
+      if (!found) return null;
+      if (await sameContent(job, found, signal)) return found;
+      // 分段上传绑定了保存位置，不能改到别处继续。
+      if (job.upload_id) await this.request(job, `/uploads/${job.upload_id}`, { method: "DELETE" }).then(response => response.body?.cancel(), () => undefined);
+      Object.assign(job, { upload_id: null, parts: [] });
+      this.update(job.id, { upload_id: null, parts: "[]", bytes: 0 });
+      if (job.if_absent !== "suffix" || number >= 1000) throw new Conflict("云端已有同名文件，没有覆盖");
+      const dot = wanted.lastIndexOf("."), split = dot > wanted.lastIndexOf("/") + 1 ? dot : wanted.length;
+      job.path = `${wanted.slice(0, split)} (${number})${wanted.slice(split)}`;
+      this.update(job.id, { path: job.path });
     }
   }
 
@@ -342,7 +382,8 @@ export class UploadQueue {
       this.update(job.id, { phase: "hashing" });
       const fingerprint = await fingerprintFile(job.local, job.size, done => this.setProgress(job, done, true), signal);
       this.setProgress(job, 0, true);
-      const result = await this.json(job, "/files/instant", { path: job.path, size: job.size, fingerprint, content_type: job.type, ...(job.public === null ? {} : { public: job.public }) }, signal);
+      const result = await this.json(job, "/files/instant", { path: job.path, size: job.size, fingerprint, content_type: job.type,
+        ...(job.public === null ? {} : { public: job.public }), ...(job.if_absent ? { if_absent: true } : {}) }, signal);
       if (!result.hit) return null;
       this.update(job.id, { instant: 1 });
       return result;
@@ -362,7 +403,7 @@ export class UploadQueue {
       try {
         return await this.slot(signal, async () => {
           this.setProgress(job, 0);
-          const response = await this.request(job, `/files${query}`, { method: "PUT", headers: { "content-type": job.type, ...(job.if_match ? { "if-match": `"${job.if_match}"` } : {}) },
+          const response = await this.request(job, `/files${query}`, { method: "PUT", headers: { "content-type": job.type, ...(job.if_match ? { "if-match": `"${job.if_match}"` } : {}), ...(job.if_absent ? { "if-none-match": "*" } : {}) },
             body: this.fileBody(job, 0, job.size, signal) }, signal);
           return await this.result(response);
         });
@@ -452,7 +493,7 @@ export class UploadQueue {
     this.options.onProgress?.(job.batch, "completing", job.size, job.size);
     const parts = [...done.entries()].sort((a, b) => a[0] - b[0]);
     return this.json(current, `/uploads/${uploadId}/complete`, { parts, ...(current.public === null ? {} : { public: current.public }),
-      ...(current.if_match ? { if_match: current.if_match } : {}) }, signal);
+      ...(current.if_match ? { if_match: current.if_match } : {}), ...(current.if_absent ? { if_absent: true } : {}) }, signal);
   }
 
   /** 一批全部成功后公开顶层文件夹（网页端「上传后公开文件夹」）。 */
@@ -526,7 +567,7 @@ export class UploadQueue {
     const detail = error.message ?? `HTTP ${response.status}`;
     if (error.code === "private_locked" || response.status === 423) throw new Fatal("私密空间已锁定，解锁后继续上传");
     if (response.status === 401) throw new Fatal("登录已过期，请重新登录后重试");
-    if (response.status === 409 && error.code === "version_conflict") throw new Fatal("云端文件已在别处修改，没有覆盖");
+    if (response.status === 409 && error.code === "version_conflict") throw new Conflict("云端文件已在别处修改，没有覆盖");
     if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) throw new Fatal(detail);
     throw new Error(detail);
   }
@@ -594,6 +635,7 @@ export class UploadQueue {
       bytes: Number(row.bytes), error: row.error == null ? null : String(row.error), upload_id: row.upload_id == null ? null : String(row.upload_id), upload_at: Number(row.upload_at),
       part_size: Number(row.part_size), parts: JSON.parse(String(row.parts ?? "[]")) as [number, string][], instant: Number(row.instant) === 1, waiting: Number(row.waiting) === 1,
       created_at: Number(row.created_at), updated_at: Number(row.updated_at), if_match: row.if_match == null ? null : String(row.if_match),
+      if_absent: row.if_absent === "skip" || row.if_absent === "suffix" ? row.if_absent : null,
     }));
   }
 
@@ -602,6 +644,20 @@ export class UploadQueue {
     this.changeTimer = setTimeout(() => { this.changeTimer = null; this.options.onChange?.(); }, 300);
     this.changeTimer.unref?.();
   }
+}
+
+/** 云端的文件是不是就是这个本机文件：大小相同，且 ETag 与内容相符（单次上传为 MD5，分段上传为「各段 MD5 的 MD5-段数」）。 */
+async function sameContent(job: UploadJob, found: Record<string, unknown>, signal: AbortSignal) {
+  if (Number(found.size) !== job.size) return false;
+  const [, digest, count] = /^"?([0-9a-f]{32})(?:-(\d+))?"?$/.exec(String(found.etag ?? "")) ?? [];
+  if (!digest || count && (!job.part_size || Math.ceil(job.size / job.part_size) !== Number(count))) return false;
+  const size = count ? job.part_size : Math.max(1, job.size), all = createHash("md5");
+  for (let start = 0; start < Math.max(1, job.size); start += size) {
+    const hash = count ? createHash("md5") : all;
+    if (job.size) for await (const chunk of fs.createReadStream(job.local, { start, end: Math.min(start + size, job.size) - 1, signal })) hash.update(chunk as Buffer);
+    if (count) all.update(hash.digest());
+  }
+  return all.digest("hex") === digest;
 }
 
 /** 内容指纹：按 16 MiB 分块分别计算 SHA-256，再哈希「tgdrive-fp-v1\n + 文件大小(8 字节大端) + 全部块哈希」（与服务端一致）。 */

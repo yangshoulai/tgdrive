@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
+import logging
 import re
 import time
-from typing import Any
 
 from ..blobstore import BlobStore
 from ..crypto import derive_subkey, open_sealed, seal
@@ -13,8 +12,12 @@ from ..errors import NotFoundError, NotReadyError
 from ..keystore import KeyStore
 from ..metadata import Metadata
 from .client import TelegramAuthError, TelegramClient, TelegramError, TelegramNotFoundError
+from .places import bot_of, places
 from .pool import BotPool, BotState, PoolBot
-from .store import TelegramBlobStore, TelegramRef
+from .store import TelegramBlobStore
+
+
+log = logging.getLogger(__name__)
 
 
 class TelegramBotConfigStore:
@@ -55,6 +58,15 @@ class TelegramBotConfigStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def record_chat(self, bot_id: int, chat: object) -> str | None:
+        """记下 getChat 返回的数字频道 ID，用来判断两个通道是不是同一个频道（places.py）。"""
+        value = chat.get("id") if hasattr(chat, "get") else None
+        if type(value) is not int:
+            return None
+        with self.metadata.transaction() as db:
+            db.execute("UPDATE telegram_bots SET chat_id=? WHERE id=?", (str(value), bot_id))
+        return str(value)
+
     def storage_usage(self) -> dict[str, dict[str, int]]:
         """按通道对应的 Bot 汇总已记录的加密分片，复用短期缓存，不访问 Telegram。"""
         def read():
@@ -82,7 +94,7 @@ class TelegramBotConfigStore:
         client = client or TelegramClient(self.token(bot_id))
         try:
             me = await client.get_me()
-            await client.get_chat(row["channel_id"])
+            self.record_chat(bot_id, await client.get_chat(row["channel_id"]))
             member = await client.get_chat_member(row["channel_id"], int(me["id"]))
             if member.get("status") not in ("administrator", "creator"):
                 status = "Bot 不是该频道的管理员"
@@ -156,13 +168,7 @@ class ConfiguredBlobStore(BlobStore):
         self._telegram, self._signature = TelegramBlobStore(BotPool(pool_bots, min_interval=self.bot_interval)), signature
         return self._telegram
 
-    @staticmethod
-    def _telegram_bot_id(ref: str) -> str | None:
-        try:
-            value: Any = json.loads(ref)
-            return str(value["bot"]) if value.get("v") == 1 and "bot" in value else None
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return None
+    _telegram_bot_id = staticmethod(bot_of)
 
     # Telegram 每次下载请求都有固定开销：按 8 MiB 读取，一个 16 MiB 分片只需 2 次请求。
     TELEGRAM_READ_WINDOW = 8 * 1024 * 1024
@@ -180,22 +186,44 @@ class ConfiguredBlobStore(BlobStore):
         bot_id = self._telegram_bot_id(ref)
         return "local" if bot_id is None else f"bot:{bot_id}"
 
-    def _channel(self, ref: str) -> str | None:
-        return str(TelegramRef.decode(ref).chat) if self._telegram_bot_id(ref) is not None else None
+    def places(self) -> dict[str, str | None]:
+        return places(self.metadata.db)
+
+    async def resolve_places(self) -> bool:
+        """向 Telegram 查询还没有核实的频道 ID；全部查到时返回 True。Bot 自己查不到（已停用或失效）时换别的 Bot 查，公开用户名都能查到。"""
+        pool = self.pool()
+        if pool is None:
+            return False
+        for bot_id, place in self.places().items():
+            if place is not None or bot_id not in pool.bots:
+                continue
+            channel = pool.get(bot_id).channel_id
+            for asker in [bot_id, *(other for other in pool.enabled_ids() if other != bot_id)]:
+                try:
+                    if self.config.record_chat(int(bot_id), await pool.get(asker).client.get_chat(channel)):
+                        break
+                except (TelegramError, OSError) as exc:
+                    log.info("暂时没能核实存储通道的频道：%s", type(exc).__name__)
+        return all(self.places().values())
+
+    def copy_targets(self, ref: str) -> frozenset[str]:
+        """可以保存第二份的 Bot：已启用、频道已核实，并且不是主副本所在的频道。主副本的频道没有核实时不复制。"""
+        pool = self.pool()
+        if pool is None:
+            return frozenset()
+        known, bot_id = self.places(), self._telegram_bot_id(ref)
+        place = "local" if bot_id is None else known.get(bot_id)
+        return frozenset() if place is None else frozenset(item for item in pool.enabled_ids() if known.get(item) not in (None, place))
 
     def can_copy(self, ref: str) -> bool:
-        """有没有可以保存第二份的频道：已启用，且不是主副本所在的频道。"""
-        pool = self.pool()
-        channel = self._channel(ref)
-        return pool is not None and any(str(pool.get(bot_id).channel_id) != channel for bot_id in pool.enabled_ids())
+        return bool(self.copy_targets(ref))
 
     async def put_copy(self, key: str, data: bytes, ref: str) -> str:
         """把 ref 的同一份密文写到另一个频道，返回副本引用。"""
-        store = self._build()
-        if store is None or not self.can_copy(ref):
+        store, targets = self._build(), self.copy_targets(ref)
+        if store is None or not targets:
             raise NotReadyError("没有另一个可用的频道来保存副本")
-        channel = self._channel(ref)
-        return await store.put(key, data, avoid_channels=frozenset() if channel is None else frozenset({channel}))
+        return await store.put(key, data, exclude=frozenset(store.pool.bots) - targets)
 
     def bot_runtime(self) -> dict[str, dict[str, object]]:
         """返回当前进程中各 Bot 的退避状态，不包含 token 或频道内容。"""

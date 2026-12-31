@@ -6,6 +6,7 @@
 // 不依赖 Electron：密钥保管（Vault）与回源（Upstream）由外壳注入，便于在 Node 中测试（desktop/test/engine.test.mjs）。
 import { READ_LIMIT } from "../indexing/originals.js";
 import { contentType } from "../content-types.js";
+import type { Miss } from "../performance.js";
 import type { Wanted } from "../sync/host.js";
 import type { LocalCopy } from "../transfer/downloads.js";
 import fs from "node:fs";
@@ -28,6 +29,8 @@ export type EngineUsage = { ruleCount: number; bytes: number; pinnedBytes: numbe
   /** 私密副本的占用（私密空间解锁时才能统计，否则为 null）、封面与目录记录的占用。 */
   privateBytes: number | null; extraBytes: number };
 type Rule = { hash: string; kind: "file" | "folder"; path: string };
+/** 原样回源。reason 只用于「性能与诊断」说明读取文件内容为什么要联网，是固定的几类。 */
+export type Forward = (reason?: Miss) => Promise<Response>;
 export type Capture = { write(chunk: Uint8Array): Promise<void>; close(): Promise<void> };
 export type EngineOptions = {
   blockIO?: (direction: "read" | "write", bytes: number) => void;
@@ -201,7 +204,7 @@ export class FileEngine {
    * 网关调用：能处理的请求返回响应；forward 是原样回源（带 Cookie 等），未命中时用它并顺带保存。
    * 返回 null 表示与引擎无关，由网关自行转发。
    */
-  async handle(request: Request, url: URL, forward: () => Promise<Response>, capture?: (sink: Capture) => void): Promise<Response | null> {
+  async handle(request: Request, url: URL, forward: Forward, capture?: (sink: Capture) => void): Promise<Response | null> {
     if (request.method !== "GET") return null;
     // 页面请求带的存储桶编号：后台保存封面时用同一个，保存的封面才能被页面的封面地址命中。
     const bucket = url.searchParams.get("bucket_id");
@@ -227,7 +230,7 @@ export class FileEngine {
     return access ? this.openPrivate(access) : this.privateSpace;
   }
 
-  private async handleContent(space: Space | null, request: Request, url: URL, forward: () => Promise<Response>, capture?: (sink: Capture) => void): Promise<Response | null> {
+  private async handleContent(space: Space | null, request: Request, url: URL, forward: Forward, capture?: (sink: Capture) => void): Promise<Response | null> {
     if (!space) return null;
     const filePath = url.searchParams.get("path");
     // 普通空间不处理系统区（.tgdrive/）；私密空间只处理私密区（.tgdrive/private/）。
@@ -239,6 +242,8 @@ export class FileEngine {
     if (space.kind === "n" && bucket && owner !== undefined && bucket !== String(owner))
       return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
     const preview = url.searchParams.get("preview") === "1" && !url.searchParams.has("download") && !url.searchParams.has("cover_read");
+    // 核对后映射可能已被删除，所以先看有没有，才能区分「没有副本」与「副本是旧版本」。
+    const known = Boolean(space.index.path(space.keys.pathHash(filePath)));
     const located = await this.locate(space, filePath, request.signal, preview ? url.searchParams : null);
     // 核对时发现私密授权已失效：私密空间随之锁定，这次读取原样回源（由服务器拒绝）。
     if (space.kind === "p" && this.privateSpace !== space) return forward();
@@ -246,7 +251,7 @@ export class FileEngine {
     // 生成封面的读取（1 为后台补封面，2 为用户手动生成，服务器只对 1 降低优先级）：使用完整本机副本；
     // 缺内容时直接回源，不保存、不触发媒体预读，否则截一帧会把整个视频下载到本机。
     const coverRead = url.searchParams.has("cover_read");
-    if (coverRead && (!located || located.etag !== url.searchParams.get("v") || countMissing(located.entry, 0, located.entry.blocks - 1))) return forward();
+    if (coverRead && (!located || located.etag !== url.searchParams.get("v") || countMissing(located.entry, 0, located.entry.blocks - 1))) return forward(located ? "incomplete" : known ? "outdated" : "absent");
     if (located) {
       try {
         return await this.serveLocal(located, range, url.searchParams.get("download") === "1", request.signal, coverRead);
@@ -255,7 +260,7 @@ export class FileEngine {
         else if (!(error instanceof Offline)) throw error;
       }
     }
-    const response = await forward();
+    const response = await forward(known ? "outdated" : "absent");
     if (!this.isCurrentSpace(space)) { await response.body?.cancel(); throw new Error("登录状态已改变"); }
     return this.passThrough(space, filePath, response, capture);
   }

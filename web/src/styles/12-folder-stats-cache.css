@@ -140,3 +140,9 @@
 .replica-panel p { margin: 0; }
 .replica-scope, .replica-progress { display: grid; gap: 8px; justify-items: start; }
 .replica-progress > .progress { width: 100%; }
+.replica-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: var(--text-xs); }
+.replica-accounts { display: grid; margin: 0; padding: 0; list-style: none; }
+.replica-accounts > li { display: grid; gap: 2px; padding: 10px 0; font-size: var(--text-sm); }
+.replica-accounts > li + li { border-top: 1px solid var(--line); }
+.replica-accounts span { color: var(--ink-2); }
+.replica-accounts .tone-danger { color: var(--danger); }

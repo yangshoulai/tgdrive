@@ -228,7 +228,7 @@ export type BrowserEvent =
   /** 请用户选择允许助手查看的本机文件夹（只有桌面端会生成，§7.12）。 */
   | { type: "browser"; action: "folder_request"; reason: string | null }
   /** 上传已允许的本机文件夹里的文件：from 是文件夹内的相对路径，path 是云端路径。 */
-  | { type: "browser"; action: "folder_upload"; folder: string; folder_name: string; target: string; items: { from: string; path: string; size: number }[]; size: number }
+  | { type: "browser"; action: "folder_upload"; folder: string; folder_name: string; target: string; items: { from: string; path: string; size: number; modified?: number }[]; size: number; conflict?: "skip" | "suffix"; /** 没有看完整个文件夹。 */ partial?: boolean }
   /** 本机下载任务（只有桌面端会生成，§7.8）：本机解析出的票据，用户点击后在这台电脑上下载并上传到 target。 */
   | { type: "browser"; action: "local_fetch"; items: { ticket: string; name: string; folder?: string; size?: number | null; variant?: string | null }[]; target: string; size: number; private?: boolean };
 export type HttpDecision = "approved" | "rejected" | "expired" | "cancelled";

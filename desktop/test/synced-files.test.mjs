@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { SyncedFiles } from "../dist/synced-files.js";
+import { performanceSnapshot, recordRead, resetPerformance } from "../dist/performance.js";
 import { SyncHost } from "../dist/sync/host.js";
 import { MockCloud } from "./support/sync-cloud.mjs";
 
@@ -89,4 +90,23 @@ test("云端同时换了版本时中断，不拼接两个版本；同步线程�
   const started = Date.now(); assert.equal(await get(slow, at), null); assert.ok(Date.now() - started < 2000);
   assert.deepEqual(await slow.locate([{ key: KEY, etag: "x" }, { key: "别处", etag: "x" }]), [null, null]);
   assert.equal((await a.files.locate([{ key: "work/页.html", etag: a.cloud.objects.get("work/页.html").etag }])).filter(Boolean).length, 1, "不带大小也能按版本查");
+});
+
+test("性能统计分开记录同步原件与联网原因，不记录是哪个文件", async t => {
+  const a = await machine(t), size = a.data.length, route = "/api/user/v1/content";
+  const slow = new SyncedFiles({ bucket: 7, client: () => ({ locate: () => new Promise(() => undefined) }), folders: () => [{ remote: "work/" }], upstream: async () => { throw new Error(); }, wait: 30 });
+  resetPerformance(); t.after(resetPerformance);
+  // 与网关相同：同一个 Request 先问同步文件夹，没有接住时联网。
+  const read = async (files, at) => { const request = new Request(at), response = await files.handle(request, at); await response?.body.cancel(); recordRead(route, response ?? new Response("x"), 5, request); };
+  await read(a.files, url(KEY, a.etag, size)); await read(a.files, url(KEY, "旧版本", size)); await read(slow, url(KEY, a.etag, size));
+  const plain = url(KEY, a.etag, size); plain.searchParams.delete("v"); await read(a.files, plain);
+  await read(a.files, url("别处/一.mp4", a.etag, size));
+  recordRead(route, new Response("x", { headers: { "x-tessera-local": "partial" } }), 5);
+  recordRead(route, null, 5); recordRead("/api/user/v1/thumbnail", new Response("x", { headers: { "x-tessera-local": "hit" } }), 1);
+  const value = performanceSnapshot();
+  assert.deepEqual(value.sources.content, { synced: 1, copy: 0, partial: 1, remote: 4, offline: 0, failed: 1 });
+  assert.deepEqual(value.sources.cover, { synced: 0, copy: 1, partial: 0, remote: 0, offline: 0, failed: 0 });
+  assert.deepEqual(value.misses, { busy: 1, unmatched: 1, unversioned: 1, absent: 0, outdated: 0, incomplete: 1, direct: 1 });
+  assert.deepEqual(value.reads, { hit: 2, partial: 1, remote: 4, offline: 0, failed: 1 }, "旧版界面仍看到合计");
+  assert.ok(!JSON.stringify(value).includes("课程"));
 });

@@ -3263,7 +3263,7 @@ class AssistantService:
                     and (not self.trace.has_open_actions(state.conversation_id) and bool(_CONTINUE_PROMISE.search(reply.text))
                          or bool(_REDO_PROMISE.search(reply.text)))
                 assistant = {"text": self.guard.redact(reply.text), "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in calls],
-                             "model_id": model["id"], "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
+                             "model_id": model["id"], "input_tokens": reply.input_tokens, "cached_tokens": reply.cached_tokens, "output_tokens": reply.output_tokens,
                              "prompt_estimate": estimate}
                 # 输出达到长度上限：工具参数可能不完整，执行时给出明确原因；没有工具调用时提示回复不完整。
                 # 选用了知识库却一次工具都没调用、也没有引用资料：让模型先查再答（§46）。寒暄不提醒。

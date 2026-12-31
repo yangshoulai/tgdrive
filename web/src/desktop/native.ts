@@ -158,7 +158,7 @@ type Bridge = {
   transfers: TransferBridge;
 };
 export type McpState = { enabled: boolean; files: boolean; knowledge: boolean; token: string; url: string; running: boolean; error: string | null;
-  /** 只支持启动程序的应用使用的转发脚本。 */ command: string; args: string[]; used: { at: number; name: string } | null; /** 允许使用的知识库数量。 */ bases: number };
+  /** 只支持启动程序的应用使用的转发脚本。 */ command: string; args: string[]; used: { at: number; name: string; source?: "files" | "knowledge" } | null; /** 允许使用的知识库数量。 */ bases: number };
 
 /** 传输（docs/desktop-client-design.md §7.4）。 */
 export type TransferStatus = "listing" | "queued" | "running" | "paused" | "done" | "failed";
@@ -479,7 +479,10 @@ export type PerformanceSample = ResourceUsage & {
   stalls: { at: number; duration: number; kind: string }[];
   covers: { reading: number; waiting: number; painting: number } | null;
   disk: number[]; rates: { download: number; upload: number }; active: number; longest: number; mainDelay: number; slow: number[];
+  /** 合计，同步原件算在 hit 里。sources 按读取的内容分开计数，misses 是读取文件内容时联网的原因；较早的外壳没有这两项。 */
   reads: Record<"hit" | "partial" | "remote" | "offline" | "failed", number>;
+  sources?: Record<"content" | "cover" | "directory", Record<"synced" | "copy" | "partial" | "remote" | "offline" | "failed", number>>;
+  misses?: Record<"busy" | "unmatched" | "unversioned" | "absent" | "outdated" | "incomplete" | "direct", number>;
   times: Record<"image" | "video" | "directory" | "content" | "cover", { count: number; median: number | null; p95: number | null }>;
 };
 export type ResourceUsage = { cpu: number; memoryBytes: number };

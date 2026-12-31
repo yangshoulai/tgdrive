@@ -209,6 +209,35 @@ test("独立线程与直接引擎互读同一目录：范围读取、离线重�
   } finally { await reopened?.close(); await store.close(); await t.cleanup(); }
 });
 
+test("性能统计的联网原因由存储线程传回：没有副本、副本是旧版本、只有一部分", async () => {
+  const { LocalStore } = await import("../dist/store.js");
+  const { performanceSnapshot, recordRead, resetPerformance } = await import("../dist/performance.js");
+  const t = await setup(), route = "/api/user/v1/content";
+  const config = { autoSave: true, capGiB: 1, connections: 4, location: null, privateCopies: false };
+  const store = new LocalStore({ defaultRoot: t.root, device: "dev_" + "y".repeat(22), vault: t.vault, upstream: t.server.upstream, config: () => config, save: value => Object.assign(config, value), changed() {} });
+  resetPerformance();
+  try {
+    await t.engine.close(); await store.start(false); await store.verifiedAccount(1, () => true, true);
+    const read = async (path, { cover = false, range } = {}) => {
+      const url = new URL("https://tessera.localhost" + route + "?" + new URLSearchParams({ path, ...(cover ? { cover_read: "1", v: t.server.etagOf(t.server.state.files.get(path)) } : {}) }));
+      const request = new Request(url, { headers: range ? { range } : {} });
+      const response = await store.handle(request, url, () => t.server.upstream(route + url.search, { headers: range ? { range } : {} }));
+      await response.arrayBuffer(); recordRead(route, response, 1, request);
+    };
+    t.server.state.files.set("a.bin", file(MiB + 9)); await read("a.bin"); await read("a.bin");
+    t.server.state.files.set("b.bin", file(3 * MiB)); await read("b.bin", { range: "bytes=0-1048575" }); await read("b.bin", { cover: true });
+    assert.deepEqual(performanceSnapshot().sources.content, { synced: 0, copy: 1, partial: 0, remote: 3, offline: 0, failed: 0 });
+    const { misses } = performanceSnapshot();
+    assert.deepEqual({ absent: misses.absent, incomplete: misses.incomplete, direct: misses.direct }, { absent: 2, incomplete: 1, direct: 0 });
+    // 同一路径换成新版本：预览写明了新版本，旧副本不能用。
+    t.server.state.files.set("a.bin", file(MiB + 10));
+    const at = new URL("https://tessera.localhost" + route + "?" + new URLSearchParams({ path: "a.bin", preview: "1", bucket_id: "1", v: t.server.etagOf(t.server.state.files.get("a.bin")), size: String(MiB + 10) }));
+    const request = new Request(at), response = await store.handle(request, at, () => t.server.upstream(route + at.search));
+    await response.arrayBuffer(); recordRead(route, response, 1, request);
+    assert.equal(performanceSnapshot().misses.outdated, 1);
+  } finally { resetPerformance(); await store.close(); await t.cleanup(); }
+});
+
 test("存储线程：私密清单锁定时失效、分页全局筛选、取消后不再保留", async () => {
   const { LocalStore } = await import("../dist/store.js");
   const t = await setup();

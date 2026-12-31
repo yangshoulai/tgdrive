@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass, replace
 
 LOADER = "load_tools"
+# 路径里的文件夹名不代表用户要做的事：「/下载/ 里的重复文件」不是要下载。只去掉写全的目录部分，网址不受影响。
+_FOLDERS = re.compile(r"(?<![:/A-Za-z0-9._%-])/(?:[^/\s，。；：！？、]+/)+")
 
 
 @dataclass(frozen=True)
@@ -26,7 +28,7 @@ class Kit:
 KITS: dict[str, Kit] = {
     "cleanup": Kit("清理与回收站", "查找重复文件、大文件、空文件夹；查看、恢复或彻底删除回收站内容",
                    ("find_large_files", "find_duplicates", "find_empty_folders", "list_trash", "trash_stats", "propose_restore", "propose_purge_trash"),
-                   r"重复|相同的|一样的|最大|大文件|占用|占空间|空间|腾出|空文件夹|空目录|空的|清理|清空|清掉|回收站|恢复|还原|找回|彻底|永久"
+                   r"重复|相同的|一样的|最大|大文件|占用|占空间|空间|腾出|空文件夹|空目录|空的|清理|清空|清掉|(?<!移到)(?<!移入)(?<!放进)(?<!放到)(?<!放入)回收站|恢复|还原|找回|彻底|永久"
                    r"|duplicate|largest|biggest|trash|clean|restore|recycle"),
     "archive": Kit("复制与压缩", "复制文件或文件夹、解压、打包成 ZIP",
                    ("propose_copy", "propose_extract", "propose_compress"),
@@ -41,7 +43,7 @@ KITS: dict[str, Kit] = {
                     r"https?://|magnet:|下载|离线|抓取|保存.{0,12}(网|图|视频|链接|相册)|任务|curl|wget|m3u8|youtube|download|fetch"),
     "web": Kit("上网与网页", "网络搜索、读取网页、请求 HTTP 接口、收集网页里的链接和相册",
                ("web_search", "http_request", "inspect_page", "collect_links", "analyze_page", "collect_gallery", "get_collection"),
-               r"https?://|www\.|网页|网站|网址|网上|上网|联网|搜一下|搜索一下|查一下|查查|最新|新闻|接口|相册|爬|\bapi\b|\bhttp\b|web|online|internet|search",
+               r"https?://|www\.|网页|网站|网址|网上|上网|联网|搜一下|搜索一下|查一下|查查|(?<!时间)(?<!日期)最新|新闻|接口|相册|爬|\bapi\b|\bhttp\b|web|online|internet|search",
                ("download",)),
     "media": Kit("媒体库", "浏览音乐、影视、相册、书籍媒体库，整理歌单，补全媒体信息、歌词、字幕与封面，把外文字幕翻译成中文，播放音乐",
                  ("browse_library", "list_playlists", "read_media_text", "propose_playlist", "propose_media_assets", "ui_generate_thumbnails",
@@ -53,7 +55,7 @@ KITS: dict[str, Kit] = {
                     ("desktop_download", "local_upload", "local_reveal", "transfer_status", "transfer_control", "local_status", "local_keep",
                      "local_remove", "local_open", "ui_cache_status", "ui_cache_files", "ui_clear_cache",
                      "local_folders", "request_local_folder", "list_local_files", "upload_local_files", "sync_status", "sync_control"),
-                    r"本机|本地|电脑|桌面|传输|上传|下载|保留|离线|缓存|访达|资源管理器|应用打开|(word|excel|wps|photoshop)打开"
+                    r"本机|本地|电脑|桌面|传输|上传|下载|始终保留|保留(在|到)|离线(?!下载)|缓存|访达|资源管理器|应用打开|(word|excel|wps|photoshop)打开"
                     r"|同步|冲突|d盘|e盘|computer|local|sync|upload|download|offline|cache|finder"),
     "images": Kit("画图与附件", "生成或修改图片，把绘图结果或对话附件保存到 Tessera", ("image_generation", "propose_save_attachment"),
                   r"画|绘|生成.{0,12}(图|海报|头像|壁纸|插图|logo)|改图|修图|壁纸|头像|插图|附件|这张|这几张|图片|照片|保存|存到|收下"
@@ -78,6 +80,7 @@ def expand(kits) -> set[str]:
 def guess(texts, used=(), *, attachments: bool = False) -> set[str]:
     """按用户最近的话、对话里用过的工具和附件猜测需要的组。"""
     kits = {KIT_OF[name] for name in used if name in KIT_OF}
+    texts = [_FOLDERS.sub(" ", text) for text in texts]
     kits |= {name for name, kit in KITS.items() if kit.hint and any(re.search(kit.hint, text, re.IGNORECASE) for text in texts)}
     if attachments:
         kits.add("images")

@@ -1,6 +1,6 @@
 /** 文件预览窗口：按类型选择预览引擎，管理上一个／下一个、最小化、旋转与编辑。按需加载。 */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
-import { useSubtitleTranslation } from "./user/subtitle-jobs";
+import { takePreferredSubtitle, useSubtitleTranslation } from "./user/subtitle-jobs";
 import * as api from "./api";
 import { readPreviewText, TEXT_PREVIEW_LIMIT, type PreviewText } from "./preview-data";
 import { encodeText } from "./text-encoding";
@@ -412,7 +412,7 @@ export function PreviewModal({ position, file, url, downloadUrl, poster, grid, t
   // 在线查找：只给本人的音视频（我的文件与已解锁的私密空间）；保存了新的歌词或字幕后播放器重新读取并选中它。
   const findable = media && ownSource && Boolean(onFindMedia) && (!active.key.startsWith(".tgdrive/") || api.isPrivatePath(active.key));
   const translation = useSubtitleTranslation(ownSource && kind === "video" && onTranslateSubtitle && !active.key.startsWith(".tgdrive/") ? active.key : null);
-  const [assetChange, setAssetChange] = useState<{ revision: number; prefer?: string }>({ revision: 0 });
+  const [assetChange, setAssetChange] = useState<{ revision: number; prefer?: string }>(() => ({ revision: 0, prefer: takePreferredSubtitle(active.key) }));
   const missingCover = findable && kind === "audio" && !active.thumbnails?.includes("thumb") && active.thumbnail_status !== "ready";
   useEffect(() => { if (missingCover) onMissingCover?.(active); }, [missingCover, active.key, active.etag]);  // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {

@@ -13,7 +13,8 @@ import { lazyView, preloadWhenIdle } from "../lazy";
 import { LoadingState, Button, EmptyState, Icon, toast, type IconName } from "../ui";
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
 import { CacheTasksProvider } from "../user/cache";
-import { DIALOGS } from "../user/dialogs";
+import { DIALOGS, SubtitleJobsDialog } from "../user/dialogs";
+import { isActive, useSubtitleJobs, useSubtitleJobSync } from "../user/subtitle-jobs";
 import { type Command } from "../user/command-shortcut";
 import { favoriteIcon, folderName, useFavorites, useFavoritesSync } from "../user/favorites";
 import { useMediaMemory } from "../user/media-memory";
@@ -289,6 +290,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
 
   // 文件助手：右侧浮层（§5.8）。可用时空闲预加载分块。
   const assistantAvailable = Boolean(assistant.config?.available);
+  useSubtitleJobSync(session.bucket_id ?? null, assistantAvailable);
+  const subtitleJobs = useSubtitleJobs(), subtitleTasks = subtitleJobs.filter(job => job.status !== "completed");
+  const [subtitlesOpen, setSubtitlesOpen] = useState(false);
   const [assistantStatus, setAssistantStatus] = useState<AssistantDockStatus>({ running: false, pending: 0, private: false });
   const [assistantHost, setAssistantHost] = useState<HTMLElement | null>(null);
   const [conversationRequest, setConversationRequest] = useState<{ id: string } | null>(null);
@@ -617,6 +621,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   if (fileDownloads) activities.push({ id: "downloads", label: `下载到本机 ${fileDownloads}`, icon: "download", open: () => navigate("uploads") });
   if (pendingChanges) activities.push({ id: "edited", label: `${pendingChanges} 个本机修改未上传`, icon: "edit", open: () => navigate("uploads", "opened") });
   if (downloadsActive) activities.push({ id: "offline", label: `下载任务 ${downloadsActive}`, icon: "link", open: () => navigate("downloads") });
+  if (subtitleTasks.length) activities.push({ id: "subtitles", label: subtitleTasks.some(isActive) ? `正在翻译字幕 ${subtitleTasks.filter(isActive).length}` : `${subtitleTasks.length} 个字幕翻译停下了`,
+    icon: "film", open: () => setSubtitlesOpen(true), warning: subtitleTasks.some(job => job.status === "failed") });
   const sidebarToggleLabel = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
 
   return <QuickUnlockContext.Provider value={touchIdUnlock}><PrivateSessionProvider enabled>
@@ -720,6 +726,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         location: searchLocation(file.key),
       })}
       onClose={() => setPaletteOpen(false)} onOpenFolder={openFolder} />}
+    {subtitlesOpen && <SubtitleJobsDialog onClose={() => setSubtitlesOpen(false)} />}
     {upload.elements}
     </PreviewHost>
     </CacheTasksProvider>

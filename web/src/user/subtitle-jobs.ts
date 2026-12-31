@@ -30,7 +30,7 @@ function schedule() {
       const known = new Set(jobs.map(job => job.id));
       const active = jobs.filter(isActive).map(job => job.id);
       items.filter(item => known.has(item.id) || isActive(item)).forEach(put);
-      // 在别处取消的任务不会再返回。
+      // 服务器总是返回全部进行中的任务：缺席的已在别处取消。
       jobs = jobs.filter(job => !active.includes(job.id) || items.some(item => item.id === job.id));
       changed();
     }).catch(() => undefined).finally(schedule);
@@ -42,6 +42,34 @@ export function followSubtitleJobs() {
   void api.subtitleJobs().then(items => { items.filter(isActive).forEach(put); changed(); schedule(); }).catch(() => undefined);
 }
 export function forgetSubtitleJob(id: string) { jobs = jobs.filter(job => job.id !== id); changed(); schedule(); }
+
+/** 任务列表与导航用：进行中与停下的任务，以及本次打开页面期间完成的。 */
+export function useSubtitleJobs(): api.SubtitleJob[] {
+  return useSyncExternalStore(listener => { listeners.add(listener); return () => void listeners.delete(listener); }, () => jobs);
+}
+/** 登录后读取一次，刷新页面、换设备后也能看到进行中和停下的任务。换账号时清掉上一个账号的。 */
+export function useSubtitleJobSync(account: number | null, enabled: boolean) {
+  useEffect(() => {
+    if (!enabled || account === null) return;
+    let live = true;
+    void api.subtitleJobs().then(items => { if (live) { items.filter(item => isActive(item) || item.status === "failed").forEach(put); changed(); schedule(); } }).catch(() => undefined);
+    return () => { live = false; jobs = []; window.clearTimeout(timer); changed(); };
+  }, [account, enabled]);
+}
+
+/** 接下来打开这部影片时选中译文。播放窗口可能是另一个窗口，所以经浏览器存储传递，一分钟内有效。 */
+const PREFER_KEY = "tessera:subtitle-prefer";
+export function preferSubtitle(path: string, asset: string | null) {
+  if (asset) try { localStorage.setItem(PREFER_KEY, JSON.stringify({ path, asset, at: Date.now() })); } catch { /* 存储不可用时由用户自己选 */ }
+}
+export function takePreferredSubtitle(path: string): string | undefined {
+  try {
+    const value = JSON.parse(localStorage.getItem(PREFER_KEY) ?? "null") as { path: string; asset: string; at: number } | null;
+    if (value?.path !== path) return undefined;
+    localStorage.removeItem(PREFER_KEY);
+    return Date.now() - value.at < 60_000 ? `metadata:${value.asset}` : undefined;
+  } catch { return undefined; }
+}
 
 export async function subtitleOptions(fresh = false): Promise<api.SubtitleOptions> {
   if (!fresh && options && Date.now() - optionsAt < OPTIONS_TTL) return options;

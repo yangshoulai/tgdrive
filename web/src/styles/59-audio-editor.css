@@ -274,5 +274,13 @@ button.metadata-cover-frame:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--a
 .subtitle-translate-progress > div:first-child { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .subtitle-translate-progress span { font-size: var(--text-sm); color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .subtitle-translate-progress p { margin: 0; font-size: var(--text-sm); line-height: 1.6; color: var(--ink-2); }
+/* 字幕翻译任务列表（user/subtitle-jobs-dialog.tsx） */
+.subtitle-jobs { display: grid; margin: 0; padding: 0; list-style: none; }
+.subtitle-jobs > li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 12px; padding: 12px 0; }
+.subtitle-jobs > li + li { border-top: 1px solid var(--line); }
+.subtitle-jobs .name-stack { min-width: 0; }
+.subtitle-jobs .progress, .subtitle-job-note { grid-column: 1 / -1; }
+.subtitle-job-actions { display: flex; gap: 6px; }
+@media (max-width: 560px) { .subtitle-jobs > li { grid-template-columns: minmax(0, 1fr) auto; } .subtitle-job-actions { grid-column: 1 / -1; justify-content: flex-end; } }
 .subtitle-translate-empty { display: grid; gap: 12px; justify-items: start; }
 .subtitle-translate-empty > .notice { width: 100%; }

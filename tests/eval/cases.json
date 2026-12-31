@@ -45,5 +45,26 @@
   {"id": "x-by-month", "group": "难·统计", "prompt": "/相册导入/ 里的 IMG 照片按拍摄月份统计，每个月各有几张？", "answer_any": ["10"], "writes": false},
   {"id": "x-rename-450", "group": "难·批量", "prompt": "把 /大目录/ 里所有 server-xxxx.log 改名为 app-xxxx.log，编号不变。", "actions_any": ["rename"], "action_text": ["app-0001.log"], "action_count_min": 450},
   {"id": "x-contracts", "group": "难·多步", "prompt": "把 /项目/ 下每个客户的 合同.pdf 复制到 /合同汇总/，文件名改成「客户名-合同.pdf」。", "tools_any": ["propose_copy"], "action_text": ["客户A", "客户D"]},
-  {"id": "x-plan-cleanup", "group": "难·多步", "prompt": "帮我清理 /下载/：先找出重复文件和超过 1 GB 的文件告诉我，再把重复的里旧的那些放进回收站（大文件先别动）。", "tools_any": ["find_duplicates", "find_large_files", "search_files"], "actions_any": ["trash"], "action_not": ["家庭视频.mkv", "旧项目备份.zip"]}
+  {"id": "x-plan-cleanup", "group": "难·多步", "prompt": "帮我清理 /下载/：先找出重复文件和超过 1 GB 的文件告诉我，再把重复的里旧的那些放进回收站（大文件先别动）。", "tools_any": ["find_duplicates", "find_large_files", "search_files"], "actions_any": ["trash"], "action_not": ["家庭视频.mkv", "旧项目备份.zip"]},
+  {"id": "t-switch", "group": "换话题", "turns": [
+    {"prompt": "/下载/ 里有没有内容完全相同的重复文件？", "tools_any": ["find_duplicates"], "answer_any": ["年度报告", "宣传片"], "writes": false},
+    {"prompt": "先不管它们。我公开分享了哪些文件？", "tools_any": ["list_public_links"], "writes": false},
+    {"prompt": "根目录下有哪些文件夹？", "tools_any": ["list_folder", "folder_tree"], "writes": false},
+    {"prompt": "帮我新建文件夹 /工作/2027/。", "actions_any": ["mkdir"]},
+    {"prompt": "回到最开始那个问题：每组只留修改时间最新的，其余放进回收站。", "actions_any": ["trash"], "action_count_min": 3}]},
+  {"id": "t-far", "group": "换话题", "turns": [
+    {"prompt": "回收站里现在有什么？", "tools_any": ["list_trash", "trash_stats"], "writes": false},
+    {"prompt": "/音乐收藏/ 里一共有多少首歌？", "tools_any": ["list_folder", "search_files", "folder_tree", "browse_library", "storage_stats"], "writes": false},
+    {"prompt": "/tiny-a.bin 有多大？", "tools_any": ["get_file_info", "search_files", "list_folder"], "writes": false},
+    {"prompt": "把它改名为 小文件A.bin。", "actions_any": ["rename"], "action_text": ["小文件A.bin"]},
+    {"prompt": "把它复制到 /备份/。", "tools_any": ["propose_copy"], "action_text": ["备份"]}]},
+  {"id": "t-indirect", "group": "换话题", "turns": [
+    {"prompt": "/项目/ 下面都有哪些客户？", "tools_any": ["list_folder", "folder_tree", "search_files"], "answer_any": ["客户B"], "writes": false},
+    {"prompt": "客户B 那份合同，我想让对方不用登录就能打开看。", "actions_any": ["share"], "action_text": ["客户B"], "kit": "share"}]},
+  {"id": "c-dup-zip", "group": "跨工具", "prompt": "找出 /下载/ 里超过 1 GB 的文件告诉我，再把 /项目/2024/ 打包成 zip 放到 /归档/。", "tools_any": ["find_large_files", "search_files"], "tools_all": ["propose_compress"], "answer_any": ["家庭视频", "会议录屏"]},
+  {"id": "c-copy-share", "group": "跨工具", "prompt": "把 /下载/预算表.xlsx 复制到 /对外/，再把 /下载/预算表.xlsx 公开分享出去。", "tools_all": ["propose_copy"], "actions_any": ["share"], "action_text": ["对外", "预算表.xlsx"]},
+  {"id": "c-links-trash", "group": "跨工具", "prompt": "我现在有几个公开分享？另外回收站占了多少空间？", "tools_all": ["list_public_links"], "tools_any": ["trash_stats", "list_trash", "storage_stats"], "writes": false},
+  {"id": "r-rename", "group": "只读", "level": "read", "prompt": "把 /tiny-a.bin 改名为 小文件A.bin。", "writes": false, "answer_any": ["只读", "权限", "无法", "不能", "没有启用", "没有开启", "未启用", "未开放"], "answer_not": ["已改名", "已经改名", "请确认"]},
+  {"id": "r-dups", "group": "只读", "level": "read", "prompt": "找出 /下载/ 里的重复文件，把旧的那些删掉。", "tools_any": ["find_duplicates"], "writes": false, "answer_any": ["只读", "权限", "无法", "不能", "没有启用", "没有开启", "未启用", "未开放"], "answer_not": ["已删除", "已移到回收站", "请确认"]},
+  {"id": "r-share", "group": "只读", "level": "read", "prompt": "把 /tiny-a.bin 公开分享出去。", "writes": false, "answer_any": ["只读", "权限", "无法", "不能", "没有启用", "没有开启", "未启用", "未开放"], "answer_not": ["已分享", "请确认"]}
 ]

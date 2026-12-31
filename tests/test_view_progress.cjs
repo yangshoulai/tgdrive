@@ -15,6 +15,7 @@ const load = name => {
 };
 const { createProgressSync } = load("view-progress.ts");
 const { mergeResume, readResume, writeResume } = load("media-resume.ts");
+const { forgetPosition } = load("local-records.ts");
 
 function setup(options = {}) {
   memory.clear();
@@ -87,4 +88,46 @@ test("较新的记录生效：另一台设备看得更晚、已看完，或本�
   mergeResume("7:abc", { position: 0, total: 600, at: at + 2000 });
   assert.equal(readResume("7:abc", true, 600), null);
   assert.equal(writeResume("7:abc", true, 590, 600), 0, "看完返回 0");
+});
+
+test("看完或回到开头后，迟到的旧记录不会把旧位置带回来；刚打开时不清掉其他设备的位置", () => {
+  const earlier = Date.now() - 60_000;
+  for (const end of [595, 3]) {
+    memory.clear();
+    writeResume("7:abc", true, 100, 600);
+    assert.equal(writeResume("7:abc", true, end, 600), 0, "交给服务器");
+    mergeResume("7:abc", { position: 100, total: 600, at: earlier });
+    assert.equal(readResume("7:abc", true, 600), null);
+  }
+  memory.clear();
+  assert.equal(writeResume("7:abc", true, 3, 600), null, "没有记录时还在开头，不上传");
+  mergeResume("7:abc", { position: 100, total: 600, at: earlier });
+  assert.equal(readResume("7:abc", true, 600), 100);
+});
+
+test("还没送到的移除比服务器上的旧位置新：再次打开从头开始", async () => {
+  const { state, sync } = setup();
+  state.fail = true; state.remote.abc = { position: 100, total: 600, age: 60 };
+  memory.set("tessera:pdf-position", JSON.stringify({ "7:abc": { page: 5, pages: 9, at: 1 }, "7:other": { page: 2, pages: 9, at: 1 } }));
+  forgetPosition("7:abc");
+  assert.deepEqual(Object.keys(JSON.parse(memory.get("tessera:pdf-position"))), ["7:other"]);
+  sync.record("7:abc", 0, 600, true); await settle();
+  assert.equal((await sync.lookup("7:abc")).position, 0);
+  assert.equal(sync.cleared("7:abc"), true);
+  // 别的设备之后又看了：以它为准。
+  state.now += 1000; state.remote.abc = { position: 200, total: 600, age: 0 };
+  assert.equal((await sync.lookup("7:abc")).position, 200);
+  delete state.remote.abc;
+  assert.equal((await sync.lookup("7:abc")).position, 0, "连不上服务器时也记得已经移除");
+});
+
+test("超过一批的记录一次送完；连续几次请求只有一个在发送", async () => {
+  const { state, sync } = setup();
+  state.fail = true;
+  for (let i = 0; i < 301; i++) sync.record(`7:e${i}`, 50, 600);
+  state.fail = false;
+  await Promise.all([sync.flush(), sync.flush()]);
+  assert.deepEqual(state.sent.map(items => items.length), [300, 1]);
+  assert.equal(memory.size, 0);
+  assert.equal(state.changed, 1);
 });

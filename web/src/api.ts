@@ -640,13 +640,14 @@ export const library = (view: LibraryView, options: { cursor?: string; limit?: n
 export type LibraryFolder = { path: string; count: number; size: number; latest: number; samples: LibraryItem[] };
 /** 相册、影视与书籍按文件夹分组（按最近时间倒序），每组带最多 4 个样本用作封面。 */
 /** 分组接口按段返回：total 为全部分组数，files 为全部文件数，next 为下一段的 offset。 */
-type GroupPage = { total: number; files: number; next: number | null };
-export const libraryFolders = (view: "photos" | "videos" | "books", signal?: AbortSignal, collection: LibraryCollection = "included", offset = 0, limit = 120) =>
-  request<{ folders: LibraryFolder[] } & GroupPage>(`/api/user/v1/library/folders?${new URLSearchParams({ view, collection, offset: String(offset), limit: String(limit) })}`, { signal });
+/** snapshot：续取下一段时带上，各段取自同一份汇总，期间有文件写入也不漏不重。旧版服务器没有。 */
+type GroupPage = { total: number; files: number; next: number | null; snapshot?: string };
+export const libraryFolders = (view: "photos" | "videos" | "books", signal?: AbortSignal, collection: LibraryCollection = "included", offset = 0, limit = 120, snapshot = "") =>
+  request<{ folders: LibraryFolder[] } & GroupPage>(`/api/user/v1/library/folders?${new URLSearchParams({ view, collection, offset: String(offset), limit: String(limit), ...(snapshot ? { snapshot } : {}) })}`, { signal });
 /** 一张专辑：标签里专辑名相同的歌曲（不区分艺人）；album 为 "" 的一项是没有专辑的歌曲。samples 按曲目号排在最前的 4 首。 */
 export type LibraryAlbum = { album: string; count: number; size: number; duration: number; latest: number; artist: string | null; year: string | null; samples: LibraryItem[] };
-export const libraryAlbums = (signal?: AbortSignal, collection: LibraryCollection = "included", offset = 0, limit = 120) =>
-  request<{ albums: LibraryAlbum[]; /** 没有专辑的歌曲，按所在文件夹分组，排在全部专辑之后。 */ folders: LibraryFolder[]; total_albums: number; loose_files: number } & GroupPage>(`/api/user/v1/library/albums?${new URLSearchParams({ collection, offset: String(offset), limit: String(limit) })}`, { signal });
+export const libraryAlbums = (signal?: AbortSignal, collection: LibraryCollection = "included", offset = 0, limit = 120, snapshot = "") =>
+  request<{ albums: LibraryAlbum[]; /** 没有专辑的歌曲，按所在文件夹分组，排在全部专辑之后。 */ folders: LibraryFolder[]; total_albums: number; loose_files: number } & GroupPage>(`/api/user/v1/library/albums?${new URLSearchParams({ collection, offset: String(offset), limit: String(limit), ...(snapshot ? { snapshot } : {}) })}`, { signal });
 /** Telegram 交互机器人（用户）：available 为管理员已启用；link 是当前账号绑定的私聊与它的设置（保存位置、下载提醒）。 */
 export type TelegramLink = { tg_username: string | null; tg_name: string | null; folder: string; effective_folder: string; folder_follows_inbox: boolean; notify: boolean; created_at: number };
 export type TelegramStatus = { available: boolean; bot_username: string | null; assistant: boolean; link: TelegramLink | null };
@@ -1227,8 +1228,13 @@ export const createAdminBot = (name: string, token: string, channelId: string) =
 export const checkAdminBot = (id: number) => post<{ id: number; ok: boolean; status: string }>(`/api/admin/v1/bots/${id}/check`);
 export const reclaimStatus = (id: number) => request<{ chunks: number; gc: number; replicas?: number }>(`/api/admin/v1/bots/${id}/reclaim`);
 export const reclaimBot = (id: number, limit = 200) => post<{ reclaimed: number; failed: number; rebound_gc: number; remaining: number; errors: { reason: string; count: number }[] }>(`/api/admin/v1/bots/${id}/reclaim`, { limit }, 15 * 60000);
-/** 双频道副本：total／copied 是分片数，bytes 是需要两份的加密容量，unreadable 是读不出来又没有第二份的分片。 */
-export type ReplicaStatus = { enabled: boolean; mode: "all" | "folders"; channels: number; total: number; copied: number; bytes: number; pending_bytes: number; state: string; error: string | null; unreadable: number };
+/** 双频道副本：total／copied 是分片数（copied 只计确实在两个频道的），bytes 是需要两份的加密容量，unreadable 是读不出来又没有第二份的分片；
+ * together 两份在同一个频道，unverified 频道还没有核实；paused 是暂时不可用、稍后重试的通道。 */
+export type ReplicaStatus = { enabled: boolean; mode: "all" | "folders"; channels: number; total: number; copied: number; bytes: number; pending_bytes: number; state: string; error: string | null; unreadable: number;
+  together: number; unverified: number; unverified_channels: number; last_copied_at: number | null; checked_at: number | null; paused: { name: string; reason: string; retry_at: number }[] };
+/** 只有一份的文件数量，按账号；管理员看不到文件名。 */
+export type ReplicaAccount = { username: string; files: number; bytes: number; unreadable: number };
+export const replicaAccounts = async () => (await request<{ accounts: ReplicaAccount[] }>("/api/admin/v1/replicas/accounts")).accounts;
 export const replicaStatus = () => request<ReplicaStatus>("/api/admin/v1/replicas");
 export const saveReplicas = (enabled: boolean, mode: ReplicaStatus["mode"]) => post<ReplicaStatus>("/api/admin/v1/replicas", { enabled, mode });
 export const setAdminBotStatus = (id: number, status: "active" | "disabled") => post<void>(`/api/admin/v1/bots/${id}/status`, { status });

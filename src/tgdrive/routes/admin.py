@@ -130,6 +130,8 @@ class AdminRoutes:
                 return 200, self.telegram_bot.remove(), {}
         if route == "/replicas" and method == "GET":
             return 200, await self.admin.replica_status(token), {"Cache-Control": "no-store"}
+        if route == "/replicas/accounts" and method == "GET":
+            return 200, {"accounts": await self.admin.replica_accounts(token)}, {"Cache-Control": "no-store"}
         if route == "/replicas" and method == "POST":
             return 200, await self.admin.configure_replicas(token, csrf, payload.get("enabled"), payload.get("mode")), {}
         if method == "POST" and route == "/users":

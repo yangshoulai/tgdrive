@@ -517,6 +517,7 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
       const at = readResume(state.key, state.remember, value.duration);
       if (at !== null && value.currentTime < 5) {
         player.current?.seek(at);
+        state.last = { ...value, currentTime: at }; // 刚跳过去就关闭时，不能当成回到了开头
         toast.info(`已从 ${clockLabel(at)} 继续播放`, { label: "从头播放", onClick: () => player.current?.seek(0) });
         state.savedAt = Date.now();
         return;
@@ -528,8 +529,7 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
     const { key, remember } = resume.current;
     if (!key) return;
     const at = writeResume(key, remember, value.currentTime, value.duration);
-    // 刚打开还在开头时不上传：断网打开时不能把其他设备的位置清掉。
-    if (remember && (at || value.currentTime > value.duration / 2)) viewProgress.record(key, at, value.duration, urgent);
+    if (at !== null) viewProgress.record(key, at, value.duration, urgent);
   }
   const flushResume = () => {
     const state = resume.current;

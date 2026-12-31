@@ -80,11 +80,12 @@ class LocalFolderToolTests(DesktopToolCase):
         for source, to in (("/etc/passwd", None), ("../a", None), ("a\\b", None), ("a.pdf", "../../b"), ("a.pdf", ".tgdrive/x")):
             self.fails("upload_local_files", {"folder": "下载", "target": "/文档", "files": [{"from": source, **({"to": to} if to else {})}]}, "相对路径")
         self.fails("upload_local_files", {"folder": "下载", "target": "/文档"}, "只能给出一项")
-        self.answers["local_folder_check"] = {"files": [{"path": "三月.pdf", "size": 30}, {"path": "四月.pdf", "size": 40}, {"path": "没有要的.pdf", "size": 1}]}
+        self.answers["local_folder_check"] = {"files": [{"path": "三月.pdf", "size": 30}, {"path": "四月.pdf", "size": 40, "modified": 1_770_000_000}, {"path": "没有要的.pdf", "size": 1}]}
         self.existing.add("文档/三月.pdf")
         files = [{"from": "三月.pdf"}, {"from": "四月.pdf", "to": "2026/四月发票.pdf"}]
         output = self.run_tool("upload_local_files", {"folder": "下载", "target": "/文档", "files": files})
-        self.assertEqual(output.event["items"], [{"from": "四月.pdf", "path": "文档/2026/四月发票.pdf", "size": 40}])
+        self.assertEqual(output.event["items"], [{"from": "四月.pdf", "path": "文档/2026/四月发票.pdf", "size": 40, "modified": 1_770_000_000}])
+        self.assertEqual(output.event["conflict"], "skip")
         self.assertEqual((output.event["action"], output.event["folder"], output.event["target"], output.result["skipped"]), ("folder_upload", FOLDER["id"], "文档/", 1))
         output = self.run_tool("upload_local_files", {"folder": "下载", "target": "/文档", "files": files, "conflict": "suffix"})
         self.assertEqual([item["path"] for item in output.event["items"]], ["文档/三月 (1).pdf", "文档/2026/四月发票.pdf"])
@@ -93,6 +94,11 @@ class LocalFolderToolTests(DesktopToolCase):
         self.answers["local_folder_scan"] = {"files": [{"path": "照片/春/a.jpg", "size": 1}, {"path": "照片/b.jpg", "size": 2}], "total": 2, "bytes": 3}
         output = self.run_tool("upload_local_files", {"folder": "下载", "target": "/相册", "match": {"dir": "照片", "type": "image", "recursive": True}})
         self.assertEqual([item["path"] for item in output.event["items"]], ["相册/春/a.jpg", "相册/b.jpg"])
+        self.assertNotIn("partial", output.event)
+        self.answers["local_folder_scan"]["incomplete"] = True
+        output = self.run_tool("upload_local_files", {"folder": "下载", "target": "/相册", "match": {"dir": "照片", "type": "image", "recursive": True}})
+        self.assertTrue(output.event["partial"], "没有看完整个文件夹时卡片要说明")
+        self.assertIn("没有全部看完", output.result["note"])
         self.answers["local_folder_scan"]["total"] = 501
         self.fails("upload_local_files", {"folder": "下载", "target": "/相册", "match": {"type": "image"}}, "超过单次上限")
 

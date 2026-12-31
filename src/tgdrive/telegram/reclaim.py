@@ -17,6 +17,7 @@ import logging
 import time
 
 from .client import TelegramAuthError, TelegramError, TelegramRateLimitError
+from .places import places
 from .store import TelegramRef
 
 log = logging.getLogger(__name__)
@@ -104,6 +105,7 @@ class BotReclaimer:
         refs = [row[0] for row in self.metadata.db.execute(
             "SELECT DISTINCT blob_ref FROM chunks WHERE blob_ref LIKE ? ESCAPE '\\' LIMIT ?", (like, limit))]
         reclaimed = failed = 0
+        known = places(self.metadata.db)
         errors: dict[str, int] = {}
         for old in refs:
             try:
@@ -112,8 +114,10 @@ class BotReclaimer:
                 failed += 1
                 errors["引用格式无效"] = errors.get("引用格式无效", 0) + 1
                 continue
-            # 主副本不能转到副本所在的频道，否则两份又在同一处；没有别的频道可用时直接用副本顶替。
-            excluded = {source} | self._replica_bots(old)
+            # 主副本不能转到副本所在的频道（那里可能不止一个 Bot），否则两份又在同一处；没有别的频道可用时直接用副本顶替。
+            # 有副本时，还没有核实频道的 Bot 也不用。
+            copies_at = {known.get(bot_id) for bot_id in self._replica_bots(old)}
+            excluded = {source} | {bot_id for bot_id in targets if copies_at and (known.get(bot_id) is None or known.get(bot_id) in copies_at)}
             if not set(targets) - excluded:
                 if await self._use_replica(old, targets[0]):
                     reclaimed += 1

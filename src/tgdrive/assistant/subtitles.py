@@ -121,6 +121,7 @@ TERMS = (
 class SubtitleTranslator:
     IDLE_SECONDS = 30.0
     CONCURRENCY = 2   # 全站同时进行的任务；每个账号同时一个
+    HISTORY = 50      # 任务列表里最多带多少项已结束的
 
     def __init__(self, assistant) -> None:
         self.assistant, self.metadata, self.objects = assistant, assistant.metadata, assistant.objects
@@ -216,14 +217,15 @@ class SubtitleTranslator:
 
     def jobs(self, token: str, scope: Scope, key: str = "") -> list[dict[str, object]]:
         _, account = self.assistant._session(token)
-        sql, args = "SELECT * FROM subtitle_jobs WHERE user_id=?", [account.id]
-        if key:
-            sql += " AND metadata_id=?"
-            args.append(self.objects.head_object(scope, key).metadata_id)
-        return [self._json(row) for row in self.metadata.db.execute(sql + " ORDER BY created_at DESC LIMIT 50", args)]
+        return self.user_jobs(account.id, self.objects.head_object(scope, key).metadata_id if key else None)
 
-    def user_jobs(self, user_id: int) -> list[dict[str, object]]:
-        return [self._json(row) for row in self.metadata.db.execute("SELECT * FROM subtitle_jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 50", (user_id,))]
+    def user_jobs(self, user_id: int, metadata_id: str | None = None) -> list[dict[str, object]]:
+        """排队中与进行中的全部返回，不受条数限制（页面据此跟踪，缺席就当作已取消）；其余只给最近结束的 HISTORY 项。"""
+        where, args = "user_id=?" + (" AND metadata_id=?" if metadata_id else ""), (user_id, *([metadata_id] if metadata_id else []))
+        db = self.metadata.db
+        rows = [*db.execute(f"SELECT * FROM subtitle_jobs WHERE {where} AND status IN ('queued','running') ORDER BY status='queued', created_at", args),
+                *db.execute(f"SELECT * FROM subtitle_jobs WHERE {where} AND status NOT IN ('queued','running') ORDER BY updated_at DESC LIMIT ?", (*args, self.HISTORY))]
+        return [self._json(row) for row in rows]
 
     def control(self, token: str, csrf: str, ident: str, action: str) -> dict[str, object]:
         """cancel：停止并丢弃；resume：失败的任务从断点继续。"""
@@ -341,10 +343,18 @@ class SubtitleTranslator:
             log.exception("字幕翻译失败")
             self._update(ident, status="failed", error="翻译没有完成，请稍后继续")
 
+    def _same_source(self, row) -> None:
+        """原字幕还是开始翻译时的那一版。请求模型前核对，保存时在同一个事务里再核对一次。"""
+        found = self.metadata.db.execute("SELECT etag FROM file_media_assets WHERE id=? AND metadata_id=? AND kind='subtitle'",
+                                         (row["source_id"], row["metadata_id"])).fetchone()
+        if found is None or found["etag"] != row["source_etag"]:
+            raise JobStopped("原字幕已被删除，译文没有保存" if found is None else "翻译期间原字幕换成了另一版，译文没有保存，请重新翻译")
+
     def _check(self, row) -> None:
-        """每次请求模型前复核：系统解锁、账号可用、额度、模型仍允许使用。"""
+        """每次请求模型前复核：系统解锁、账号可用、额度、模型仍允许使用，原字幕没有变化。"""
         if not self.assistant.keystore.unlocked:
             raise JobStopped("系统已锁定，解锁后可以继续")
+        self._same_source(row)
         user = self.metadata.db.execute("SELECT status,bucket_id FROM users WHERE id=?", (row["user_id"],)).fetchone()
         if user is None or user["status"] != "active" or user["bucket_id"] != row["bucket_id"]:
             raise JobStopped("账号已停用")
@@ -424,8 +434,7 @@ class SubtitleTranslator:
         if file is None:
             raise NotFoundError
         info, asset, preamble, cues = await self._source(scope, file["key"], row["source_id"])
-        if asset["etag"] != row["source_etag"]:
-            raise VersionConflict("原文字幕已修改")
+        self._same_source(row)
         saved = self.assistant.trace._open(row["state_enc"], f"subtitle-job:{ident}") or {}
         wanted = [index for index, cue in enumerate(cues) if _worth(cue.text)]
         lines = {int(key): value for key, value in saved.get("lines", {}).items()}
@@ -474,7 +483,7 @@ class SubtitleTranslator:
                 current = self._records.row(info.metadata_id)
                 if current is None:
                     raise NotFoundError
-                self._records.commit_edit(scope, info, current["revision"], {}, [staged])
+                self._records.commit_edit(scope, info, current["revision"], {}, [staged], verify=lambda: self._same_source(row))
                 return staged["id"]
             except VersionConflict:
                 if attempt == 2:

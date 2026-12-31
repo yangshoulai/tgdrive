@@ -311,11 +311,14 @@ class FileMetadataStore:
             result[key] = value.strip()
         return result
 
-    def commit_edit(self, scope, info, revision, fields, staged, updates=(), remove=(), *, lyrics=False, subtitles=False, exclude=()):
+    def commit_edit(self, scope, info, revision, fields, staged, updates=(), remove=(), *, lyrics=False, subtitles=False, exclude=(), verify=None):
+        """verify：在同一个事务里执行的额外核对，不符时由它抛出异常，整个编辑不生效。"""
         check = self.guard(scope, info)
         now = time.time()
         with self.metadata.transaction() as db:
             check()
+            if verify is not None:
+                verify()
             row = self.row(info.metadata_id)
             if row is None or row["revision"] != revision:
                 raise VersionConflict("元数据已在别处修改，请重新打开编辑")

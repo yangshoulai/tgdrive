@@ -21,7 +21,8 @@ import { FavoritesNav, folderName as folderTitle, privateIcon, useFavorites } fr
 import { useAssistantConfig, useAssistantShortcut, type AssistantDockStatus } from "./user/assistant-hooks";
 import { AssistantLauncher } from "./user/assistant-launcher";
 import { type Command, useCommandPaletteShortcut } from "./user/command-shortcut";
-import { CommandPalette, DIALOGS } from "./user/dialogs";
+import { CommandPalette, DIALOGS, SubtitleJobsDialog } from "./user/dialogs";
+import { isActive, useSubtitleJobs, useSubtitleJobSync } from "./user/subtitle-jobs";
 import { useDownloadActivity } from "./user/download-activity";
 import { takePageImportRequest, usePageImport } from "./user/page-import";
 import { PrivateSessionProvider, usePrivateUnlocked } from "./user/private-session";
@@ -123,6 +124,8 @@ function WorkspaceSession({ justInitialized }: { justInitialized: boolean }) {
 
 type UserSection = "files" | "inbox" | "shared" | "trash" | "private" | "uploads" | "downloads" | "archives" | "cache" | "account" | "assistantPage" | "recent" | "starred" | "photos" | "videos" | "music" | "books";
 type Section = UserSection | AdminModule;
+/** 侧栏里除页面外，还有打开对话框的「字幕翻译」。 */
+type NavKey = Section | "subtitles";
 type Usage = { used_bytes: number; quota_bytes: number | null; id: number };
 
 const ADMIN_KEYS: readonly string[] = ADMIN_MODULES.map(item => item.key);
@@ -223,8 +226,8 @@ function StorageMeter({ usage, percent, onOpenCache }: { usage: Usage | null; pe
 }
 
 /** 系统管理的菜单：概览单独一组（无标题），其余按 ADMIN_MODULES 的 group 依次分组。 */
-function adminGroups(): NavGroup<Section>[] {
-  const result: NavGroup<Section>[] = [];
+function adminGroups(): NavGroup<NavKey>[] {
+  const result: NavGroup<NavKey>[] = [];
   for (const { group, ...item } of ADMIN_MODULES) {
     const last = result[result.length - 1];
     if (last && last.label === group) last.items.push(item);
@@ -313,6 +316,9 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   const assistantReady = !locked && !(!isAdmin && session.unlocked === false) && !(isAdmin && status === null);
   const assistant = useAssistantConfig(assistantReady);
   const assistantAvailable = Boolean(assistant.config?.available);
+  useSubtitleJobSync(session.bucket_id ?? null, assistantAvailable);
+  const subtitleJobs = useSubtitleJobs(), subtitleTasks = subtitleJobs.filter(job => job.status !== "completed");
+  const [subtitlesOpen, setSubtitlesOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantStatus, setAssistantStatus] = useState<AssistantDockStatus>({ running: false, pending: 0, private: false });
   const assistantPage = location.section === "assistantPage";
@@ -400,7 +406,8 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   const favoriteOpen = (section === "files" || section === "private") && favoriteList.some(item => item.path === location.prefix);
   // 个人空间与系统管理都按用途分组；管理员在两个工作区之间切换，侧栏只显示当前工作区的分组。
   const personalWorkspace = isAdmin ? "我的空间" : undefined;
-  const groups: NavGroup<Section>[] = [
+  const openItem = (key: NavKey) => key === "subtitles" ? setSubtitlesOpen(true) : navigate(key);
+  const groups: NavGroup<NavKey>[] = [
     { label: "文件", workspace: personalWorkspace, items: [
       { key: "files", label: "我的文件", icon: "folder" },
       { key: "inbox", label: "收件箱", icon: "box" },
@@ -420,6 +427,8 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
       { key: "uploads", label: "上传任务", icon: "upload", count: uploadsActive, live: uploadsActive > 0 },
       { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive, live: downloadsActive > 0 },
       { key: "archives", label: "压缩与解压", icon: "archive" },
+      // 打开的是对话框而不是页面，只在有任务进行或停下时出现。
+      ...(subtitleTasks.length ? [{ key: "subtitles" as const, label: "字幕翻译", icon: "film" as const, count: subtitleTasks.length, live: subtitleTasks.some(isActive) }] : []),
       { key: "cache", label: "本机缓存", icon: "monitor", count: cacheActive, live: cacheActive > 0 },
     ] },
     ...(isAdmin ? adminGroups() : []),
@@ -430,7 +439,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   useCommandPaletteShortcut(workspaceReady, togglePalette);
   const commands: Command[] = [
     ...groups.flatMap(group => group.items.map(item => ({ id: `nav:${item.key}`, label: item.label, group: "跳转", icon: item.icon,
-      hint: group.workspace === "系统管理" ? "系统管理" : group.label, run: () => navigate(item.key) }))),
+      hint: group.workspace === "系统管理" ? "系统管理" : group.label, run: () => openItem(item.key) }))),
     ...favoriteList.map(item => ({ id: `fav:${item.path}`, label: folderTitle(item.path), group: "常用文件夹", icon: (item.private ? privateIcon(item) : "folder") as IconName,
       hint: item.private ? "私密空间" : `/${item.path}`, run: () => navigate(item.private ? "private" : "files", item.path) })),
     { id: "act:upload", label: "上传文件", group: "操作", icon: "upload", keywords: "上传 文件夹",
@@ -455,7 +464,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
       ? ["nav:files", "nav:uploads", "nav:downloads", "nav:cache"].filter(id => id !== `nav:${section}`)
       : ["act:upload", "nav:recent", "nav:starred", "act:assistant", "act:docs"];
   return (
-    <AppShell active={section} onNavigate={key => navigate(key)} hrefFor={key => sectionUrl(key)} groups={groups} onSearch={workspaceReady ? togglePalette : undefined}
+    <AppShell active={section} onNavigate={openItem} hrefFor={key => sectionUrl(key === "subtitles" ? "uploads" : key)} groups={groups} onSearch={workspaceReady ? togglePalette : undefined}
       activeHighlight={!favoriteOpen}
       slot={{ label: "常用文件夹", after: "文件", render: rail => <FavoritesNav section={section} prefix={location.prefix} rail={rail}
         onOpen={path => navigate(api.isPrivatePath(path) ? "private" : "files", path)} hrefFor={path => sectionUrl(api.isPrivatePath(path) ? "private" : "files", path)} /> }}
@@ -492,6 +501,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? location.prefix : "" }}
         onFilesChanged={filesChanged} pageImport={pageImport} onPageImportDone={clearPageImport} onNavigate={(view, prefix) => navigate(view, prefix ?? "")}
         onOpenPage={id => { setAssistantOpen(false); navigate("assistantPage", id ?? ""); }} />}
+      {subtitlesOpen && <SubtitleJobsDialog onClose={() => setSubtitlesOpen(false)} />}
       {paletteOpen && <CommandPalette commands={commands} preferredIds={preferredCommands} onClose={() => setPaletteOpen(false)} onOpenFolder={prefix => navigate("files", prefix)} />}
       {/* 助手抽屉也在预览宿主内：消息里的附件图片直接打开预览。 */}
       </PreviewHost>

@@ -15,7 +15,7 @@ from .accounts import AccountService, clear_offline_destination
 from .authn import AuthenticationError, Session, hash_password
 from .errors import NotFoundError, NotReadyError, QuotaExceededError
 from .fingerprint import is_fingerprint
-from . import favorites, library as media_library, replicas
+from . import favorites, library as media_library, library_groups, replicas
 from .inbox import InboxState, clear_inbox, inbox_state, set_inbox
 from .playlists import ITEM_LIMIT as PLAYLIST_ITEMS, LIMIT as PLAYLIST_LIMIT, Playlists
 from .filekinds import kind_clause, kind_of, kind_totals, objects_by_kind
@@ -339,7 +339,11 @@ class AdminApi:
         self.accounts.sessions.require(token, role="admin", csrf=csrf, mutation=True)
         if type(limit) is not int:
             raise ValueError("每次认领数量必须是整数")
-        return await self._reclaimer().run_once(str(bot_id), limit=limit)
+        try:
+            return await self._reclaimer().run_once(str(bot_id), limit=limit)
+        finally:
+            if self.replicator is not None:
+                self.replicator.wake()  # 被移除的副本尽快补上
 
     async def replica_status(self, token: str) -> dict[str, object]:
         self.accounts.sessions.require(token, role="admin")
@@ -347,8 +351,13 @@ class AdminApi:
 
     async def configure_replicas(self, token: str, csrf: str, enabled: object, mode: object = None) -> dict[str, object]:
         self.accounts.sessions.require(token, role="admin", csrf=csrf, mutation=True)
-        self.replicator.configure(enabled, mode)
+        await self.replicator.aconfigure(enabled, mode)
         return await self.replicator.status()
+
+    async def replica_accounts(self, token: str) -> list[dict[str, object]]:
+        """只有一份的文件数量，按账号；不返回文件名。"""
+        self.accounts.sessions.require(token, role="admin")
+        return await self.replicator.pending_accounts()
 
     def set_bot_status(self, token: str, csrf: str, bot_id: int, status: str) -> None:
         self.accounts.sessions.require(token, role="admin", csrf=csrf, mutation=True)
@@ -479,6 +488,7 @@ class UserApi:
                  clients: ClientAuthStore | None = None) -> None:
         self.accounts, self.objects, self.clients = accounts, objects, clients
         self._playlists: Playlists | None = None
+        self._snapshots = library_groups.Snapshots()
 
     @property
     def playlists(self) -> Playlists:
@@ -952,7 +962,6 @@ class UserApi:
         return {"objects": self._objects_json([self.objects._object(row) for row in rows[:limit]]), "common_prefixes": [],
                 "next_cursor": rows[limit - 1]["key"] if len(rows) > limit else None}
 
-    _FOLDER_SQL = media_library.FOLDER_SQL
     LIBRARY_FOLDER_LIMIT = 2000
     _ALBUM_SQL, _TRACK_SQL = media_library.ALBUM_SQL, media_library.TRACK_SQL
     _field_sql = staticmethod(media_library.field_sql)
@@ -1108,104 +1117,72 @@ class UserApi:
             value["progress"] = {"position": row["progress_position"], "total": row["progress_total"], "at": row["progress_at"]}
         return {"objects": objects}
 
+    def _groups(self, owner: tuple, offset: int, limit: int, snapshot: str, collect):
+        """取一段分组与它们的样本文件（library_groups.py）。在查询线程里执行。返回（快照，本段的（分组，样本行），下一段的 offset）。"""
+        metadata, offset, limit = self.objects.metadata, max(0, offset), max(1, min(limit, self.LIBRARY_FOLDER_LIMIT))
+        revision = metadata.revision
+        found = self._snapshots.find(owner, snapshot, revision, offset == 0) or self._snapshots.add(owner, revision, collect())
+        page = found.groups[offset:offset + limit]
+        keys = [order[-1] for group in page for order in group.samples]
+        rows: dict[str, object] = {}
+        for at in range(0, len(keys), 500):
+            part = keys[at:at + 500]
+            rows.update((row["key"], row) for row in metadata.db.execute(
+                f"SELECT * FROM objects WHERE bucket_id=? AND key IN ({','.join('?' * len(part))})", (owner[0], *part)))
+        # 汇总之后被删除、移走的文件不再返回；整组都不在了就跳过这一组。
+        listed = [(group, samples) for group in page if (samples := [rows[order[-1]] for order in group.samples if order[-1] in rows])]
+        return found, listed, offset + len(page) if offset + len(page) < len(found.groups) else None
+
+    @staticmethod
+    def _group_totals(found, following: int | None) -> dict[str, object]:
+        return {"total": len(found.groups), "files": found.files, "next": following, "truncated": following is not None, "snapshot": found.ident}
+
     async def library_folders(self, token: str, view: str, query: str = "", collection: str = "included",
-                              offset: int = 0, limit: int = LIBRARY_FOLDER_LIMIT) -> dict[str, object]:
+                              offset: int = 0, limit: int = LIBRARY_FOLDER_LIMIT, snapshot: str = "") -> dict[str, object]:
         """媒体库按文件夹分组：相册、影视与书籍给出数量、大小、最近时间与最多 4 个样本（照片取最新的，
-        影视与书籍按路径取前几个），文件夹按最近时间倒序。按 offset、limit 取一段，total 与 files 是全部文件夹数与文件数，next 为下一段的 offset。音乐见 library_albums。"""
+        影视与书籍按路径取前几个），文件夹按最近时间倒序。按 offset、limit 取一段，total 与 files 是全部文件夹数与文件数，
+        next 为下一段的 offset；续取时带上返回的 snapshot，各段取自同一份汇总。音乐见 library_albums。"""
         if view not in ("photos", "videos", "books"):
             raise ValueError("浏览方式不正确")
         account, base, source, joins, sql, args = self._library_filter(token, view, query, collection)
-        bucket_id = account.bucket_id
         stamp = "COALESCE(b.taken_at, o.modified_at)" if view == "photos" else "o.modified_at"
-        sample = "stamp DESC, key" if view == "photos" else "key"
-        offset, limit = self._group_page(offset, limit)
 
         def read():
-            # 排序只带需要的几列，选出样本后再按主键取整行：整行参与多次窗口排序会慢好几倍。
-            return self.objects.metadata.db.execute(
-                f"WITH media AS MATERIALIZED (SELECT o.key AS key, o.size AS size, {stamp} AS stamp, {self._FOLDER_SQL} AS folder FROM {source} {joins} WHERE {sql}), "
-                "grouped AS MATERIALIZED (SELECT folder, count(*) AS total, sum(size) AS bytes, max(stamp) AS latest FROM media GROUP BY folder), "
-                "folders AS MATERIALIZED (SELECT * FROM grouped ORDER BY latest DESC, folder LIMIT ? OFFSET ?), "
-                f"ranked AS (SELECT key, folder, row_number() OVER (PARTITION BY folder ORDER BY {sample}) AS rank FROM media WHERE folder IN (SELECT folder FROM folders)) "
-                "SELECT x.*, g.folder AS folder, g.total AS total, g.bytes AS bytes, g.latest AS latest, "
-                "(SELECT count(*) FROM grouped) AS all_groups, (SELECT sum(total) FROM grouped) AS all_files FROM ranked r "
-                "JOIN folders g ON g.folder=r.folder JOIN objects x ON x.bucket_id=? AND x.key=r.key "
-                "WHERE r.rank<=4 ORDER BY g.latest DESC, g.folder, r.rank",
-                (*args, limit, offset, bucket_id)).fetchall()
-        rows = await self.objects.metadata.run_in_thread(read)
-        groups: dict[str, dict[str, object]] = {}
-        samples: dict[str, list] = {}
-        for row in rows:
-            path = row["folder"][len(base):]
-            if path not in groups:
-                groups[path] = {"path": path, "count": row["total"], "size": row["bytes"] or 0, "latest": row["latest"]}
-                samples[path] = []
-            samples[path].append(row)
-        folders = list(groups.values())
-        self._attach_samples(folders, samples, "path")
-        return {"folders": folders, **self._group_totals(rows, offset, len(folders))}
+            return self._groups((account.bucket_id, base, view, query.strip(), collection), offset, limit, snapshot, lambda: library_groups.by_folder(
+                map(tuple, self.objects.metadata.db.execute(f"SELECT o.key, o.size, {stamp} FROM {source} {joins} WHERE {sql}", args)), newest=view == "photos"))
+        found, page, following = await self.objects.metadata.run_in_thread(read)
+        folders = [{"path": group.name[len(base):], "count": group.count, "size": group.size, "latest": group.latest} for group, _ in page]
+        self._attach_samples(folders, [samples for _, samples in page])
+        return {"folders": folders, **self._group_totals(found, following)}
 
-    def _group_page(self, offset: int, limit: int) -> tuple[int, int]:
-        return max(0, offset), max(1, min(limit, self.LIBRARY_FOLDER_LIMIT))
-
-    @staticmethod
-    def _group_totals(rows, offset: int, count: int) -> dict[str, object]:
-        total = rows[0]["all_groups"] if rows else offset
-        more = offset + count < total
-        return {"total": total, "files": rows[0]["all_files"] if rows else 0, "next": offset + count if more else None, "truncated": more}
-
-    def _attach_samples(self, groups: list[dict[str, object]], samples: dict[str, list], name: str) -> None:
+    def _attach_samples(self, groups: list[dict[str, object]], samples: list[list]) -> None:
         """各组样本合在一起序列化：封面、尺寸与标签各查一次，不随分组数量增加查询。"""
-        sizes = [len(samples[group[name]]) for group in groups]
-        values = iter(self._objects_json([self.objects._object(row) for group in groups for row in samples[group[name]]]))
-        for group, size in zip(groups, sizes):
-            group["samples"] = [next(values) for _ in range(size)]
+        values = iter(self._objects_json([self.objects._object(row) for rows in samples for row in rows]))
+        for group, rows in zip(groups, samples):
+            group["samples"] = [next(values) for _ in rows]
 
     async def library_albums(self, token: str, query: str = "", collection: str = "included",
-                             offset: int = 0, limit: int = LIBRARY_FOLDER_LIMIT) -> dict[str, object]:
+                             offset: int = 0, limit: int = LIBRARY_FOLDER_LIMIT, snapshot: str = "") -> dict[str, object]:
         """音乐按专辑归类：标签里专辑名相同的歌曲为一张专辑（不区分艺人）；没有专辑的歌曲在 folders 里按所在文件夹分组。
         每张专辑给出数量、大小、总时长、艺人（只有一位时，否则为「多位艺人」）与按曲目号排在最前的 4 首（第一首的封面作专辑封面）。
-        专辑在前、文件夹在后排成一列，按 offset、limit 取一段；total_albums、loose_files 是全部专辑数与没有专辑的歌曲数。"""
+        专辑在前、文件夹在后排成一列，按 offset、limit 与 snapshot 取一段；total_albums、loose_files 是全部专辑数与没有专辑的歌曲数。"""
         account, base, source, joins, sql, args = self._library_filter(token, "music", query, collection)
-        bucket_id = account.bucket_id
-        offset, limit = self._group_page(offset, limit)
+        columns = (f"SELECT o.key, o.size, o.modified_at, {self._ALBUM_SQL}, nullif(trim(coalesce({self._field_sql('artist')},'')),''), {self._field_sql('year')}, "
+                   f"json_extract(f.auto_fields,'$.duration'), {self._TRACK_SQL} FROM {source} {joins} WHERE {sql}")
 
         def read():
-            return self.objects.metadata.db.execute(
-                f"WITH media AS MATERIALIZED (SELECT o.key AS key, o.size AS size, o.modified_at AS modified_at, {self._ALBUM_SQL} AS album, "
-                f"CASE WHEN {self._ALBUM_SQL}='' THEN {self._FOLDER_SQL} ELSE '' END AS folder, "
-                f"nullif(trim(coalesce({self._field_sql('artist')},'')),'') AS artist, {self._field_sql('year')} AS year, "
-                f"coalesce(json_extract(f.auto_fields,'$.duration'), 0) AS duration, {self._TRACK_SQL} AS track_no FROM {source} {joins} WHERE {sql}), "
-                "grouped AS MATERIALIZED (SELECT album, folder, count(*) AS total, sum(size) AS bytes, sum(duration) AS seconds, max(modified_at) AS latest, "
-                "min(artist) AS artist_first, max(artist) AS artist_last, max(year) AS album_year "
-                "FROM media GROUP BY album, folder), "
-                "albums AS MATERIALIZED (SELECT * FROM grouped ORDER BY album='', album, folder LIMIT ? OFFSET ?), "
-                "ranked AS (SELECT key, album, folder, row_number() OVER (PARTITION BY album, folder ORDER BY track_no, key) AS rank "
-                "FROM media WHERE (album, folder) IN (SELECT album, folder FROM albums)) "
-                "SELECT x.*, g.*, (SELECT count(*) FROM grouped) AS all_groups, (SELECT sum(total) FROM grouped) AS all_files, "
-                "(SELECT count(*) FROM grouped WHERE album!='') AS all_albums, (SELECT sum(total) FROM grouped WHERE album='') AS loose_files FROM ranked r JOIN albums g ON g.album=r.album AND g.folder=r.folder JOIN objects x ON x.bucket_id=? AND x.key=r.key "
-                "WHERE r.rank<=4 ORDER BY g.album='', g.album, g.folder, r.rank",
-                (*args, limit, offset, bucket_id)).fetchall()
-        rows = await self.objects.metadata.run_in_thread(read)
-        albums: dict[str, dict[str, object]] = {}
-        folders: dict[str, dict[str, object]] = {}
-        samples: tuple[dict[str, list], dict[str, list]] = ({}, {})
-        for row in rows:
-            loose = not row["album"]
-            groups, name = (folders, row["folder"][len(base):]) if loose else (albums, row["album"])
-            if name not in groups:
-                groups[name] = {"path" if loose else "album": name, "count": row["total"], "size": row["bytes"] or 0,
-                                "duration": row["seconds"] or 0, "latest": row["latest"]}
-                if not loose:
-                    artist = row["artist_first"] if row["artist_first"] == row["artist_last"] else "多位艺人"
-                    groups[name].update(artist=artist, year=row["album_year"])
-                samples[loose][name] = []
-            samples[loose][name].append(row)
-        named, loose_folders = list(albums.values()), list(folders.values())
-        self._attach_samples(named, samples[0], "album")
-        self._attach_samples(loose_folders, samples[1], "path")
-        return {"albums": named, "folders": loose_folders, "total_albums": rows[0]["all_albums"] if rows else 0,
-                "loose_files": rows[0]["loose_files"] or 0 if rows else 0, **self._group_totals(rows, offset, len(named) + len(loose_folders))}
+            return self._groups((account.bucket_id, base, "music", query.strip(), collection), offset, limit, snapshot, lambda: library_groups.by_album(
+                map(tuple, self.objects.metadata.db.execute(columns, args))))
+        found, page, following = await self.objects.metadata.run_in_thread(read)
+        values = []
+        for group, _ in page:
+            item: dict[str, object] = {"album": group.name} if group.name else {"path": group.folder[len(base):]}
+            values.append({**item, "count": group.count, "size": group.size, "duration": group.duration, "latest": group.latest,
+                           **({"artist": "多位艺人" if group.artists > 1 else group.artist, "year": group.year} if group.name else {})})
+        self._attach_samples(values, [samples for _, samples in page])
+        return {"albums": [item for item in values if "album" in item], "folders": [item for item in values if "path" in item],
+                "total_albums": sum(bool(group.name) for group in found.groups), "loose_files": sum(group.count for group in found.groups if not group.name),
+                **self._group_totals(found, following)}
 
     # ---------- 星标 ----------
 

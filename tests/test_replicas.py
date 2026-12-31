@@ -3,6 +3,7 @@ import asyncio
 import json
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -23,6 +24,7 @@ class Channel:
 
     def __init__(self):
         self.files, self.dead, self.next, self.reads = {}, set(), 0, []
+        self.chats = {}  # 用户名 → 数字频道 ID
 
     def client(self, bot):
         world = self
@@ -61,7 +63,14 @@ class Channel:
                 source = next((item for item in world.files.values() if item[1] == message_id), None)
                 if source is None:
                     raise TelegramError("Bad Request: message to forward not found", error_code=400)
-                return await self.send_document(chat_id, source[2])
+                sent = await self.send_document(chat_id, source[2])
+                return SentDocument(sent.message_id, sent.file_id, f"u{message_id}")  # 转发后仍是同一个文件
+
+            async def get_chat(self, chat_id):
+                self.check()
+                if chat_id not in world.chats:
+                    raise TelegramError("Bad Request: chat not found", error_code=400)
+                return {"id": world.chats[chat_id]}
 
             async def delete_message(self, chat_id, message_id):
                 self.check()
@@ -249,6 +258,133 @@ class ReplicaTests(unittest.TestCase):
         self.assertEqual((status, result["failed"], result["remaining"]), (200, 0, 0))
         self.assertEqual({ref.bot for ref in self.refs()}, {"2"})
         self.assertEqual(self.read("a.bin"), b"x" * 2500)
+
+    def add_bot(self, channel):
+        index = len(self.app.telegram_bots.list()) + 1
+        bot = self.app.telegram_bots.create(f"b{index}", f"{index}" * 9 + ":" + "Z" * 35, channel)
+        self.connect()
+        return str(bot["id"])
+
+    def only(self, *active):
+        """只启用这几个 Bot。"""
+        for row in self.app.telegram_bots.list():
+            self.app.telegram_bots.set_status(row["id"], "active" if str(row["id"]) in active else "disabled")
+        self.connect()
+
+    def places(self):
+        known = self.store.places()
+        return [(known[main.bot], known[copy.bot]) for main, copy in zip(self.refs(), self.refs("chunk_replicas"))]
+
+    def test_one_dead_channel_does_not_block_the_others(self):
+        third = self.add_bot(CHANNELS[2])
+        for bot_id in ("1", "2", third):
+            self.only(bot_id)
+            self.put(f"{bot_id}.bin", bot_id.encode() * 900)
+        self.only("1", "2", third)
+        self.replicator.configure(True, "all")
+        self.world.dead.add("1")
+        self.assertEqual(self.copy_all(), 2, "其他通道的分片照常复制")
+        status = asyncio.run(self.replicator.status())
+        self.assertEqual((status["copied"], status["total"], status["error"]), (2, 3, None))
+        self.assertEqual([(item["name"], "token" in item["reason"], item["retry_at"] > 0) for item in status["paused"]], [("b1", True, True)])
+        reads = len(self.world.reads)
+        self.assertEqual(self.copy_all(), 0)
+        self.assertEqual(len(self.world.reads), reads, "没到重试时间不再请求这个通道")
+        # 通道恢复后自动补齐，失败记录清除。
+        self.world.dead.clear()
+        self.replicator._paused["bot:1"]["retry_at"] = 0
+        self.assertEqual(self.copy_all(), 1)
+        self.assertEqual(self.replicator._paused, {})
+
+    def test_dead_channel_backs_off_and_does_not_block_suspects(self):
+        self.only("1")
+        self.put("a.bin")
+        self.only("1", "2")
+        self.replicator.configure(True, "all")
+        self.world.dead.add("1")
+        delays = []
+        for _ in range(4):
+            before = time.time()
+            self.copy_all()
+            delays.append(round(self.replicator._paused["bot:1"]["retry_at"] - before))
+            self.replicator._paused["bot:1"]["retry_at"] = 0
+        self.assertEqual(delays, [30, 120, 600, 600])
+        self.app.engine.suspects[next((c.blob_uuid, c.part_no, c.sub_idx) for c in self.replicator._candidates("all", None))] = None
+        self.copy_all()
+        self.assertEqual(len(self.app.engine.suspects), 1, "通道读不了时不判断分片好坏，也不中断整轮")
+
+    def test_same_channel_written_differently_counts_once(self):
+        self.only()
+        first, second = self.add_bot("@SameChannel"), self.add_bot("@samechannel")
+        with self.assertRaisesRegex(ValueError, "核实"):
+            asyncio.run(self.replicator.aconfigure(True, "all"))
+        self.world.chats = {"@SameChannel": -1001111111, "@samechannel": -1001111111}
+        with self.assertRaisesRegex(ValueError, "两个"):
+            asyncio.run(self.replicator.aconfigure(True, "all"))
+        self.only("1", first, second)
+        self.assertEqual(self.replicator.channels(), 1, "数字 ID 与用户名是同一个频道")
+        self.only("1", "2", first)
+        asyncio.run(self.replicator.aconfigure(True, "all"))
+        self.put("a.bin")
+        self.assertEqual(self.copy_all(), 3)
+        self.assertTrue(all(main != copy for main, copy in self.places()), self.places())
+
+    def test_existing_copies_in_one_channel_are_moved_apart(self):
+        twin = self.add_bot(CHANNELS[0])
+        self.only("1")
+        self.put("a.bin")
+        # 旧版本留下的：第二份写在同一个频道的另一个 Bot 名下。
+        for chunk in self.app.metadata.list_chunks(self.app.metadata.db.execute("SELECT blob_uuid FROM chunks").fetchone()[0]):
+            pool = self.store.pool()
+            sent = asyncio.run(pool.get(twin).client.send_document(CHANNELS[0], self.world.files[TelegramRef.decode(chunk.blob_ref).file_id][2]))
+            self.app.metadata.add_replica(chunk, TelegramRef(twin, CHANNELS[0], sent.message_id, sent.file_id, sent.file_unique_id).encode(), 1)
+        self.only("1", "2", twin)
+        self.replicator.configure(True, "all")
+        status = asyncio.run(self.replicator.status())
+        self.assertEqual((status["copied"], status["together"], status["total"]), (0, 3, 3))
+        self.request("POST", "/api/auth/v1/login")
+        asyncio.run(self.replicator._locate("all"))
+        self.assertEqual(self.request("GET", "/api/admin/v1/replicas/accounts")[1]["accounts"],
+                         [{"username": "admin@example.com", "files": 1, "bytes": status["bytes"], "unreadable": 0}])
+        self.assertEqual(self.copy_all(), 3)
+        self.assertEqual(self.places(), [(CHANNELS[0], CHANNELS[1])] * 3)
+        asyncio.run(self.app.maintenance.gc.run_once())
+        self.assertEqual(len(self.world.files), 6, "换掉的副本由 GC 删除")
+        self.assertEqual(self.copy_all(), 0)
+
+    def test_reclaim_avoids_every_bot_in_the_replica_channel(self):
+        twin = self.add_bot(CHANNELS[1])
+        third = self.add_bot(CHANNELS[2])
+        self.only("1")
+        self.put("a.bin")
+        self.only("1", "2")
+        self.replicator.configure(True, "all")
+        self.copy_all()
+        self.world.dead.add("1")
+        self.only("2", twin, third)
+        self.request("POST", "/api/auth/v1/login")
+        status, result = self.request("POST", "/api/admin/v1/bots/1/reclaim", {})
+        self.assertEqual((status, result["reclaimed"], result["failed"]), (200, 3, 0), result)
+        self.assertEqual(self.places(), [(CHANNELS[2], CHANNELS[1])] * 3)
+
+    def test_new_file_wakes_the_idle_loop(self):
+        async def run():
+            self.replicator.START_DELAY = self.replicator.MERGE_SECONDS = 0.01
+            self.replicator.configure(True, "all")
+            self.replicator.start()
+            try:
+                for _ in range(500):
+                    if self.replicator.checked_at:
+                        break
+                    await asyncio.sleep(0.01)
+                await self.app.objects.put_object(self.scope, "a.bin", b"x" * 900)
+                for _ in range(500):
+                    if self.refs("chunk_replicas"):
+                        return True
+                    await asyncio.sleep(0.01)
+            finally:
+                await self.replicator.stop()
+        self.assertTrue(asyncio.run(run()), "不必等满 5 分钟")
 
     def request(self, method, path, payload=None):
         if path.endswith("/login"):

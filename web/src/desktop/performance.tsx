@@ -6,6 +6,28 @@ import { appSettings, type MemoryDetails, type PerformanceSample } from "./nativ
 function ms(value: number | null) { return value === null ? "—" : value + " ms"; }
 const timing = { directory: "读取目录", cover: "读取封面", content: "读取文件", image: "原图就绪", video: "视频首帧就绪" } as const;
 const sampleLimit = 40;
+type Sources = NonNullable<PerformanceSample["sources"]>;
+const areas = { content: "文件内容", cover: "封面", directory: "目录" } as const;
+/** 联网原因按「先看同步文件夹，再看本机副本」的先后排列；只统计次数，不记录是哪个文件。 */
+const misses: Record<keyof NonNullable<PerformanceSample["misses"]>, string> = {
+  absent: "本机没有副本", incomplete: "副本只有一部分", outdated: "副本是旧版本",
+  unmatched: "同步文件夹里没有同一版本", busy: "同步正忙，没有等到", unversioned: "没有写明版本", direct: "不经过本机副本" };
+
+/** 本机命中：完全没有联网的读取。失败的读取不知道本来会从哪里读，不计入；目录联网时总是向服务器读取，不显示命中率。 */
+function hitRate(row: Sources["content"]) {
+  const local = row.synced + row.copy + row.offline, total = local + row.partial + row.remote;
+  return total ? Math.round(local / total * 100) + "%" : "—";
+}
+function ReadSources({ sources, reasons }: { sources: Sources; reasons: PerformanceSample["misses"] }) {
+  const causes = (Object.keys(misses) as (keyof typeof misses)[]).map(key => ({ key, count: reasons?.[key] ?? 0 })).filter(item => item.count).sort((a, b) => b.count - a.count);
+  return <>
+    <table><thead><tr><th>读取来源</th><th>同步原件</th><th>本机副本</th><th>部分本机</th><th>网络</th><th>失败</th><th>本机命中</th></tr></thead><tbody>
+      {(Object.keys(areas) as (keyof typeof areas)[]).map(key => { const row = sources[key]; return <tr key={key}><td>{areas[key]}</td>
+        <td>{key === "content" ? row.synced : "—"}</td><td>{row.copy + row.offline}</td><td>{key === "content" ? row.partial : "—"}</td><td>{row.remote}</td><td>{row.failed}</td><td>{key === "directory" ? "—" : hitRate(row)}</td></tr>; })}
+    </tbody></table>
+    {causes.length > 0 && <div className="dk-perf-counts"><span>文件内容联网原因</span>{causes.map(item => <span key={item.key}>{misses[item.key]} <b>{item.count}</b></span>)}</div>}
+  </>;
+}
 
 /** 保留固定采样间隔，右端始终是最新一次。未采集的区间留空。 */
 type MemoryPoint = { at: number; bytes: number };
@@ -108,15 +130,15 @@ export function PerformanceSection() {
         <summary><Icon name="chevronRight" size={14} />高级诊断</summary>
         <div className="dk-settings-group dk-perf-panel">
           <div className="dk-perf-top"><h2>读取与预览</h2><span>近 15 分钟</span></div>
-          <div className="dk-perf-counts">{(["本机命中","部分命中","网络响应","离线目录","失败"]).map((v,i) =>
-            <span key={v}>{v} <b>{[reads.hit,reads.partial,reads.remote,reads.offline,reads.failed][i]}</b></span>)}</div>
+          {sample.sources ? <ReadSources sources={sample.sources} reasons={sample.misses} /> : <div className="dk-perf-counts">{(["本机命中","部分命中","网络响应","离线目录","失败"]).map((v,i) =>
+            <span key={v}>{v} <b>{[reads.hit,reads.partial,reads.remote,reads.offline,reads.failed][i]}</b></span>)}</div>}
           {sample.covers && <div className="dk-perf-counts"><span>封面队列</span><span>等待 {sample.covers.waiting}</span>
             <span>读取 {sample.covers.reading}</span><span>待显示 {sample.covers.painting}</span></div>}
           <table><thead><tr><th>操作</th><th>样本</th><th>中位数</th><th>P95</th></tr></thead><tbody>
             {(Object.keys(timing) as (keyof typeof timing)[]).map(k => <tr key={k}><td>{timing[k]}</td><td>{sample.times[k].count}</td>
               <td>{ms(sample.times[k].median)}</td><td>{ms(sample.times[k].p95)}</td></tr>)}
           </tbody></table>
-          <p>读取计时至收到响应头，预览计时至首帧或原图就绪。95% 的样本耗时不超过 P95。</p>
+          <p>看视频、翻 PDF 会对同一个文件读取很多次，每次都单独计数。读取计时至收到响应头，预览计时至首帧或原图就绪。95% 的样本耗时不超过 P95。</p>
         </div>
         <div className="dk-settings-group dk-perf-panel">
           <div className="dk-perf-top"><h2>界面长任务</h2><span>近 15 分钟</span></div>

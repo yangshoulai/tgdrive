@@ -68,6 +68,10 @@ export class IndexController {
   private stopped = false;
   private fingerprint = "";
   private accessRevision = 0;
+  /** 其他 AI 应用的授权版本：关闭读取或更换密钥时加一，同时撤下还没有回答的询问。 */
+  private externalRevision = 0;
+  private externalAbort = new AbortController();
+  private revision(conversation:unknown) { return this.accessRevision+"/"+(conversation===EXTERNAL ? this.externalRevision : 0); }
   private revoke() { this.accessRevision++; this.grants.clear(); this.approved.clear(); }
   /** 「每个对话确认一次」的知识库：对话编号＋知识库编号。撤销授权、修改知识库和锁定时清空。 */
   private approved = new Set<string>();
@@ -524,15 +528,19 @@ export class IndexController {
   private declined = new Map<string,number>();
 /** 同一时间只显示一个确认框。排队期间同一对话已被拒绝的直接回错误，已经同意过的（settled）不再问。 */
   private confirm(question:Question,conversation?:string,settled?:()=>boolean) {
-    const epoch = this.epoch, signal = this.abort.signal;
+    const epoch = this.epoch, external = conversation===EXTERNAL, revision = this.revision(conversation);
+    const signal = external ? AbortSignal.any([this.abort.signal,this.externalAbort.signal]) : this.abort.signal;
+    const revoked = ()=>{ if (external && revision!==this.revision(conversation)) throw new Error("知识库授权已撤销"); };
     const task = this.asking.then(async()=>{
       this.assert(epoch);
       const refused = "用户拒绝了这次本机内容查询。不要再调用本机索引或知识库工具，直接回复用户；用户之后可以再次要求查询。";
       for (const [k,t] of this.declined) if (t<Date.now()) this.declined.delete(k);
       if (conversation && this.declined.has(conversation)) throw new Error(refused);
+      revoked();
       if (settled?.()) return;
       const allowed = await this.opt.confirm(question,signal);
       this.assert(epoch);
+      revoked();
       if (allowed) return;
       if (!conversation) throw new Error("用户已取消");
       this.declined.set(conversation,Date.now()+60_000);
@@ -549,7 +557,7 @@ export class IndexController {
   }
   /** 助手查询知识库：范围由页面上用户选中的知识库决定，工具参数改变不了；每个知识库按自己的授权方式处理。 */
   private async knowledge(rpc:Channel, value:unknown) {
-    const revision = this.accessRevision, input = value as Record<string,unknown>, conversation = input.conversation;
+    const input = value as Record<string,unknown>, conversation = input.conversation, revision = this.revision(conversation);
     if (!this.opt.online() || typeof conversation!=="string" || !conversation) throw new Error("助手当前不可用");
     const {bases} = await rpc.call<{bases:Base[]}>("knowledge");
     const chosen = bases.filter(b=>Array.isArray(input.ids) && input.ids.includes(b.id) && b.access!=="off");
@@ -566,7 +574,7 @@ export class IndexController {
         detail:"找到的原文会交给这个应用，并可能发送给它使用的模型服务。锁屏、重启应用或关闭「允许其他 AI 应用读取」后需要重新允许。"} :
         {title:"允许助手在这个对话里使用知识库？",items:[{label:"知识库",text:asking.map(b=>b.name).join("、")}],
         detail:"助手找到的原文会发送给当前所选的模型服务，并保存在对话记录里。这个对话之后不再询问，取消选择知识库即可撤销。"},conversation,()=>asking.every(b=>this.approved.has(conversation+"\n"+b.id)));
-      if (revision!==this.accessRevision) throw new Error("知识库授权已撤销");
+      if (revision!==this.revision(conversation)) throw new Error("知识库授权已撤销");
       for (const b of asking) this.approved.add(conversation+"\n"+b.id);
     }
     const ids = chosen.map(b=>b.id), place = (v:Place) => ({page:v.page,chapter:v.chapter,line:v.line,second:v.second});
@@ -591,7 +599,7 @@ export class IndexController {
       const {key:path,...rest} = data;
       result = {...rest,path:"/"+path,segments:data.segments.map(v=>({text:mask(v.text),...place(v)}))};
     } else throw new Error("工具不可用");
-    if (revision!==this.accessRevision) throw new Error("知识库授权已撤销");
+    if (revision!==this.revision(conversation)) throw new Error("知识库授权已撤销");
     return result;
   }
   /** 允许其他 AI 应用使用的知识库数量（docs/mcp-design.md §5）；没有索引时不为了查询而创建数据库。 */
@@ -599,8 +607,8 @@ export class IndexController {
     if (!this.rpc && !this.starting && !fs.existsSync(this.file)) return 0;
     return (await this.request({op:"knowledge"}) as {bases:Base[]}).bases.filter(b=>b.access!=="off").length;
   }
-  /** 关闭「允许其他 AI 应用读取」时收回已经同意的授权。 */
-  revokeExternal() { for (const key of this.approved) if (key.startsWith(EXTERNAL+"\n")) this.approved.delete(key); this.declined.delete(EXTERNAL); }
+  /** 关闭「允许其他 AI 应用读取」或更换密钥时收回已经同意的授权，正在进行的查询也不再返回内容。 */
+  revokeExternal() { this.externalRevision++; this.externalAbort.abort(); this.externalAbort = new AbortController(); for (const key of this.approved) if (key.startsWith(EXTERNAL+"\n")) this.approved.delete(key); this.declined.delete(EXTERNAL); }
   /** 其他 AI 应用经本机 MCP 服务查询知识库：范围是用户没有设为「不允许」的全部知识库，授权方式与助手相同；结果再核对一次当前版本。 */
   private async external(rpc:Channel, value:Record<string,unknown>) {
     const {bases} = await rpc.call<{bases:Base[]}>("knowledge");

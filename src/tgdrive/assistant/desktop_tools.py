@@ -176,6 +176,7 @@ async def upload_local_files(ctx: ToolContext, args: dict) -> ToolOutput:
     if bool(files) == bool(match is not None):
         raise ToolError("files 与 match 需要且只能给出一项")
     skipped: list[dict] = []
+    partial = False
     if files:
         if not isinstance(files, list) or len(files) > MAX_UPLOAD:
             raise ToolError(f"一次最多上传 {MAX_UPLOAD} 个文件，请分批")
@@ -187,7 +188,7 @@ async def upload_local_files(ctx: ToolContext, args: dict) -> ToolOutput:
                 raise ToolError("files 里的 from 与 to 需要文件夹内的相对路径")
             wanted[source] = to
         checked = (await _call(ctx, "local_folder_check", {"id": folder["id"], "files": list(wanted)})).get("files")
-        chosen = [(item["path"], wanted[item["path"]], _count(item.get("size"))) for item in (checked if isinstance(checked, list) else [])
+        chosen = [(item["path"], wanted[item["path"]], _count(item.get("size")), _count(item.get("modified"))) for item in (checked if isinstance(checked, list) else [])
                   if isinstance(item, dict) and item.get("path") in wanted]
     else:
         if not isinstance(match, dict):
@@ -196,10 +197,11 @@ async def upload_local_files(ctx: ToolContext, args: dict) -> ToolOutput:
         if found["total"] > MAX_UPLOAD:
             raise ToolError(f"符合条件的有 {found['total']} 个文件，超过单次上限 {MAX_UPLOAD}，请缩小条件或按子文件夹分批")
         prefix = (_relative(match.get("dir"), folder=True) + "/") if match.get("dir") else ""
-        chosen = [(item["path"], item["path"].removeprefix(prefix), item["size"]) for item in found["files"]]
+        chosen = [(item["path"], item["path"].removeprefix(prefix), item["size"], item["modified"]) for item in found["files"]]
+        partial = found["incomplete"]
     items, taken = [], set()
     exists = lambda key: key in taken or ctx.db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key=?", (ctx.bucket_id, key)).fetchone() is not None
-    for source, to, size in chosen:
+    for source, to, size, modified in chosen:
         key = ctx.resolve("/" + target + to)
         if exists(key):
             if conflict == "skip":
@@ -208,7 +210,7 @@ async def upload_local_files(ctx: ToolContext, args: dict) -> ToolOutput:
             stem, dot, ext = key.rpartition(".") if "." in key.rsplit("/", 1)[-1][1:] else (key, "", "")
             key = next(name for number in range(1, 10_000) if not exists(name := f"{stem} ({number}){dot}{ext}"))
         taken.add(key)
-        items.append({"from": source, "path": key, "size": size})
+        items.append({"from": source, "path": key, "size": size, "modified": modified})
     if not items:
         raise ToolError("没有需要上传的文件" + (f"：{len(skipped)} 个在云端已有同名文件" if skipped else "，请确认条件"))
     total = sum(item["size"] for item in items)
@@ -216,8 +218,11 @@ async def upload_local_files(ctx: ToolContext, args: dict) -> ToolOutput:
               "samples": [{"from": item["from"], "to": ctx.display(item["path"])} for item in items[:10]]}
     if skipped:
         result |= {"skipped": len(skipped), "skipped_samples": skipped[:10]}
+    if partial:
+        result["note"] = "文件太多或有的子文件夹没有访问权限，没有全部看完，这一批可能不是全部符合条件的文件。告诉用户，并用 dir 缩小范围再查一次"
     return ToolOutput(result, f"准备上传 {len(items)} 个本机文件到 {ctx.display(target)}", items=len(items),
-                      event={"type": "browser", "action": "folder_upload", "folder": folder["id"], "folder_name": folder["name"], "target": target, "items": items, "size": total})
+                      event={"type": "browser", "action": "folder_upload", "folder": folder["id"], "folder_name": folder["name"], "target": target, "items": items, "size": total,
+                             "conflict": conflict, **({"partial": True} if partial else {})})
 
 
 # ---------- 文件夹同步 ----------

@@ -5,6 +5,7 @@ import { contentType } from "./content-types.js";
 import { BLOCK_SIZE } from "./engine/crypto.js";
 import type { Upstream } from "./engine/keys.js";
 import { syncedCopy } from "./indexing/originals.js";
+import { noteMiss } from "./performance.js";
 import type { Located, Wanted } from "./sync/host.js";
 import type { LocalCopy } from "./transfer/downloads.js";
 
@@ -39,13 +40,13 @@ export class SyncedFiles {
     return Boolean(key) && !key.endsWith("/") && !key.startsWith(".tgdrive/") && this.options.folders().some(folder => key.startsWith(folder.remote));
   }
 
-  /** 哪些文件在同步文件夹里有同一版本。 */
-  async locate(files: Wanted[], wait = this.options.wait ?? WAIT_MS): Promise<(Located | null)[]> {
+  /** 哪些文件在同步文件夹里有同一版本。没有等到同步线程回答时调用 late。 */
+  async locate(files: Wanted[], wait = this.options.wait ?? WAIT_MS, late?: () => void): Promise<(Located | null)[]> {
     const client = this.options.client(), out: (Located | null)[] = files.map(() => null);
     const hits = client ? files.flatMap((file, n) => file.etag && this.covers(file.key) ? [n] : []) : [];
     for (let i = 0; i < hits.length; i += 500) {
       const batch = hits.slice(i, i + 500);
-      const found = await this.soon(client!.locate(batch.map(n => files[n]!)), wait);
+      const found = await this.soon(client!.locate(batch.map(n => files[n]!)), wait, late);
       if (!found) break;
       batch.forEach((n, at) => { out[n] = found[at] ?? null; });
     }
@@ -58,9 +59,9 @@ export class SyncedFiles {
     return at ? syncedCopy(at) : null;
   }
 
-  private async soon<T>(work: Promise<T>, wait: number): Promise<T | null> {
+  private async soon<T>(work: Promise<T>, wait: number, late?: () => void): Promise<T | null> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    try { return await Promise.race([work.catch(() => null), new Promise<null>(done => { timer = setTimeout(done, wait, null); })]); }
+    try { return await Promise.race([work.catch(() => null), new Promise<null>(done => { timer = setTimeout(() => { late?.(); done(null); }, wait); })]); }
     finally { clearTimeout(timer); }
   }
 
@@ -69,7 +70,8 @@ export class SyncedFiles {
     if (request.method !== "GET" || url.pathname !== CONTENT_PATH) return null;
     const query = url.searchParams, key = query.get("path") ?? "", etag = query.get("v"), size = Number(query.get("size") || NaN);
     // 只处理写明版本的请求：没有版本就无法确定页面要的是不是这一份。下载仍走传输队列。
-    if (!etag || !Number.isSafeInteger(size) || size <= 0 || query.get("download") === "1" || query.get("bucket_id") !== String(this.options.bucket) || !this.covers(key)) return null;
+    if (query.get("download") === "1" || !this.covers(key)) return null;
+    if (!etag || !Number.isSafeInteger(size) || size <= 0 || query.get("bucket_id") !== String(this.options.bucket)) { noteMiss(request, "unversioned"); return null; }
     const range = parseRange(request.headers.get("range"), size), condition = request.headers.get("if-range");
     if (!range || condition && condition !== `"${etag}"`) return null;
     const client = this.options.client();
@@ -81,9 +83,10 @@ export class SyncedFiles {
     let at = this.known.get(id) ?? null, head = at && await syncedCopy(at).read(first);
     if (!head) {
       this.known.delete(id);
-      [at] = await this.locate([{ key, size, etag }]);
+      [at] = await this.locate([{ key, size, etag }], undefined, () => noteMiss(request, "busy"));
       head = at && await syncedCopy(at).read(first);
     }
+    if (!head) noteMiss(request, "unmatched");
     if (!at || !head || request.signal.aborted || this.options.client() !== client) return null;
     this.known.delete(id); this.known.set(id, at);
     if (this.known.size > KNOWN) this.known.delete(this.known.keys().next().value!);

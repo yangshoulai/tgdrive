@@ -408,5 +408,7 @@
 .continue-strip .continue-remove.icon-btn:hover:not(:disabled) { background: var(--shade-80); color: var(--on-dark); }
 .continue-strip .continue-remove.icon-btn:focus-visible { outline: 2px solid var(--on-dark); outline-offset: -3px; }
 .continue-strip li:is(:hover, :focus-within) .continue-remove.icon-btn { opacity: 1; }
-@media (hover: none) { .continue-strip .continue-remove.icon-btn { display: none; } }
+/* 触屏没有悬停：一直显示，误触可以撤销。 */
+/* 触屏一直显示：可点范围不变，只把底色画小，少挡封面。 */
+@media (hover: none) { .continue-strip .continue-remove.icon-btn { top: 0; right: 0; padding: 7px; border-radius: 14px; background-clip: content-box; opacity: 1; } }
 @media (max-width: 860px) { .continue-strip ul { grid-auto-columns: 156px; gap: 12px; } }

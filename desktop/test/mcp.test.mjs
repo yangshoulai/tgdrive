@@ -71,6 +71,32 @@ test("两代协议都能列出并调用工具，关闭某一类后立即不提�
   assert.equal((await old("tools/call", { name: "knowledge_search", arguments: { terms: ["年假"] } })).error.code, -32602);
 });
 
+test("读取途中关闭权限、更换密钥或停止服务，内容都不会交出去；仍允许的来源不受影响", async t => {
+  let begun, release;
+  const slow = { tools: async () => [], call: async name => { if (name !== "slow") return null; begun(); await new Promise(resolve => { release = resolve; }); return ok("机密正文"); } };
+  const quick = { tools: async () => [], call: async name => name === "quick" ? ok("可以读") : null };
+  for (const [change, expected] of [[{ files: false }, /关闭这项读取权限/], [{ renew: true }, /密钥已更换/], [{ enabled: false }, /断开/], [{ knowledge: false }, /机密正文/]]) {
+    const { server } = setup(t, { files: slow, knowledge: quick }), state = await server.save({ enabled: true });
+    const headers = token => ({ authorization: "Bearer " + token, connection: "close" });
+    const started = new Promise(resolve => { begun = resolve; });
+    const pending = send(state.url, headers(state.token), rpc("tools/call", { name: "slow" })).then(value => JSON.stringify(value.body), () => "断开");
+    await started;
+    const next = await server.save(change);
+    release();
+    assert.match(await pending, expected, JSON.stringify(change));
+    if (change.files === false) {
+      assert.equal(server.state().used, null, "没有交出内容就不算读取过");
+      assert.equal((await send(state.url, headers(next.token), rpc("tools/call", { name: "quick" }))).body.result.content[0].text, "可以读");
+      assert.equal(server.state().used.source, "knowledge");
+      // 重新打开后的新请求照常返回。
+      await server.save({ files: true });
+      const again = new Promise(resolve => { begun = resolve; }), value = send(state.url, headers(next.token), rpc("tools/call", { name: "slow" }));
+      await again; release();
+      assert.equal((await value).body.result.content[0].text, "机密正文");
+    }
+  }
+});
+
 test("端口被占用时换下一个并记住；设置损坏时按关闭处理", async t => {
   const { server, dir } = setup(t), first = Number(new URL(server.state().url).port);
   const other = http.createServer().listen(first, "127.0.0.1"); await new Promise(resolve => other.once("listening", resolve)); t.after(() => other.close());

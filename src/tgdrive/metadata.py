@@ -112,6 +112,12 @@ class Metadata:
                 self._read_cache[key] = (now + ttl, result)
         return result
 
+    @property
+    def revision(self) -> int:
+        """每次提交写事务加一：没有变化就说明期间没有任何写入。"""
+        with self._cache_lock:
+            return self._revision
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with (nullcontext() if hasattr(self._thread, "db") else self._lock):
@@ -241,9 +247,15 @@ class Metadata:
                               (chunk.blob_uuid, chunk.part_no, chunk.sub_idx)).fetchone()
         return row[0] if row else None
 
-    def add_replica(self, chunk: ChunkRecord, ref: str, now: float) -> bool:
-        """登记副本。复制期间分片已被删除、替换或已有副本时不登记，刚写入的副本交给 GC。"""
+    def add_replica(self, chunk: ChunkRecord, ref: str, now: float, *, replaces: str | None = None) -> bool:
+        """登记副本。复制期间分片已被删除、替换或已有副本时不登记，刚写入的副本交给 GC。
+        replaces：同一事务里换掉的旧副本（与主副本在同一个频道），新副本登记不成时旧的保留。"""
         with self.transaction() as db:
+            if replaces is not None and db.execute(
+                    "DELETE FROM chunk_replicas WHERE blob_uuid=? AND part_no=? AND sub_idx=? AND blob_ref=? AND EXISTS(SELECT 1 FROM chunks c "
+                    "WHERE c.blob_uuid=chunk_replicas.blob_uuid AND c.part_no=chunk_replicas.part_no AND c.sub_idx=chunk_replicas.sub_idx AND c.blob_ref=?)",
+                    (chunk.blob_uuid, chunk.part_no, chunk.sub_idx, replaces, chunk.blob_ref)).rowcount:
+                db.execute("INSERT INTO gc_queue(blob_ref,enqueued_at) VALUES(?,?)", (replaces, now))
             added = db.execute(
                 "INSERT OR IGNORE INTO chunk_replicas(blob_uuid,part_no,sub_idx,blob_ref,created_at) "
                 "SELECT blob_uuid,part_no,sub_idx,?,? FROM chunks WHERE blob_uuid=? AND part_no=? AND sub_idx=? AND blob_ref=?",

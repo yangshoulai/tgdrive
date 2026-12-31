@@ -13,36 +13,44 @@ type Transport = {
   /** 页面正在关闭时发送，不等结果。 */
   sendLast: (items: { etag: string; position: number; total: number; age: number }[]) => void;
 };
-const PENDING_KEY = "tessera:progress-pending", BATCH = 300, DELAY = 10_000, LOOKUP_TIMEOUT = 1500;
+const PENDING_KEY = "tessera:progress-pending", BATCH = 300, DELAY = 10_000, LOOKUP_TIMEOUT = 1500, RETRY = [30_000, 120_000];
 /** 进度已送到服务器，「继续观看」据此刷新。 */
 export const PROGRESS_EVENT = "tessera:progress-changed";
 
 const etagOf = (key: string) => key.slice(key.indexOf(":") + 1);
 
 export function createProgressSync(transport: Transport, storage: Pick<Storage, "getItem" | "setItem" | "removeItem">, now = () => Date.now(), changed = () => {}) {
-  let timer: ReturnType<typeof setTimeout> | undefined, sending: Promise<void> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined, sending: Promise<void> | null = null, failures = 0;
   const load = (): Pending => { try { const value = JSON.parse(storage.getItem(PENDING_KEY) ?? "{}"); return value && typeof value === "object" ? value : {}; } catch { return {}; } };
   const save = (value: Pending) => { try { Object.keys(value).length ? storage.setItem(PENDING_KEY, JSON.stringify(value)) : storage.removeItem(PENDING_KEY); } catch { /* 存储不可用时只同步本次能送到的 */ } };
   const mine = (key: string) => { const bucket = transport.bucket(); return bucket !== null && key.startsWith(`${bucket}:`); };
   const batch = () => Object.entries(load()).filter(([key]) => mine(key)).slice(0, BATCH);
   const body = (entries: ReturnType<typeof batch>) => entries.map(([key, item]) => ({ etag: etagOf(key), position: item.p, total: item.t, age: Math.max(0, (now() - item.at) / 1000) }));
 
-  async function flush(): Promise<void> {
+  const wait = (ms: number) => { timer ??= setTimeout(() => void flush(), ms); (timer as { unref?: () => void }).unref?.(); };
+
+  /** 逐批送完全部待发送的位置，包括发送途中新记下的。连不上时退避后再试。 */
+  function flush(): Promise<void> {
     clearTimeout(timer); timer = undefined;
-    if (sending) { await sending; }
-    const entries = batch();
-    if (!entries.length) return;
-    sending = (async () => {
-      try { await transport.send(body(entries)); }
+    return sending ??= send().finally(() => { sending = null; });
+  }
+  async function send() {
+    let sent = false;
+    for (let entries = batch(); entries.length; entries = batch()) {
+      try { await transport.send(body(entries)); failures = 0; }
       catch (reason) {
+        const status = reason instanceof api.ApiError ? reason.status : 0;
         // 服务器不接受的内容重试也没有用；连不上、登录过期等保留，下次再送。
-        if (!(reason instanceof api.ApiError && (reason.status === 400 || reason.status === 404))) return;
+        if (status !== 400 && status !== 404) {
+          if (status === 0 || status === 408 || status === 429 || status >= 500) wait(RETRY[Math.min(failures++, RETRY.length - 1)]);
+          break;
+        }
       }
       const rest = load();
       for (const [key, item] of entries) if (rest[key]?.at === item.at) delete rest[key];
-      save(rest); changed();
-    })();
-    await sending; sending = null;
+      save(rest); sent = true;
+    }
+    if (sent) changed();
   }
   return {
     /** position 为 0 表示看完或移除。urgent：暂停或关闭时立即发送，播放中每 10 秒合并一次。 */
@@ -50,10 +58,16 @@ export function createProgressSync(transport: Transport, storage: Pick<Storage, 
       if (!mine(key) || !(total > 0)) return;
       save({ ...load(), [key]: { p: position, t: total, at: now() } });
       if (urgent) void flush();
-      else timer ??= setTimeout(() => void flush(), DELAY);
+      else wait(DELAY);
     },
-    /** 服务器上的记录；没有、连不上或太慢时返回 null，按本机记录继续。 */
+    /** 服务器上的记录；没有、连不上或太慢时返回 null，按本机记录继续。本机还有更晚的没送到时，以它为准。 */
     async lookup(key: string): Promise<RemotePosition | null> {
+      const remote = await this.remote(key), held = mine(key) ? load()[key] : undefined;
+      return held && (!remote || held.at >= remote.at) ? { position: held.p, total: held.t, at: held.at } : remote;
+    },
+    /** 已经移除或看完、还没有送到服务器。 */
+    cleared: (key: string) => mine(key) && load()[key]?.p === 0,
+    async remote(key: string): Promise<RemotePosition | null> {
       if (!mine(key)) return null;
       const controller = new AbortController(), limit = setTimeout(() => controller.abort(), LOOKUP_TIMEOUT);
       try {

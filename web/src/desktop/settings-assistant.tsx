@@ -72,12 +72,12 @@ function OtherApps({ service }: { service: NonNullable<typeof mcpService> }) {
     <p className="dk-settings-description">让这台电脑上的 Claude、Cursor 等支持 MCP 的应用查找和读取你的文件。它们只能读取，看不到私密空间。读到的内容会交给这些应用，并可能发送给它们使用的模型服务。</p>
     <div className="dk-settings-group">
       <Switch checked={state.enabled} disabled={busy} onChange={enabled => void save({ enabled })} label="允许其他 AI 应用读取"
-        description={state.used ? `最近使用：${state.used.name}，${formatDate(state.used.at / 1000)}` : "Tessera 打开并登录时可用"} />
-      {state.enabled && <>
-        <Switch checked={state.files} disabled={busy} onChange={files => void save({ files })} label="文件" description="按名称、类型和时间查找，读取文档、文本、图片、歌词与字幕" />
-        <Switch checked={state.knowledge} disabled={busy} onChange={knowledge => void save({ knowledge })} label="知识库"
-          description={state.bases ? `按内容检索 ${state.bases} 个知识库。是否询问，按每个知识库的助手授权设置` : "还没有可以使用的知识库。开启智能索引并新建知识库后即可检索"} />
-      </>}
+        description={state.used ? `最近读取${state.used.source === "knowledge" ? "知识库" : state.used.source === "files" ? "文件" : ""}：自称「${state.used.name}」的应用，${formatDate(state.used.at / 1000)}`
+          : state.enabled ? "Tessera 打开并登录时可用" : "先在下面选好可以读取的内容，再打开"} />
+      <Switch checked={state.files} disabled={busy} onChange={files => void save({ files })} label="全部普通文件" description="云端的全部文件，不含私密空间，与上面允许查看的本机文件夹无关。可以按名称、类型和时间查找，读取文档、文本、图片、歌词与字幕" />
+      <Switch checked={state.knowledge} disabled={busy} onChange={knowledge => void save({ knowledge })} label="知识库"
+        description={state.bases ? `按内容检索 ${state.bases} 个知识库。是否询问，按每个知识库的助手授权设置` : "还没有可以使用的知识库。开启智能索引并新建知识库后即可检索"} />
+      {state.enabled && !state.files && !state.knowledge && <Notice tone="info">没有选择可以读取的内容，其他应用连接后什么也读不到。</Notice>}
       {state.error && <Notice tone="warning" role="alert">{state.error}</Notice>}
     </div>
     {state.enabled && !state.error && <>

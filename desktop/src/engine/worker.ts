@@ -39,7 +39,7 @@ const rpc: Channel = new Channel(parentPort!, async (method, args, signal) => {
       if (epoch(scope) !== start || signal?.aborted) throw new Error("请求已取消");
       const url = new URL(href);
       const capture = url.pathname.endsWith("/content") ? (sink: Capture) => captures.set(id, sink) : undefined;
-      const response = await engine.handle(new Request(href, { headers, signal }), url, () => rpc.call("forward", [id]), capture);
+      const response = await engine.handle(new Request(href, { headers, signal }), url, reason => rpc.call("forward", [id, reason]), capture);
       return captures.has(id) ? "capture" : response;
     }
     case "writeBlock": return captures.get(args[0] as number)?.write(args[1] as Uint8Array);

@@ -32,17 +32,31 @@ async function mockServer() {
     const etagOf = key => state.files.has(key) ? createHash("md5").update(state.files.get(key).data).digest("hex") : null;
     const conflict = (key, expected) => expected && expected.replace(/"/g, "") !== etagOf(key);
     state.matches = state.matches ?? [];
+    state.absent = state.absent ?? [];
+    const taken = (key, absent) => absent && state.files.has(key);
+    if (route === "/api/user/v1/files/info") {
+      const key = url.searchParams.get("path"), file = state.files.get(key);
+      return file ? json(200, { key, size: file.data.length, etag: file.etag ?? etagOf(key) }) : json(404, { error: { code: "not_found", message: "文件不存在" } });
+    }
     const save = (key, data, type) => { state.files.set(key, { data, type }); state.fingerprints.set(fingerprint(data), data); return { key, etag: createHash("md5").update(data).digest("hex"), size: data.length }; };
     if (route === "/api/user/v1/files" && req.method === "PUT") {
       if (req.headers["if-match"]) state.matches.push(["put", req.headers["if-match"]]);
+      if (req.headers["if-none-match"] === "*") state.absent.push("put");
+      if (taken(url.searchParams.get("path"), req.headers["if-none-match"] === "*")) return void body().then(() => json(409, { error: { code: "version_conflict", message: "保存位置已有同名文件" } }));
       if (conflict(url.searchParams.get("path"), req.headers["if-match"])) return void body().then(() => json(409, { error: { code: "version_conflict", message: "文件已在别处修改" } }));
-      return void body().then(data => { state.puts++; json(200, { ...save(url.searchParams.get("path"), data, req.headers["content-type"]), public: url.searchParams.get("public") }); });
+      return void body().then(async data => { state.puts++; await state.beforePut?.();
+        // 传输期间别处写入了同名文件：提交时再核对一次。
+        if (taken(url.searchParams.get("path"), req.headers["if-none-match"] === "*")) return json(409, { error: { code: "version_conflict", message: "保存位置已有同名文件" } });
+        if (state.loseReply) { state.loseReply = false; save(url.searchParams.get("path"), data, "x"); return req.socket.destroy(); }
+        json(200, { ...save(url.searchParams.get("path"), data, req.headers["content-type"]), public: url.searchParams.get("public") }); });
     }
     if (route === "/api/user/v1/files/instant/probe") return void body().then(data => { const { size } = JSON.parse(data); json(200, { candidates: [...state.fingerprints.values()].some(item => item.length === size) }); });
     if (route === "/api/user/v1/files/instant") return void body().then(data => {
       state.instantCalls++;
-      const { path: key, fingerprint: fp } = JSON.parse(data);
+      const { path: key, fingerprint: fp, if_absent } = JSON.parse(data);
       const existing = state.fingerprints.get(fp);
+      if (if_absent) state.absent.push("instant");
+      if (existing && taken(key, if_absent)) return json(409, { error: { code: "version_conflict", message: "保存位置已有同名文件" } });
       json(200, existing ? { hit: true, ...save(key, existing, "x") } : { hit: false });
     });
     if (route === "/api/user/v1/uploads" && req.method === "POST") return void body().then(data => {
@@ -63,9 +77,12 @@ async function mockServer() {
     if (one && req.method === "GET") { const upload = state.uploads.get(one[1]); return json(200, { upload_id: one[1], path: upload.path, completed: false, parts: [...upload.parts].map(([n, p]) => ({ part_no: n, size: p.data.length, etag: p.etag })) }); }
     if (one && req.method === "DELETE") { state.deletes.push(one[1]); state.uploads.delete(one[1]); res.writeHead(204).end(); return; }
     const complete = /^\/api\/user\/v1\/uploads\/(u\d+)\/complete$/.exec(route);
-    if (complete) return void body().then(data => {
+    if (complete) return void body().then(async data => {
       const upload = state.uploads.get(complete[1]);
-      const { parts, if_match } = JSON.parse(data);
+      const { parts, if_match, if_absent } = JSON.parse(data);
+      await state.beforeComplete?.(upload.path);
+      if (if_absent) state.absent.push("complete");
+      if (taken(upload.path, if_absent)) return json(409, { error: { code: "version_conflict", message: "保存位置已有同名文件" } });
       if (if_match) state.matches.push(["complete", if_match]);
       if (conflict(upload.path, if_match)) return json(409, { error: { code: "version_conflict", message: "文件已在别处修改" } });
       json(200, save(upload.path, Buffer.concat(parts.map(([n]) => upload.parts.get(n).data)), "x"));
@@ -270,5 +287,62 @@ test("带 If-Match 覆盖：单次上传带请求头、分段上传在完成时�
     await until(() => statusOf(t.queue, id2) === "failed");
     assert.match(t.queue.list().find(batch => batch.id === id2).error, /已在别处修改/);
     assert.equal(t.server.state.files.get("v/small.mp4").data.length, 500);
+  } finally { await t.cleanup(); }
+});
+
+test("只新建的上传（助手发起）：单次、秒传与分段提交都不替换云端已有的文件", async () => {
+  const t = await setup({ threshold: MiB });
+  try {
+    const { state } = t.server, other = Buffer.from("别处写入的内容"), add = (name, data, ifAbsent = "skip") => t.queue.add([{ ...t.file(name, data), path: "d/" + name, ifAbsent }], "d/");
+    // 开始前就有同名文件：不传输数据。
+    state.files.set("d/a.txt", { data: other });
+    const before = add("a.txt", Buffer.from("新的内容"));
+    await until(() => statusOf(t.queue, before) === "failed");
+    assert.match(t.queue.list()[0].error, /同名文件，没有覆盖/);
+    assert.equal(state.puts, 0);
+    // 传输期间出现同名文件：单次上传与分段提交都由服务端拒绝。
+    state.beforePut = () => { state.beforePut = null; state.files.set("d/b.txt", { data: other }); };
+    const single = add("b.txt", Buffer.from("b"));
+    await until(() => statusOf(t.queue, single) === "failed");
+    state.beforeComplete = key => { state.beforeComplete = null; state.files.set(key, { data: other }); };
+    const parts = add("c.bin", randomBytes(2.5 * MiB));
+    await until(() => statusOf(t.queue, parts) === "failed");
+    assert.equal(state.deletes.length, 1, "放弃没有提交的分段上传");
+    // 秒传命中时同样只新建。
+    const data = randomBytes(100_000);
+    state.fingerprints.set(fingerprint(data), data);
+    const instant = add("d.bin", data);
+    await until(() => statusOf(t.queue, instant) === "done");
+    assert.deepEqual(["a.txt", "b.txt", "c.bin"].map(name => state.files.get("d/" + name).data.toString()), [other, other, other].map(String));
+    assert.deepEqual(new Set(state.absent), new Set(["put", "instant", "complete"]));
+    // 用户自己的上传仍然替换。
+    t.queue.add([{ ...t.file("a.txt", Buffer.from("用户上传")), path: "d/a.txt" }], "d/");
+    await until(() => state.files.get("d/a.txt").data.toString() === "用户上传");
+  } finally { await t.cleanup(); }
+});
+
+test("只新建的上传：重名时改名，退出重开后仍不替换，回应丢失时不误报重名", async () => {
+  const t = await setup({ threshold: MiB });
+  try {
+    const { state } = t.server, other = Buffer.from("已有");
+    state.files.set("d/报告.pdf", { data: other }); state.files.set("d/报告 (1).pdf", { data: other });
+    const batch = t.queue.add([{ ...t.file("报告.pdf", Buffer.from("新报告")), path: "d/报告.pdf", ifAbsent: "suffix" }], "d/");
+    await until(() => statusOf(t.queue, batch) === "done");
+    assert.equal(state.files.get("d/报告 (2).pdf").data.toString(), "新报告");
+    assert.equal(t.done.at(-1).job.path, "d/报告 (2).pdf");
+    // 服务端已经保存、但回应没有送到：重试时认出是同一个文件。
+    state.loseReply = true;
+    const lost = t.queue.add([{ ...t.file("e.txt", Buffer.from("只传一次")), path: "d/e.txt", ifAbsent: "skip" }], "d/");
+    await until(() => ["done", "failed"].includes(statusOf(t.queue, lost)));
+    assert.deepEqual([statusOf(t.queue, lost), state.files.has("d/e (1).txt")], ["done", false]);
+    // 分段上传到一半退出，重开前别处写入了同名文件。
+    state.partDelay = 400;
+    const parts = t.queue.add([{ ...t.file("f.bin", randomBytes(6 * MiB)), path: "d/f.bin", ifAbsent: "skip" }], "d/");
+    await until(() => t.queue.jobs(parts)[0].parts.length >= 1);
+    t.queue.close();
+    state.files.set("d/f.bin", { data: other });
+    t.queue = t.open();
+    await until(() => statusOf(t.queue, parts) === "failed");
+    assert.equal(state.files.get("d/f.bin").data, other);
   } finally { await t.cleanup(); }
 });

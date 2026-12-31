@@ -1,5 +1,6 @@
 import { Worker } from "node:worker_threads";
-import type { FileEngine, EngineOptions, EngineSettings, StoreChange } from "./engine.js";
+import type { FileEngine, EngineOptions, EngineSettings, Forward, StoreChange } from "./engine.js";
+import { noteMiss, type Miss } from "../performance.js";
 import type { LocalCopy } from "../transfer/downloads.js";
 import type { Upstream } from "./keys.js";
 import type { Wanted } from "../sync/host.js";
@@ -20,7 +21,7 @@ export class EngineClient {
   private readonly rpc: Channel;
   /** 借给存储线程的同步文件夹原件。 */
   private readonly originals = new Copies();
-  private readonly forwards = new Map<number, () => Promise<Response>>();
+  private readonly forwards = new Map<number, Forward>();
   private readonly checks = new Map<number, Guard>();
   private next = 0;
   private closed = false;
@@ -50,7 +51,7 @@ export class EngineClient {
         case "forward": {
           const forward = this.forwards.get(first as number);
           if (!forward) throw new Error("请求已取消");
-          return forward();
+          return forward(second as Miss | undefined);
         }
         case "changed":
           if (!this.closed && second === Atomics.load(this.generation, 1)) {
@@ -161,7 +162,8 @@ export class EngineClient {
     const start = Atomics.load(this.generation, scope);
     // 内容未命中时，Worker 只需要响应头来决定是否保存。原字节流直接返回网关。
     const source: { response?: Response } = {};
-    this.forwards.set(id, url.pathname.endsWith("/content") ? async () => {
+    this.forwards.set(id, url.pathname.endsWith("/content") ? async reason => {
+      if (reason) noteMiss(request, reason);
       const original = source.response = await forward();
       return new Response(original.body ? new Uint8Array(0) : null, original);
     } : forward);

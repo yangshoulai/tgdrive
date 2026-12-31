@@ -3,7 +3,7 @@
 const KEY = "tessera:media-position", LIMIT = 300;
 /** 视频至少 2 分钟、音频至少 10 分钟才记位置：短视频与普通歌曲每次从头播放更自然。 */
 const MIN_VIDEO = 120, MIN_AUDIO = 600;
-/** 播放不到 15 秒不记；离结尾不到 20 秒视为看完，清除记录。 */
+/** 播放不到 15 秒不记；离结尾不到 20 秒视为看完，位置记为 0。 */
 const HEAD = 15, TAIL = 20;
 
 type Position = { t: number; d: number; at: number };
@@ -24,26 +24,25 @@ export function readResume(key: string, remember: boolean, duration: number): nu
   return value.t > HEAD && value.t < duration - TAIL ? value.t : null;
 }
 
-/** 记下位置并返回记下的秒数；刚开始或已看完时清除记录，返回 0。 */
-export function writeResume(key: string, remember: boolean, time: number, duration: number): number {
-  const keep = time > HEAD && time < duration - TAIL;
-  if (!remember) { if (keep) memory.set(key, { t: time, d: duration, at: Date.now() }); else memory.delete(key); return 0; }
+function store(key: string, value: Position) {
   const entries = Object.entries(saved()).filter(([item]) => item !== key);
-  if (keep) entries.push([key, { t: Math.round(time), d: Math.round(duration), at: Date.now() }]);
-  try {
-    if (entries.length) localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(entries.slice(-LIMIT))));
-    else localStorage.removeItem(KEY);
-  } catch { /* 存储不可用时不记位置 */ }
-  return keep ? Math.round(time) : 0;
+  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries([...entries, [key, value]].slice(-LIMIT)))); } catch { /* 存储不可用时不记位置 */ }
+}
+
+/** 记下位置并返回要交给服务器的秒数；null 表示不用交。看完、或从上次的位置回到开头时记为 0 并保留时间：
+ *  直接删掉就没有时间可比，迟到的旧记录会把旧位置带回来。刚打开还在开头时什么也不记，不会清掉其他设备的位置。 */
+export function writeResume(key: string, remember: boolean, time: number, duration: number): number | null {
+  const keep = time > HEAD && time < duration - TAIL;
+  if (!remember) { if (keep) memory.set(key, { t: time, d: duration, at: Date.now() }); else memory.delete(key); return null; }
+  if (!keep && time <= HEAD && !(saved()[key]?.t > 0)) return null;
+  const t = keep ? Math.round(time) : 0;
+  store(key, { t, d: Math.round(duration), at: Date.now() });
+  return t;
 }
 
 /** 另一台设备看得更晚时，用它的位置（0 为已看完）替换本机的记录。 */
 export function mergeResume(key: string, remote: { position: number; total: number; at: number }) {
-  const entries = saved(), local = entries[key];
-  if (local && local.at >= remote.at) return;
-  delete entries[key];
-  if (remote.position > 0) entries[key] = { t: remote.position, d: remote.total, at: remote.at };
-  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(Object.entries(entries).slice(-LIMIT)))); } catch { /* 存储不可用 */ }
+  if ((saved()[key]?.at ?? -Infinity) < remote.at) store(key, { t: remote.position, d: remote.total, at: remote.at });
 }
 
 export function clockLabel(seconds: number) {

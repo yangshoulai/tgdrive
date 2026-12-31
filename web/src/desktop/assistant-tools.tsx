@@ -227,8 +227,9 @@ async function fetchStatus(invoke: Invoke, args: Record<string, unknown>) {
 
 /** 允许助手查看的本机文件夹（§7.12）：主进程只返回编号、名称与文件夹内的相对路径。 */
 async function folderUpload(invoke: Invoke, args: Record<string, unknown>) {
-  const list = (Array.isArray(args.items) ? args.items : []) as { from: string; path: string }[];
-  const { ok } = await invoke<{ ok: number }>("folder_upload", { id: args.folder, target: args.target, items: list.map(({ from, path }) => ({ from, path })) });
+  const list = (Array.isArray(args.items) ? args.items : []) as { from: string; path: string; size?: number; modified?: number }[];
+  const { ok } = await invoke<{ ok: number }>("folder_upload", { id: args.folder, target: args.target, conflict: args.conflict,
+    items: list.map(({ from, path, size, modified }) => ({ from, path, size, modified })) });
   return { ok, skipped: 0, note: "已加入上传队列，在「传输」页可以查看进度" };
 }
 
@@ -477,13 +478,14 @@ function FolderUploadCard({ invoke, event, onOpen }: { invoke: Invoke; event: Ex
   const total = event.items.length, shown = all ? event.items : event.items.slice(0, 5);
   return <Card icon="upload" title={total === 1 ? `上传 ${baseName(event.items[0].from)}` : `上传 ${total} 个文件`} error={error}
     subtitle={`${formatBytes(event.size)} · 从本机「${event.folder_name}」到 ${display(event.target)}`}
-    foot={<><span>{phase === "done" ? "已加入上传队列" : "电脑上的原文件不变"}</span>
+    foot={<><span>{phase === "done" ? "已加入上传队列" : "不会替换云端已有的文件，电脑上的原文件不变"}</span>
       {phase === "done" ? <Button size="sm" icon="arrowRight" onClick={onOpen}>查看传输</Button>
         : <Button size="sm" variant="primary" icon="upload" loading={phase === "busy"} onClick={() => void run(() => folderUpload(invoke, event as unknown as Record<string, unknown>))}>上传</Button>}</>}>
     <ul className="ai-list">{shown.map(item => {
       const to = item.path.slice(event.target.length);
       return <li key={item.path}><Icon name="file" size={13} /><span className="cell-truncate" title={`${item.from} → ${display(item.path)}`}>{item.from}{to !== item.from && to !== baseName(item.from) ? ` → ${to}` : ""}</span></li>;
     })}</ul>
+    {event.partial && <p className="ai-card-note"><Icon name="alert" size={14} />没有看完整个文件夹，可能还有符合条件的文件没有列出来。</p>}
     {total > 5 && <button type="button" className="ai-link" onClick={() => setAll(value => !value)}>{all ? "收起" : `查看全部 ${total} 个`}</button>}
   </Card>;
 }

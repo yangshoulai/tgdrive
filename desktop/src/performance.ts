@@ -1,8 +1,20 @@
 // 仅保留内存中的固定类别和时长，最多 15 个分钟桶。绝不保存地址、路径或请求正文。
 type Metric = "cover" | "content" | "directory" | "image" | "video";
+type Area = "content" | "cover" | "directory";
+/** 一次读取由谁回答：同步文件夹里的原件、完整副本、只有一部分的副本、网络、断网时留下的目录、失败。 */
+const SOURCES = ["synced", "copy", "partial", "remote", "offline", "failed"] as const;
+/**
+ * 读取文件内容为什么要联网：等同步超时、同步文件夹里没有同一版本、请求没写明版本、没有副本、副本是旧版本、副本不完整、
+ * 不经过本机副本（私密空间没有开启本机副本、本机空间还没打开等）。
+ */
+const MISSES = ["busy", "unmatched", "unversioned", "absent", "outdated", "incomplete", "direct"] as const;
+export type Miss = typeof MISSES[number];
+type Source = typeof SOURCES[number];
+const zero = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.map(key => [key, 0])) as Record<K, number>;
+const areas = () => ({ content: zero(SOURCES), cover: zero(SOURCES), directory: zero(SOURCES) }) satisfies Record<Area, Record<Source, number>>;
 function bucket(minute: number) {
   return { minute, slow: [0, 0, 0, 0], longest: 0, mainDelay: 0,
-    reads: { hit: 0, partial: 0, remote: 0, offline: 0, failed: 0 },
+    sources: areas(), misses: zero(MISSES),
     samples: { cover: [] as number[], content: [] as number[], directory: [] as number[], image: [] as number[], video: [] as number[] } };
 }
 const history: ReturnType<typeof bucket>[] = [];
@@ -21,13 +33,19 @@ function time(key: Metric, ms: number) {
   if (values.length >= 256) values.shift();
   values.push(Math.max(0, Math.round(ms)));
 }
-export function recordRead(pathname: string, response: Response | null, ms: number) {
+const reasons = new WeakMap<Request, Miss>();
+/** 同步原件与本机文件引擎各自说明为什么没有接住这次读取；先问的是同步文件夹，所以以第一次说明为准。 */
+export function noteMiss(request: Request, reason: Miss) { if (!reasons.has(request)) reasons.set(request, reason); }
+export function recordRead(pathname: string, response: Response | null, ms: number, request?: Request) {
   if (!/^\/api\/user\/v1\/(?:private\/)?(?:thumbnail|content|list)$/.test(pathname)) return;
   const category = pathname.endsWith("/thumbnail") ? "cover" : pathname.endsWith("/content") ? "content" : pathname.endsWith("/list") ? "directory" : null;
   if (!category) return;
-  const mark = response?.headers.get("x-tessera-local"), via = mark === "synced" ? "hit" : mark;
-  const source = !response || !response.ok && response.status !== 304 ? "failed" : via === "hit" || via === "partial" || via === "offline" ? via : "remote";
-  current().reads[source]++;
+  const mark = response?.headers.get("x-tessera-local");
+  const source: Source = !response || !response.ok && response.status !== 304 ? "failed" : mark === "hit" ? "copy"
+    : mark === "synced" || mark === "partial" || mark === "offline" ? mark : "remote";
+  current().sources[category][source]++;
+  if (category === "content" && (source === "remote" || source === "partial"))
+    current().misses[source === "partial" ? "incomplete" : request && reasons.get(request) || "direct"]++;
   time(category, ms);
 }
 export function startPreview(kind: "image" | "video") { openings.set(kind, performance.now()); }
@@ -56,13 +74,19 @@ export function resetPerformance() { history.length = 0; stalls.length = 0; open
 export function performanceSnapshot() {
   const now = current();
   const recent = history.filter(b => b.minute > now.minute - 15 && b.minute <= now.minute);
-  const reads = bucket(0).reads;
-  for (const b of recent) for (const key of Object.keys(reads) as (keyof typeof reads)[]) reads[key] += b.reads[key];
+  const sources = areas(), misses = zero(MISSES);
+  for (const b of recent) {
+    for (const area of Object.keys(sources) as Area[]) for (const key of SOURCES) sources[area][key] += b.sources[area][key];
+    for (const key of MISSES) misses[key] += b.misses[key];
+  }
+  const all = (key: Source) => sources.content[key] + sources.cover[key] + sources.directory[key];
+  // reads 是合计，供旧版界面显示；同步原件一直算在「本机命中」里。
+  const reads = { hit: all("synced") + all("copy"), partial: all("partial"), remote: all("remote"), offline: all("offline"), failed: all("failed") };
   const metric = (key: Metric) => {
     const values = recent.flatMap(b => b.samples[key]).sort((a, b) => a - b);
     return { count: values.length, median: values[Math.ceil(values.length / 2) - 1] ?? null, p95: values[Math.ceil(values.length * 0.95) - 1] ?? null };
   };
-  return { stalls: stalls.filter(item => item.at >= (now.minute - 14) * 60000), reads, longest: Math.max(...recent.map(b => b.longest)), mainDelay: Math.max(...recent.map(b => b.mainDelay)),
+  return { stalls: stalls.filter(item => item.at >= (now.minute - 14) * 60000), reads, sources, misses, longest: Math.max(...recent.map(b => b.longest)), mainDelay: Math.max(...recent.map(b => b.mainDelay)),
     slow: now.slow.map((_,i) => recent.reduce((n,b) => n + b.slow[i], 0)),
     times: { directory: metric("directory"), cover: metric("cover"), content: metric("content"), image: metric("image"), video: metric("video") } };
 }
