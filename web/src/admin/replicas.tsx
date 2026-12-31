@@ -65,7 +65,7 @@ export function ReplicasPanel({ revision }: { /** 通道增减或启停后递增
         {status.total === 0 && <p className="muted">{status.mode === "folders" ? "还没有账号选定文件夹。" : "还没有需要复制的文件。"}</p>}
         {lacking && <Notice tone="warning">可用的频道不足两个，新文件暂时只有一份。请启用或添加另一个存储通道。</Notice>}
         {status.error && !lacking && <Notice tone="warning">{status.error}。稍后自动重试。</Notice>}
-        {status.paused.map(item => <Notice key={item.name} tone="warning">{item.name}：{item.reason}。保存在这里的分片暂停复制，{formatDateTime(item.retry_at)} 重试，其他通道不受影响。</Notice>)}
+        {status.paused.map(item => <Notice key={item.name} tone="warning">{item.name}：{item.reason}。{{ read: "保存在这里的分片暂停复制", write: "暂时不能在这里保存第二份", both: "暂停在这里读取和保存" }[item.action]}，{formatDateTime(item.retry_at)} 重试，其他通道不受影响。</Notice>)}
         {status.together > 0 && <Notice tone="info">{number(status.together)} 个分片的两份在同一个频道，正在另一个频道补一份，补好后移除原来的。</Notice>}
         {(status.unverified > 0 || status.unverified_channels > 0) && <Notice tone="warning">有通道使用 @用户名，还没有向 Telegram 核实它是哪个频道{status.unverified ? `，${number(status.unverified)} 个分片是否真的分开存放还不能确定` : ""}。请在上方检查这个通道的连接。</Notice>}
         {status.unreadable > 0 && <Notice tone="danger">{number(status.unreadable)} 个分片读不出来，也没有第二份，无法复制。<a className="link-button" href="/admin/maintenance#scrub">运行文件校验</a>，确认受影响的文件。</Notice>}

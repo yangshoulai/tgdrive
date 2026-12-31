@@ -8,7 +8,8 @@
   由这里完整核对后修复。巡检（``maintenance.Scrubber``）发现的坏分片同样先用副本修复。
 - 两份是否分开按 Telegram 返回的数字频道 ID 判断（``telegram/places.py``），频道没有核实的 Bot 不参与；
   两份落在同一个频道的（几个 Bot 共用频道、用户名与数字 ID 混用），先在别的频道补一份再换掉原来的。
-- 某个通道拒绝访问时只暂停主副本在那里的分片，其他通道照常复制；断网、限流与资源不足才暂停整轮。
+- 某个通道拒绝访问时只暂停这个通道，其他通道照常复制；断网、限流与资源不足才暂停整轮。读取与写入分开记：读不了的通道
+  暂停复制保存在那里的分片，写不了的通道暂时不用来保存第二份，但里面的分片仍可以复制到别处。
 """
 
 from __future__ import annotations
@@ -110,8 +111,9 @@ class Replicator:
         self.state, self.error, self.failures = "idle", None, 0
         # 本次运行里读不出主副本、又没有副本可用的分片：等巡检报告，不反复下载。
         self._unreadable: set[tuple[str, int, int]] = set()
-        # 暂停的通道（BlobStore.location）→ 下次重试时间、连续失败次数与原因。
+        # 暂停的通道 → 下次重试时间、连续失败次数与原因。_paused 是读不了的（BlobStore.location），_refused 是写不了的 Bot。
         self._paused: dict[str, dict] = {}
+        self._refused: dict[str, dict] = {}
         # 主副本与副本实际在同一个频道的 Bot 组合；通道变化或 wake() 之后重新统计。
         self._together: list[tuple[str, str]] = []
         self._known: dict[str, str | None] | None = None
@@ -159,6 +161,7 @@ class Replicator:
         self._cursor, self._summary, self.error, self.failures = None, None, None, 0
         self._unreadable.clear()
         self._paused.clear()
+        self._refused.clear()
         self._enabled = enabled
         self.wake()
 
@@ -196,16 +199,21 @@ class Replicator:
         return (f"({sql} OR EXISTS(SELECT 1 FROM chunk_replicas r WHERE {where} AND ({_MAIN},{_COPY}) IN (VALUES {pairs})))",
                 [bot_id for pair in self._together for bot_id in pair])
 
-    def _candidates(self, mode: object, cursor) -> list[ChunkRecord]:
+    def _stuck(self) -> list[str]:
+        """现在复制不了的主副本位置（Bot 编号，本机存储为空串）：读不了，或没有另一个能写的频道。"""
+        refused = self._waiting(self._refused)
+        return [*(location.removeprefix("bot:") for location in self._waiting(self._paused) if location.startswith("bot:")),
+                *(bot_id or "" for bot_id in (None, *self.store.places()) if not self.store.targets_from(bot_id) - refused)]
+
+    def _candidates(self, mode: object, cursor, stuck: list[str]) -> list[ChunkRecord]:
         scope, args = self._scope(mode)
         missing, pairs = self._missing()
         after = f"AND ({_KEY}) > (?,?,?) " if cursor else ""
-        # 暂停的通道在查询里就排除，不必逐批翻过它的全部分片。
-        paused = [location.removeprefix("bot:") for location in self._waiting() if location.startswith("bot:")]
-        skip = f"AND COALESCE({_MAIN},'') NOT IN ({','.join('?' * len(paused))}) " if paused else ""
+        # 复制不了的在查询里就排除，不必逐批翻过它们的全部分片。
+        skip = f"AND COALESCE({_MAIN},'') NOT IN ({','.join('?' * len(stuck))}) " if stuck else ""
         rows = self.metadata.db.execute(
             "SELECT c.* FROM chunks c JOIN blobs b ON b.uuid=c.blob_uuid WHERE b.status='complete' " + after + skip +
-            f"AND {missing} AND {scope} ORDER BY {_KEY} LIMIT ?", (*(cursor or ()), *paused, *pairs, *args, self.BATCH)).fetchall()
+            f"AND {missing} AND {scope} ORDER BY {_KEY} LIMIT ?", (*(cursor or ()), *stuck, *pairs, *args, self.BATCH)).fetchall()
         return [self.metadata._chunk(row) for row in rows]
 
     def _spread(self, mode: object) -> list:
@@ -270,11 +278,16 @@ class Replicator:
             totals = await self.metadata.run_in_thread(self._totals, config["mode"])
             self._summary = (now, totals)
         names = {str(item["id"]): item["name"] for item in self.store.config.list()}
-        paused = [{"name": names.get(location.removeprefix("bot:"), "存储通道"), "reason": item["reason"], "retry_at": item["retry_at"]}
-                  for location, item in self._paused.items()] if config["enabled"] else []
+        paused: dict[str, dict] = {}
+        for action, items in (("read", self._paused), ("write", self._refused)):
+            for location, item in items.items() if config["enabled"] else ():
+                bot_id = location.removeprefix("bot:")
+                same = paused.get(bot_id)  # 读写都失败的通道只列一次
+                paused[bot_id] = {"name": names.get(bot_id, "存储通道"), "action": "both" if same else action, "reason": same["reason"] if same else item["reason"],
+                                  "retry_at": min(same["retry_at"], item["retry_at"]) if same else item["retry_at"]}
         return {**config, "channels": self.channels(), "unverified_channels": self._enabled_places().count(None), **self._summary[1],
                 "state": self.state if config["enabled"] else "off", "error": self.error, "unreadable": len(self._unreadable),
-                "paused": paused, "checked_at": self.checked_at}
+                "paused": list(paused.values()), "checked_at": self.checked_at}
 
     # ---- 后台任务 ----
 
@@ -304,7 +317,7 @@ class Replicator:
             chunk = next((item for item in self.metadata.list_chunks(key[0], part_no=key[1]) if item.sub_idx == key[2]), None)
             if chunk is not None:
                 location = self.store.location(chunk.blob_ref)
-                if location in self._waiting():
+                if location in self._waiting(self._paused):
                     continue
                 try:
                     async with self.engine.transfers.slot(None, background=True):
@@ -312,43 +325,31 @@ class Replicator:
                 except (StorageAccessError, TelegramError) as exc:
                     if not _channel_fault(exc):
                         raise
-                    self._pause(location, exc)  # 整个通道暂时读不了，不能据此判断分片坏了
+                    self._pause(self._paused, location, exc)  # 整个通道暂时读不了，不能据此判断分片坏了
                     continue
                 except (NotFoundError, IntegrityError):
                     if await self.engine.repair_chunk(chunk):
                         log.info("分片的主副本已损坏，已改用另一个频道里的副本")
             self.engine.suspects.pop(key, None)
 
-    def _waiting(self) -> list[str]:
+    @staticmethod
+    def _waiting(items: dict[str, dict]) -> frozenset[str]:
         """现在还不到重试时间的通道。"""
         now = time.time()
-        return [location for location, item in self._paused.items() if item["retry_at"] > now]
+        return frozenset(name for name, item in items.items() if item["retry_at"] > now)
 
-    def _pause(self, location: str, exc: Exception) -> None:
-        failures = self._paused.get(location, {}).get("failures", 0) + 1
+    def _pause(self, items: dict[str, dict], name: str, exc: Exception) -> None:
+        failures = items.get(name, {}).get("failures", 0) + 1
         delay = self.RETRY_SECONDS[min(failures, len(self.RETRY_SECONDS)) - 1]
-        self._paused[location] = {"retry_at": time.time() + delay, "failures": failures, "reason": self._reason(exc)}
+        items[name] = {"retry_at": time.time() + delay, "failures": failures, "reason": self._reason(exc)}
         log.info("复制副本时一个存储通道不可用，%d 秒后重试，其他通道继续", delay)
 
     async def _copy(self, chunk: ChunkRecord) -> bool:
-        """复制一个分片。只影响主副本所在通道的失败记下来稍后重试，其余错误抛出，暂停整轮。"""
-        location = self.store.location(chunk.blob_ref)
-        if location in self._waiting():
-            return False
-        try:
-            copied = await self._copy_chunk(chunk)
-        except (StorageAccessError, TelegramError) as exc:
-            if not _channel_fault(exc):
-                raise
-            self._pause(location, exc)
-            return False
-        if copied:
-            self._paused.pop(location, None)
-        return copied
-
-    async def _copy_chunk(self, chunk: ChunkRecord) -> bool:
+        """复制一个分片。读取失败记在主副本所在的通道，写入失败记在拒绝写入的那个通道，都只暂停它自己；其余错误抛出，暂停整轮。"""
         key = (chunk.blob_uuid, chunk.part_no, chunk.sub_idx)
-        if key in self._unreadable or not self.store.can_copy(chunk.blob_ref):
+        location, refused = self.store.location(chunk.blob_ref), self._waiting(self._refused)
+        # 没有能写的通道时不必先把分片下载下来。
+        if key in self._unreadable or location in self._waiting(self._paused) or not self.store.copy_targets(chunk.blob_ref) - refused:
             return False
         replaces = self.metadata.replica_ref(chunk)  # 只有两份在同一个频道时才会选中已有副本的分片
         await self._quiet()
@@ -358,9 +359,29 @@ class Replicator:
         except (NotFoundError, IntegrityError):
             self._unreadable.add(key)
             return False
-        async with self.engine.upload_slots.slot():
-            await self.engine.upload_rate.consume(len(encrypted))
-            ref = await self.store.put_copy(":".join(map(str, key)), encrypted, chunk.blob_ref)
+        except (StorageAccessError, TelegramError) as exc:
+            if not _channel_fault(exc):
+                raise
+            self._pause(self._paused, location, exc)
+            return False
+        self._paused.pop(location, None)
+        failures: dict[str, Exception] = {}
+        try:
+            async with self.engine.upload_slots.slot():
+                await self.engine.upload_rate.consume(len(encrypted))
+                ref = await self.store.put_copy(":".join(map(str, key)), encrypted, chunk.blob_ref, avoid=refused, failures=failures)
+        except (TelegramError, OSError):
+            others = [exc for exc in failures.values() if not _channel_fault(exc)]
+            if others:
+                raise others[-1]  # 断网或限流：整轮稍后再试
+            if not failures:
+                raise
+            return False
+        finally:
+            for bot_id, exc in failures.items():
+                if _channel_fault(exc):
+                    self._pause(self._refused, bot_id, exc)
+        self._refused.pop(self.store.location(ref).removeprefix("bot:"), None)
         return self.metadata.add_replica(chunk, ref, time.time(), replaces=replaces)
 
     async def run_once(self) -> dict[str, int]:
@@ -372,7 +393,7 @@ class Replicator:
         if self._cursor is None:
             self._pass_at = time.time()
             await self._locate(config["mode"])
-        rows = await self.metadata.run_in_thread(self._candidates, config["mode"], self._cursor)
+        rows = await self.metadata.run_in_thread(self._candidates, config["mode"], self._cursor, self._stuck())
         copied = 0
         for chunk in rows:
             if not self.config()["enabled"]:
@@ -385,7 +406,7 @@ class Replicator:
         if len(rows) < self.BATCH:
             self._cursor, self.checked_at = None, time.time()
             # 这一轮开始时已到重试时间、又没有再次失败的通道：恢复了，或已经没有要复制的分片。
-            self._paused = {key: item for key, item in self._paused.items() if item["retry_at"] > self._pass_at}
+            self._paused, self._refused = ({key: item for key, item in items.items() if item["retry_at"] > self._pass_at} for items in (self._paused, self._refused))
         return {"found": len(rows), "copied": copied}
 
     async def _locate(self, mode: object) -> None:
@@ -443,8 +464,9 @@ class Replicator:
                 await self._sleep(delay)
                 continue
             if self._cursor is None:
-                self.state = "waiting" if self._paused else "idle"
-                retry = min((item["retry_at"] for item in self._paused.values()), default=float("inf")) - time.time()
+                paused = [*self._paused.values(), *self._refused.values()]
+                self.state = "waiting" if paused else "idle"
+                retry = min((item["retry_at"] for item in paused), default=float("inf")) - time.time()
                 await self._sleep(min(self.IDLE_SECONDS, max(1.0, retry)))
 
     def start(self) -> None:

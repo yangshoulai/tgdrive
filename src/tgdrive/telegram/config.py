@@ -208,22 +208,23 @@ class ConfiguredBlobStore(BlobStore):
 
     def copy_targets(self, ref: str) -> frozenset[str]:
         """可以保存第二份的 Bot：已启用、频道已核实，并且不是主副本所在的频道。主副本的频道没有核实时不复制。"""
+        return self.targets_from(self._telegram_bot_id(ref))
+
+    def targets_from(self, bot_id: str | None) -> frozenset[str]:
+        """同 copy_targets，按主副本所在的 Bot 查；None 是本机存储。"""
         pool = self.pool()
         if pool is None:
             return frozenset()
-        known, bot_id = self.places(), self._telegram_bot_id(ref)
+        known = self.places()
         place = "local" if bot_id is None else known.get(bot_id)
         return frozenset() if place is None else frozenset(item for item in pool.enabled_ids() if known.get(item) not in (None, place))
 
-    def can_copy(self, ref: str) -> bool:
-        return bool(self.copy_targets(ref))
-
-    async def put_copy(self, key: str, data: bytes, ref: str) -> str:
-        """把 ref 的同一份密文写到另一个频道，返回副本引用。"""
-        store, targets = self._build(), self.copy_targets(ref)
+    async def put_copy(self, key: str, data: bytes, ref: str, *, avoid: frozenset[str] = frozenset(), failures: dict[str, Exception] | None = None) -> str:
+        """把 ref 的同一份密文写到另一个频道，返回副本引用。avoid 是现在不能写的 Bot；failures 收集各 Bot 写入失败的原因。"""
+        store, targets = self._build(), self.copy_targets(ref) - avoid
         if store is None or not targets:
             raise NotReadyError("没有另一个可用的频道来保存副本")
-        return await store.put(key, data, exclude=frozenset(store.pool.bots) - targets)
+        return await store.put(key, data, exclude=frozenset(store.pool.bots) - targets, failures=failures)
 
     def bot_runtime(self) -> dict[str, dict[str, object]]:
         """返回当前进程中各 Bot 的退避状态，不包含 token 或频道内容。"""

@@ -101,9 +101,9 @@ OPERATING_SYSTEMS = {"Windows", "macOS", "iOS", "Android", "Linux", "ChromeOS", 
 CLIENTS = {"web", "desktop"}
 # 桌面端能力（docs/desktop-client-design.md §7.8）：local_store 本机存储，transfers 传输队列，local_open 用本机应用打开，
 # music 音乐播放器，upload 上传本机文件，fetch 本机下载任务，
-# folder_sync 已开启文件夹同步，local_folders 可以请用户允许查看本机文件夹（preload v68），local_search 查询本机内容（直接给片段），
+# folder_sync 已开启文件夹同步，local_folders 可以请用户允许查看本机文件夹（preload v68），local_folder_upload 从中上传且保证只新建（v69），local_search 查询本机内容（直接给片段），
 # local_search_off 装了智能索引但用户没有打开「查询本机内容」，knowledge 本条消息选用了个人知识库。
-CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload", "fetch", "fetch_batch", "folder_sync", "local_folders", "local_search", "local_search_off", "knowledge")
+CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload", "fetch", "fetch_batch", "folder_sync", "local_folders", "local_folder_upload", "local_search", "local_search_off", "knowledge")
 
 
 def client_environment(value: object) -> dict:

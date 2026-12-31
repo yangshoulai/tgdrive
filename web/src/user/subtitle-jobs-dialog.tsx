@@ -44,7 +44,7 @@ export function SubtitleJobsDialog({ onClose }: { onClose: () => void }) {
               <small className="cell-truncate">{job.path && parentPath(job.path) ? `/${parentPath(job.path)}` : "/"}</small></span>
             <Badge dot tone={job.status === "completed" ? "success" : job.status === "failed" ? "warning" : job.status === "running" ? "accent" : undefined}>{STATUS[job.status]}</Badge>
             <span className="subtitle-job-actions">
-              {job.status === "failed" && job.path && <Button size="sm" loading={busy === job.id} onClick={() => void act(job, async () => trackSubtitleJob(await api.controlSubtitleJob(job.id, "resume")))}>继续</Button>}
+              {job.status === "failed" && job.path && <Button size="sm" loading={busy === job.id} onClick={() => void act(job, () => trackSubtitleJob(() => api.controlSubtitleJob(job.id, "resume")))}>继续</Button>}
               {job.status === "completed" && job.path && <Button size="sm" loading={busy === job.id} onClick={() => void open(job)}>打开影片</Button>}
               {job.status !== "completed" && <Button size="sm" variant="ghost" disabled={busy === job.id} aria-label={`${isActive(job) ? "取消翻译" : "放弃"} ${name}`} onClick={() => void drop(job)}>{isActive(job) ? "取消" : "放弃"}</Button>}
             </span>

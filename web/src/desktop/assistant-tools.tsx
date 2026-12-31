@@ -12,7 +12,7 @@ import { attachmentContentUrl, type BrowserEvent } from "../assistant-api";
 import type { AssistantClient } from "../user/assistant-client";
 import { Button, Icon, downloadFile, formatBytes, toast, type IconName } from "../ui";
 import type { PlaybackMode } from "../preview-playlist";
-import { folderSync, assistantFolders, smartIndex, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
+import { folderSync, assistantFolders, assistantUploads, smartIndex, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
 
 type Invoke = <T = Record<string, unknown>>(op: string, args: Record<string, unknown>) => Promise<T>;
 type Item = { path: string; etag?: string | null; size?: number; folder?: boolean };
@@ -29,6 +29,7 @@ export const CAPABILITIES = [
   "upload",
   ...(assistantLocal && localFetch ? ["fetch", "fetch_batch"] : []),
   ...(assistantLocal && assistantFolders ? ["local_folders"] : []),
+  ...(assistantLocal && assistantUploads ? ["local_folder_upload"] : []),
 ];
 
 /** 助手面板收起后仍可执行：只涉及本机存储、传输与播放，不操作页面；查询本机内容的授权随面板收起撤销，不在此列。 */
@@ -227,6 +228,7 @@ async function fetchStatus(invoke: Invoke, args: Record<string, unknown>) {
 
 /** 允许助手查看的本机文件夹（§7.12）：主进程只返回编号、名称与文件夹内的相对路径。 */
 async function folderUpload(invoke: Invoke, args: Record<string, unknown>) {
+  if (!assistantUploads) throw new Error("请先更新桌面版，再让助手上传本机文件");
   const list = (Array.isArray(args.items) ? args.items : []) as { from: string; path: string; size?: number; modified?: number }[];
   const { ok } = await invoke<{ ok: number }>("folder_upload", { id: args.folder, target: args.target, conflict: args.conflict,
     items: list.map(({ from, path, size, modified }) => ({ from, path, size, modified })) });
@@ -478,9 +480,9 @@ function FolderUploadCard({ invoke, event, onOpen }: { invoke: Invoke; event: Ex
   const total = event.items.length, shown = all ? event.items : event.items.slice(0, 5);
   return <Card icon="upload" title={total === 1 ? `上传 ${baseName(event.items[0].from)}` : `上传 ${total} 个文件`} error={error}
     subtitle={`${formatBytes(event.size)} · 从本机「${event.folder_name}」到 ${display(event.target)}`}
-    foot={<><span>{phase === "done" ? "已加入上传队列" : "不会替换云端已有的文件，电脑上的原文件不变"}</span>
+    foot={<><span>{phase === "done" ? "已加入上传队列" : assistantUploads ? "不会替换云端已有的文件，电脑上的原文件不变" : "更新桌面版后才能上传"}</span>
       {phase === "done" ? <Button size="sm" icon="arrowRight" onClick={onOpen}>查看传输</Button>
-        : <Button size="sm" variant="primary" icon="upload" loading={phase === "busy"} onClick={() => void run(() => folderUpload(invoke, event as unknown as Record<string, unknown>))}>上传</Button>}</>}>
+        : <Button size="sm" variant="primary" icon="upload" disabled={!assistantUploads} loading={phase === "busy"} onClick={() => void run(() => folderUpload(invoke, event as unknown as Record<string, unknown>))}>上传</Button>}</>}>
     <ul className="ai-list">{shown.map(item => {
       const to = item.path.slice(event.target.length);
       return <li key={item.path}><Icon name="file" size={13} /><span className="cell-truncate" title={`${item.from} → ${display(item.path)}`}>{item.from}{to !== item.from && to !== baseName(item.from) ? ` → ${to}` : ""}</span></li>;

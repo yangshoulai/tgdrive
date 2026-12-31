@@ -7,6 +7,7 @@
 - 等待删除的 GC 条目里属于失效 Bot 的，直接改由新 Bot 删除，不必转发。
 - 有双频道副本（replicas.py）的分片：可用的 Bot 只剩副本所在的那个，或转发失败时，完整校验副本后直接用它顶替。
   失效 Bot 保存的副本直接移除，由后台重新补一份。
+- 没有第三个频道、副本又没有通过校验时保留原来的引用并报告，不把两份放进同一个频道。
 - 转发前后核对 file_unique_id（同一个文件对所有 Bot 相同），防止转发到别的消息。
 """
 
@@ -21,6 +22,7 @@ from .places import places
 from .store import TelegramRef
 
 log = logging.getLogger(__name__)
+NO_OTHER_CHANNEL = "没有可以转发的第三个频道，另一份也没有通过校验，已保留原来的记录；请检查其他通道的连接，或再添加一个频道后重试"
 
 
 def ref_prefix(bot_id: str) -> str:
@@ -56,7 +58,10 @@ class BotReclaimer:
             return False
         rows = self.metadata.db.execute("SELECT c.* FROM chunks c JOIN chunk_replicas r ON r.blob_uuid=c.blob_uuid AND r.part_no=c.part_no "
                                         "AND r.sub_idx=c.sub_idx WHERE c.blob_ref=?", (old,)).fetchall()
-        done = [await self.repair(self.metadata._chunk(row), old_ref=self._rebind(TelegramRef.decode(old), bot)) for row in rows]
+        try:
+            done = [await self.repair(self.metadata._chunk(row), old_ref=self._rebind(TelegramRef.decode(old), bot)) for row in rows]
+        except (TelegramError, OSError):
+            return False  # 副本所在的通道现在读不了，不能确认它是好的
         return bool(done) and all(done)
 
     def _replica_bots(self, old: str) -> set[str]:
@@ -121,8 +126,10 @@ class BotReclaimer:
             if not set(targets) - excluded:
                 if await self._use_replica(old, targets[0]):
                     reclaimed += 1
-                    continue
-                excluded = {source}
+                else:
+                    failed += 1
+                    errors[NO_OTHER_CHANNEL] = errors.get(NO_OTHER_CHANNEL, 0) + 1
+                continue
             bot = await pool.acquire_for_upload(exclude=excluded)
             try:
                 sent = await bot.client.forward_message(bot.channel_id, ref.chat, ref.message)

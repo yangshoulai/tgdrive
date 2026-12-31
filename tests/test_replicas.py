@@ -25,6 +25,7 @@ class Channel:
     def __init__(self):
         self.files, self.dead, self.next, self.reads = {}, set(), 0, []
         self.chats = {}  # 用户名 → 数字频道 ID
+        self.refuse = set()  # 能读、但不能往频道里写的 Bot
 
     def client(self, bot):
         world = self
@@ -39,6 +40,8 @@ class Channel:
 
             async def send_document(self, chat_id, data, *, filename="x"):
                 self.check()
+                if self.bot in world.refuse:
+                    raise TelegramError("Bad Request: not enough rights to send documents", error_code=400)
                 world.next += 1
                 world.files[f"{self.bot}/{world.next}"] = (str(chat_id), world.next, bytes(data))
                 return SentDocument(world.next, f"{self.bot}/{world.next}", f"u{world.next}")
@@ -108,7 +111,7 @@ class ReplicaTests(unittest.TestCase):
         self.store._telegram = TelegramBlobStore(BotPool(
             [PoolBot(str(row["id"]), self.world.client(str(row["id"])), row["channel_id"],
                      "enabled" if row["status"] == "active" else "disabled") for row in bots], min_interval=0))
-        self.store._telegram.RETRY_PAUSE = 0
+        self.store._telegram.RETRY_PAUSE = self.store._telegram.pool.BASE_COOLDOWN = 0
         self.store._signature = tuple((int(row["id"]), str(row["status"]), str(row["channel_id"])) for row in bots)
 
     def put(self, key, data=b"x" * 2500):
@@ -286,15 +289,52 @@ class ReplicaTests(unittest.TestCase):
         self.assertEqual(self.copy_all(), 2, "其他通道的分片照常复制")
         status = asyncio.run(self.replicator.status())
         self.assertEqual((status["copied"], status["total"], status["error"]), (2, 3, None))
-        self.assertEqual([(item["name"], "token" in item["reason"], item["retry_at"] > 0) for item in status["paused"]], [("b1", True, True)])
+        self.assertEqual([(item["name"], item["action"], "token" in item["reason"], item["retry_at"] > 0) for item in status["paused"]], [("b1", "both", True, True)])
         reads = len(self.world.reads)
         self.assertEqual(self.copy_all(), 0)
         self.assertEqual(len(self.world.reads), reads, "没到重试时间不再请求这个通道")
         # 通道恢复后自动补齐，失败记录清除。
         self.world.dead.clear()
         self.replicator._paused["bot:1"]["retry_at"] = 0
+        self.replicator._refused.clear()
         self.assertEqual(self.copy_all(), 1)
         self.assertEqual(self.replicator._paused, {})
+
+    def paused(self):
+        return [(item["name"], item["action"]) for item in asyncio.run(self.replicator.status())["paused"]]
+
+    def test_write_failure_pauses_the_refusing_channel_only(self):
+        for bot_id in ("1", "2"):
+            self.only(bot_id)
+            self.put(f"{bot_id}.bin", bot_id.encode() * 900)
+        self.only("1", "2")
+        self.replicator.configure(True, "all")
+        self.world.refuse.add("2")
+        self.assertEqual(self.copy_all(), 1, "写不了的通道仍可以读，里面的分片照常复制到别处")
+        self.assertEqual(self.paused(), [("b2", "write")], "故障记在拒绝写入的通道上，不是分片所在的通道")
+        reads = len(self.world.reads)
+        self.assertEqual(self.copy_all(), 0)
+        self.assertEqual(len(self.world.reads), reads, "没有能写的通道时不反复下载")
+        # 有别的通道可写时直接用它；坏的通道仍然标出来。
+        self.add_bot(CHANNELS[2])
+        self.assertEqual(self.copy_all(), 1)
+        self.assertEqual(self.paused(), [("b2", "write")])
+        self.only("1", "2")
+        self.put("new.bin", b"n" * 900)
+        self.world.refuse.clear()
+        self.replicator._refused["2"]["retry_at"] = 0
+        self.assertEqual(self.copy_all(), 1)
+        self.assertEqual(self.paused(), [])
+
+    def test_refusal_is_recorded_even_when_another_channel_accepts(self):
+        self.only("1")
+        self.put("a.bin", b"x" * 5000)
+        self.only("1", "2")
+        self.add_bot(CHANNELS[2])
+        self.replicator.configure(True, "all")
+        self.world.refuse.add("2")
+        self.assertEqual(self.copy_all(), 5)
+        self.assertEqual(self.paused(), [("b2", "write")])
 
     def test_dead_channel_backs_off_and_does_not_block_suspects(self):
         self.only("1")
@@ -309,7 +349,7 @@ class ReplicaTests(unittest.TestCase):
             delays.append(round(self.replicator._paused["bot:1"]["retry_at"] - before))
             self.replicator._paused["bot:1"]["retry_at"] = 0
         self.assertEqual(delays, [30, 120, 600, 600])
-        self.app.engine.suspects[next((c.blob_uuid, c.part_no, c.sub_idx) for c in self.replicator._candidates("all", None))] = None
+        self.app.engine.suspects[next((c.blob_uuid, c.part_no, c.sub_idx) for c in self.replicator._candidates("all", None, []))] = None
         self.copy_all()
         self.assertEqual(len(self.app.engine.suspects), 1, "通道读不了时不判断分片好坏，也不中断整轮")
 
@@ -366,6 +406,30 @@ class ReplicaTests(unittest.TestCase):
         status, result = self.request("POST", "/api/admin/v1/bots/1/reclaim", {})
         self.assertEqual((status, result["reclaimed"], result["failed"]), (200, 3, 0), result)
         self.assertEqual(self.places(), [(CHANNELS[2], CHANNELS[1])] * 3)
+
+    def test_reclaim_keeps_the_reference_when_only_the_replica_channel_is_left(self):
+        twin = self.add_bot(CHANNELS[1])
+        self.only("1")
+        self.put("a.bin")
+        self.only("1", "2")
+        self.replicator.configure(True, "all")
+        self.copy_all()
+        before, copies = self.refs(), self.refs("chunk_replicas")
+        self.lose(copies)
+        self.world.dead.add("1")
+        self.only("2", twin)
+        sent = len(self.world.files)
+        self.request("POST", "/api/auth/v1/login")
+        status, result = self.request("POST", "/api/admin/v1/bots/1/reclaim", {})
+        self.assertEqual((status, result["reclaimed"], result["failed"], result["remaining"]), (200, 0, 3, 3), result)
+        self.assertIn("第三个频道", result["errors"][0]["reason"])
+        self.assertEqual((self.refs(), len(self.world.files)), (before, sent), "原来的记录不变，也没有转发到副本所在的频道")
+        # 加上第三个频道后可以继续转交。
+        third = self.add_bot(CHANNELS[2])
+        self.only("2", twin, third)
+        status, result = self.request("POST", "/api/admin/v1/bots/1/reclaim", {})
+        self.assertEqual((result["reclaimed"], result["remaining"]), (3, 0), result)
+        self.assertEqual({self.store.places()[ref.bot] for ref in self.refs()}, {CHANNELS[2]})
 
     def test_new_file_wakes_the_idle_loop(self):
         async def run():

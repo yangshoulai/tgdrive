@@ -1118,30 +1118,46 @@ class UserApi:
         return {"objects": objects}
 
     def _groups(self, owner: tuple, offset: int, limit: int, snapshot: str, collect):
-        """取一段分组与它们的样本文件（library_groups.py）。在查询线程里执行。返回（快照，本段的（分组，样本行），下一段的 offset）。"""
+        """取一段分组与它们的样本文件（library_groups.py）。在查询线程里执行。返回（快照，本段的（分组，样本行），下一段的 offset，是否从头开始）。"""
         metadata, offset, limit = self.objects.metadata, max(0, offset), max(1, min(limit, self.LIBRARY_FOLDER_LIMIT))
         revision = metadata.revision
-        found = self._snapshots.find(owner, snapshot, revision, offset == 0) or self._snapshots.add(owner, revision, collect())
-        page = found.groups[offset:offset + limit]
-        keys = [order[-1] for group in page for order in group.samples]
-        rows: dict[str, object] = {}
-        for at in range(0, len(keys), 500):
-            part = keys[at:at + 500]
-            rows.update((row["key"], row) for row in metadata.db.execute(
-                f"SELECT * FROM objects WHERE bucket_id=? AND key IN ({','.join('?' * len(part))})", (owner[0], *part)))
-        # 汇总之后被删除、移走的文件不再返回；整组都不在了就跳过这一组。
+        found = self._snapshots.find(owner, snapshot, revision, offset == 0)
+        # 续取用的快照已经失效：新汇总的顺序可能不同，接着旧的 offset 取会漏掉分组，所以从头返回到同样的位置。
+        restarted = found is None and offset > 0 and bool(snapshot)
+        if restarted:
+            offset, limit = 0, min(offset + limit, self.LIBRARY_FOLDER_LIMIT)
+        latest = lambda: self._snapshots.find(owner, "", revision, True) or self._snapshots.add(owner, revision, collect())
+        found = found or latest()
+        page, rows = found.groups[offset:offset + limit], {}
+
+        def read(groups) -> None:
+            keys = [order[-1] for group in groups for order in group.samples]
+            for at in range(0, len(keys), 500):
+                part = keys[at:at + 500]
+                rows.update((row["key"], row) for row in metadata.db.execute(
+                    f"SELECT * FROM objects WHERE bucket_id=? AND key IN ({','.join('?' * len(part))})", (owner[0], *part)))
+        read(page)
+        # 汇总之后被删除、移走的文件不再返回。样本全都不在了，组里可能还有别的文件：按最新的汇总换上，确实空了才跳过。
+        gone = [at for at, group in enumerate(page) if not any(order[-1] in rows for order in group.samples)]
+        if gone:
+            current = {(group.name, group.folder): group for group in latest().groups}
+            for at in gone:
+                if group := current.get((page[at].name, page[at].folder)):
+                    page[at] = found.groups[offset + at] = group
+            read(page[at] for at in gone)
         listed = [(group, samples) for group in page if (samples := [rows[order[-1]] for order in group.samples if order[-1] in rows])]
-        return found, listed, offset + len(page) if offset + len(page) < len(found.groups) else None
+        return found, listed, offset + len(page) if offset + len(page) < len(found.groups) else None, restarted
 
     @staticmethod
-    def _group_totals(found, following: int | None) -> dict[str, object]:
-        return {"total": len(found.groups), "files": found.files, "next": following, "truncated": following is not None, "snapshot": found.ident}
+    def _group_totals(found, following: int | None, restarted: bool) -> dict[str, object]:
+        return {**({"restarted": True} if restarted else {}), "total": len(found.groups), "files": found.files, "next": following, "truncated": following is not None, "snapshot": found.ident}
 
     async def library_folders(self, token: str, view: str, query: str = "", collection: str = "included",
                               offset: int = 0, limit: int = LIBRARY_FOLDER_LIMIT, snapshot: str = "") -> dict[str, object]:
         """媒体库按文件夹分组：相册、影视与书籍给出数量、大小、最近时间与最多 4 个样本（照片取最新的，
         影视与书籍按路径取前几个），文件夹按最近时间倒序。按 offset、limit 取一段，total 与 files 是全部文件夹数与文件数，
-        next 为下一段的 offset；续取时带上返回的 snapshot，各段取自同一份汇总。音乐见 library_albums。"""
+        next 为下一段的 offset；续取时带上返回的 snapshot，各段取自同一份汇总。快照失效时 restarted 为真，
+        返回的是从头开始的最新内容，调用方要替换而不是接在后面。音乐见 library_albums。"""
         if view not in ("photos", "videos", "books"):
             raise ValueError("浏览方式不正确")
         account, base, source, joins, sql, args = self._library_filter(token, view, query, collection)
@@ -1150,10 +1166,10 @@ class UserApi:
         def read():
             return self._groups((account.bucket_id, base, view, query.strip(), collection), offset, limit, snapshot, lambda: library_groups.by_folder(
                 map(tuple, self.objects.metadata.db.execute(f"SELECT o.key, o.size, {stamp} FROM {source} {joins} WHERE {sql}", args)), newest=view == "photos"))
-        found, page, following = await self.objects.metadata.run_in_thread(read)
+        found, page, following, restarted = await self.objects.metadata.run_in_thread(read)
         folders = [{"path": group.name[len(base):], "count": group.count, "size": group.size, "latest": group.latest} for group, _ in page]
         self._attach_samples(folders, [samples for _, samples in page])
-        return {"folders": folders, **self._group_totals(found, following)}
+        return {"folders": folders, **self._group_totals(found, following, restarted)}
 
     def _attach_samples(self, groups: list[dict[str, object]], samples: list[list]) -> None:
         """各组样本合在一起序列化：封面、尺寸与标签各查一次，不随分组数量增加查询。"""
@@ -1173,7 +1189,7 @@ class UserApi:
         def read():
             return self._groups((account.bucket_id, base, "music", query.strip(), collection), offset, limit, snapshot, lambda: library_groups.by_album(
                 map(tuple, self.objects.metadata.db.execute(columns, args))))
-        found, page, following = await self.objects.metadata.run_in_thread(read)
+        found, page, following, restarted = await self.objects.metadata.run_in_thread(read)
         values = []
         for group, _ in page:
             item: dict[str, object] = {"album": group.name} if group.name else {"path": group.folder[len(base):]}
@@ -1182,7 +1198,7 @@ class UserApi:
         self._attach_samples(values, [samples for _, samples in page])
         return {"albums": [item for item in values if "album" in item], "folders": [item for item in values if "path" in item],
                 "total_albums": sum(bool(group.name) for group in found.groups), "loose_files": sum(group.count for group in found.groups if not group.name),
-                **self._group_totals(found, following)}
+                **self._group_totals(found, following, restarted)}
 
     # ---------- 星标 ----------
 

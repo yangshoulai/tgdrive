@@ -8,6 +8,18 @@ let jobs: api.SubtitleJob[] = [], options: api.SubtitleOptions | null = null, op
 let loadingOptions: Promise<api.SubtitleOptions> | null = null;
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach(listener => listener());
+/** 当前账号的请求共用的取消信号；切换或退出账号时作废，晚到的结果不能写进新账号的列表。 */
+let account = new AbortController();
+async function own<T>(load: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const { signal } = account, value = await load(signal);
+  signal.throwIfAborted();
+  return value;
+}
+function reset() {
+  account.abort(); account = new AbortController();
+  jobs = []; options = null; optionsAt = 0; loadingOptions = null;
+  window.clearTimeout(timer); changed();
+}
 export const isActive = (job: api.SubtitleJob | undefined) => job?.status === "queued" || job?.status === "running";
 
 function put(job: api.SubtitleJob) {
@@ -26,20 +38,22 @@ function schedule() {
   window.clearTimeout(timer);
   if (!jobs.some(isActive)) return;
   timer = window.setTimeout(() => {
-    void api.subtitleJobs().then(items => {
+    const { signal } = account;
+    void own(current => api.subtitleJobs("", current)).then(items => {
       const known = new Set(jobs.map(job => job.id));
       const active = jobs.filter(isActive).map(job => job.id);
       items.filter(item => known.has(item.id) || isActive(item)).forEach(put);
       // 服务器总是返回全部进行中的任务：缺席的已在别处取消。
       jobs = jobs.filter(job => !active.includes(job.id) || items.some(item => item.id === job.id));
       changed();
-    }).catch(() => undefined).finally(schedule);
+    }).catch(() => undefined).finally(() => { if (!signal.aborted) schedule(); });
   }, POLL);
 }
-export function trackSubtitleJob(job: api.SubtitleJob) { put(job); changed(); schedule(); }
+/** 提交或继续一项任务并跟踪它。传入请求本身，等待期间换了账号时不会混进新账号。 */
+export async function trackSubtitleJob(request: () => Promise<api.SubtitleJob>) { put(await own(request)); changed(); schedule(); }
 /** 助手提交了一批翻译：接手跟踪进行中的任务，完成时照常提醒。 */
 export function followSubtitleJobs() {
-  void api.subtitleJobs().then(items => { items.filter(isActive).forEach(put); changed(); schedule(); }).catch(() => undefined);
+  void own(signal => api.subtitleJobs("", signal)).then(items => { items.filter(isActive).forEach(put); changed(); schedule(); }).catch(() => undefined);
 }
 export function forgetSubtitleJob(id: string) { jobs = jobs.filter(job => job.id !== id); changed(); schedule(); }
 
@@ -48,13 +62,12 @@ export function useSubtitleJobs(): api.SubtitleJob[] {
   return useSyncExternalStore(listener => { listeners.add(listener); return () => void listeners.delete(listener); }, () => jobs);
 }
 /** 登录后读取一次，刷新页面、换设备后也能看到进行中和停下的任务。换账号时清掉上一个账号的。 */
-export function useSubtitleJobSync(account: number | null, enabled: boolean) {
+export function useSubtitleJobSync(bucket: number | null, enabled: boolean) {
   useEffect(() => {
-    if (!enabled || account === null) return;
-    let live = true;
-    void api.subtitleJobs().then(items => { if (live) { items.filter(item => isActive(item) || item.status === "failed").forEach(put); changed(); schedule(); } }).catch(() => undefined);
-    return () => { live = false; jobs = []; window.clearTimeout(timer); changed(); };
-  }, [account, enabled]);
+    if (!enabled || bucket === null) return;
+    void own(signal => api.subtitleJobs("", signal)).then(items => { items.filter(item => isActive(item) || item.status === "failed").forEach(put); changed(); schedule(); }).catch(() => undefined);
+  }, [bucket, enabled]);
+  useEffect(() => reset, [bucket]);
 }
 
 /** 接下来打开这部影片时选中译文。播放窗口可能是另一个窗口，所以经浏览器存储传递，一分钟内有效。 */
@@ -73,8 +86,9 @@ export function takePreferredSubtitle(path: string): string | undefined {
 
 export async function subtitleOptions(fresh = false): Promise<api.SubtitleOptions> {
   if (!fresh && options && Date.now() - optionsAt < OPTIONS_TTL) return options;
-  loadingOptions ??= api.subtitleOptions().then(value => { options = value; optionsAt = Date.now(); changed(); return value; }).finally(() => { loadingOptions = null; });
-  return loadingOptions;
+  if (loadingOptions) return loadingOptions;
+  const request = own(api.subtitleOptions).then(value => { options = value; optionsAt = Date.now(); changed(); return value; }).finally(() => { if (loadingOptions === request) loadingOptions = null; });
+  return loadingOptions = request;
 }
 
 /** 影片的翻译状态：能否翻译、正在进行或停下的任务。key 为 null 时不请求。 */
@@ -86,7 +100,7 @@ export function useSubtitleTranslation(key: string | null): { available: boolean
     let live = true;
     void subtitleOptions().then(async value => {
       if (!value.available || !live) return;
-      const found = await api.subtitleJobs(key);
+      const found = await own(signal => api.subtitleJobs(key, signal));
       if (live) { found.filter(job => job.status !== "completed").forEach(put); changed(); schedule(); }
     }).catch(() => undefined);
     return () => { live = false; };

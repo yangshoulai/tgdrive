@@ -488,10 +488,10 @@ export type SubtitleOptions = { available: boolean; reason: string | null; model
 export type SubtitleEstimate = { cues: number; lines: number; tokens: number };
 export type SubtitleJob = { id: string; status: "queued" | "running" | "completed" | "failed" | "cancelled"; total: number; done: number; missed: number; error: string | null; target: string;
   /** 原文与译文的资源编号；path 为影片现在的位置。 */ asset: string; result: string | null; path: string | null; created_at: number; updated_at: number };
-export const subtitleOptions = () => request<SubtitleOptions>("/api/user/v1/subtitles/options");
+export const subtitleOptions = (signal?: AbortSignal) => request<SubtitleOptions>("/api/user/v1/subtitles/options", { signal });
 export const subtitleEstimate = (path: string, asset: string, signal?: AbortSignal) =>
   request<SubtitleEstimate>(`/api/user/v1/subtitles/estimate?path=${encodeURIComponent(path)}&asset=${encodeURIComponent(asset)}`, { signal });
-export const subtitleJobs = async (path = "") => (await request<{ jobs: SubtitleJob[] }>(`/api/user/v1/subtitles/jobs${path ? `?path=${encodeURIComponent(path)}` : ""}`)).jobs;
+export const subtitleJobs = async (path = "", signal?: AbortSignal) => (await request<{ jobs: SubtitleJob[] }>(`/api/user/v1/subtitles/jobs${path ? `?path=${encodeURIComponent(path)}` : ""}`, { signal })).jobs;
 export const translateSubtitle = (body: { path: string; asset: string; model_id: number | null; terms: string }) =>
   request<SubtitleJob>("/api/user/v1/subtitles/translate", { method: "POST", body: JSON.stringify(body) });
 export const controlSubtitleJob = (id: string, action: "cancel" | "resume") => request<SubtitleJob>(`/api/user/v1/subtitles/jobs/${id}/${action}`, { method: "POST", body: "{}" });
@@ -641,7 +641,8 @@ export type LibraryFolder = { path: string; count: number; size: number; latest:
 /** 相册、影视与书籍按文件夹分组（按最近时间倒序），每组带最多 4 个样本用作封面。 */
 /** 分组接口按段返回：total 为全部分组数，files 为全部文件数，next 为下一段的 offset。 */
 /** snapshot：续取下一段时带上，各段取自同一份汇总，期间有文件写入也不漏不重。旧版服务器没有。 */
-type GroupPage = { total: number; files: number; next: number | null; snapshot?: string };
+/** restarted：续取用的快照已经失效，这一页是从头开始的最新内容，要替换已显示的，不能接在后面。 */
+type GroupPage = { total: number; files: number; next: number | null; snapshot?: string; restarted?: boolean };
 export const libraryFolders = (view: "photos" | "videos" | "books", signal?: AbortSignal, collection: LibraryCollection = "included", offset = 0, limit = 120, snapshot = "") =>
   request<{ folders: LibraryFolder[] } & GroupPage>(`/api/user/v1/library/folders?${new URLSearchParams({ view, collection, offset: String(offset), limit: String(limit), ...(snapshot ? { snapshot } : {}) })}`, { signal });
 /** 一张专辑：标签里专辑名相同的歌曲（不区分艺人）；album 为 "" 的一项是没有专辑的歌曲。samples 按曲目号排在最前的 4 首。 */
@@ -1231,7 +1232,7 @@ export const reclaimBot = (id: number, limit = 200) => post<{ reclaimed: number;
 /** 双频道副本：total／copied 是分片数（copied 只计确实在两个频道的），bytes 是需要两份的加密容量，unreadable 是读不出来又没有第二份的分片；
  * together 两份在同一个频道，unverified 频道还没有核实；paused 是暂时不可用、稍后重试的通道。 */
 export type ReplicaStatus = { enabled: boolean; mode: "all" | "folders"; channels: number; total: number; copied: number; bytes: number; pending_bytes: number; state: string; error: string | null; unreadable: number;
-  together: number; unverified: number; unverified_channels: number; last_copied_at: number | null; checked_at: number | null; paused: { name: string; reason: string; retry_at: number }[] };
+  together: number; unverified: number; unverified_channels: number; last_copied_at: number | null; checked_at: number | null; /** read：读不了，保存在那里的分片暂停复制；write：写不了，暂时不用来保存第二份；both：都不行。 */ paused: { name: string; action: "read" | "write" | "both"; reason: string; retry_at: number }[] };
 /** 只有一份的文件数量，按账号；管理员看不到文件名。 */
 export type ReplicaAccount = { username: string; files: number; bytes: number; unreadable: number };
 export const replicaAccounts = async () => (await request<{ accounts: ReplicaAccount[] }>("/api/admin/v1/replicas/accounts")).accounts;

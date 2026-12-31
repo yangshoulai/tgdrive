@@ -56,8 +56,9 @@ class TelegramBlobStore(BlobStore):
         # file_path 由 getFile 返回、约 1 小时有效；按 LRU 保留，避免长期运行时无限增长。
         self._file_cache: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
 
-    async def put(self, key: str, data: bytes, *, exclude: frozenset[str] = frozenset()) -> str:
-        """exclude：不能使用的 Bot（保存副本时排除主副本所在频道的全部 Bot）。"""
+    async def put(self, key: str, data: bytes, *, exclude: frozenset[str] = frozenset(), failures: dict[str, Exception] | None = None) -> str:
+        """exclude：不能使用的 Bot（保存副本时排除主副本所在频道的全部 Bot）。
+        failures：记下各 Bot 最近一次的失败，成功时也可能有（换了别的 Bot 才写成功）。"""
         # 一个 Bot 失败（限流、网络、token 失效、请求被拒）时换另一个 Bot 重试，失败的 Bot 进入退避冷却；
         # 每个 Bot 都试过后稍等再从头轮换，只有一个 Bot 时也能重试。大文件要上传几百个分片，
         # 任何一次偶发错误都会让整个文件失败，所以不能只靠任务层从头重来。
@@ -72,23 +73,25 @@ class TelegramBlobStore(BlobStore):
             except RuntimeError:
                 break
             tried.add(bot.id)
+            failed = failures if failures is not None else {}
             try:
                 sent = await bot.client.send_document(bot.channel_id, data, filename="chunk.bin")
             except TelegramRateLimitError as exc:
                 self.pool.mark_failure(bot.id, retry_after=exc.retry_after)
-                last_error = exc
+                last_error = failed[bot.id] = exc
                 continue
             except (TelegramTransientError, TelegramAuthError, OSError) as exc:
                 self.pool.mark_failure(bot.id)
-                last_error = exc
+                last_error = failed[bot.id] = exc
                 continue
             except TelegramError as exc:
                 # 其他拒绝（400 等）：说明来自 Telegram，不含 token 或数据，记下来便于排查。
                 log.warning("Telegram 拒绝上传分片：bot=%s code=%s %s", bot.id, exc.error_code, exc)
                 self.pool.mark_failure(bot.id)
-                last_error = exc
+                last_error = failed[bot.id] = exc
                 continue
             self.pool.mark_success(bot.id)
+            failed.pop(bot.id, None)
             return TelegramRef(bot.id, bot.channel_id, sent.message_id, sent.file_id, sent.file_unique_id).encode()
         if last_error is not None:
             raise last_error

@@ -581,8 +581,8 @@ const GROUP_PAGE = 120;
 const groupsShown = new Map<string, number>();
 const groupCount = (key: string) => Math.min(2000, Math.max(GROUP_PAGE, groupsShown.get(key) ?? 0));
 
-/** 滚动到底部时续取下一段分组，合并进当前内容与短期记忆。各段取自服务器上的同一份快照；快照过期、重新汇总时按名称去重。 */
-function useMoreGroups<T extends { next: number | null; snapshot?: string }>(key: string, state: T | null, update: (value: T) => void, load: (offset: number, signal: AbortSignal, snapshot?: string) => Promise<T>, merge: (current: T, page: T) => T) {
+/** 滚动到底部时续取下一段分组，合并进当前内容与短期记忆。各段取自服务器上的同一份快照；快照过期时服务器从头返回，整份替换。 */
+function useMoreGroups<T extends { next: number | null; snapshot?: string; restarted?: boolean }>(key: string, state: T | null, update: (value: T) => void, load: (offset: number, signal: AbortSignal, snapshot?: string) => Promise<T>, merge: (current: T, page: T) => T) {
   const [loading, setLoading] = useState(false), request = useRef<AbortController | null>(null), latest = useRef(state);
   latest.current = state;
   const next = state?.next ?? null, total = (state as { total?: number } | null)?.total ?? 0;
@@ -594,7 +594,7 @@ function useMoreGroups<T extends { next: number | null; snapshot?: string }>(key
     if (!current || current.next === null || request.current) return;
     const controller = new AbortController();
     request.current = controller; setLoading(true);
-    load(current.next, controller.signal, current.snapshot).then(page => { if (!controller.signal.aborted && latest.current === current) update(merge(current, page)); })
+    load(current.next, controller.signal, current.snapshot).then(page => { if (!controller.signal.aborted && latest.current === current) update(page.restarted ? page : merge(current, page)); })
       .catch(reason => { if (!controller.signal.aborted) toast.error(api.errorMessage(reason, "没有读取到更多内容，请稍后重试")); })
       .finally(() => { if (request.current === controller) request.current = null; setLoading(false); });
   }, [load, merge, update, next]);  // eslint-disable-line react-hooks/exhaustive-deps

@@ -227,6 +227,36 @@ class LibraryTests(unittest.TestCase):
         self.app.user._snapshots._items.clear()
         self.assertEqual(self.get(f"{url}&offset=2&snapshot={first['snapshot']}")["total"], 6)
 
+    def test_group_survives_when_all_samples_are_deleted(self):
+        now = time.time()
+        clip = lambda key, stamp: self.put(key, b"\x00\x00\x00\x18ftypisom" + key.encode() * 9, "video/mp4", stamp)
+        clip("甲/1.mp4", now)
+        for number in range(1, 6):
+            clip(f"乙/{number}.mp4", now - 10)
+        clip("丙/1.mp4", now - 20)
+        url = "/api/user/v1/library/folders?view=videos&limit=1"
+        first = self.get(url)
+        asyncio.run(self.app.objects.delete_objects(self.scope, [f"乙/{number}.mp4" for number in range(1, 5)] + ["丙/1.mp4"]))
+        second = self.get(f"{url}&offset=1&snapshot={first['snapshot']}")
+        self.assertEqual([(item["path"], item["count"], [file["key"] for file in item["samples"]]) for item in second["folders"]], [("乙/", 1, ["乙/5.mp4"])])
+        self.assertEqual(second["snapshot"], first["snapshot"])
+        self.assertEqual(self.get(f"{url}&offset=2&snapshot={first['snapshot']}")["folders"], [], "确实空了的才跳过")
+
+    def test_expired_snapshot_starts_over_instead_of_reusing_the_offset(self):
+        now = time.time()
+        clip = lambda name, stamp: self.put(f"{name}/a.mp4", b"\x00\x00\x00\x18ftypisom" + name.encode() * 9, "video/mp4", stamp)
+        for index in range(5):
+            clip(f"集{index}", now - index)
+        url = "/api/user/v1/library/folders?view=videos&limit=2"
+        first = self.get(url)
+        self.assertNotIn("restarted", first)
+        # 已显示的一组被删除：后面的整体前移，沿用旧位置会跳过「集2」。
+        asyncio.run(self.app.objects.delete_objects(self.scope, ["集0/a.mp4"]))
+        self.app.user._snapshots._items.clear()
+        page = self.get(f"{url}&offset=2&snapshot={first['snapshot']}")
+        self.assertEqual((page["restarted"], [item["path"] for item in page["folders"]], page["next"]), (True, ["集1/", "集2/", "集3/", "集4/"], None))
+        self.assertNotEqual(page["snapshot"], first["snapshot"])
+
     def test_search_matches_path_or_tags_literally(self):
         self.put("music/100%_a.mp3", b"ID3" + b"\x01" * 64, "audio/mpeg")
         self.put("music/1000xa.mp3", b"ID3" + b"\x02" * 64, "audio/mpeg")

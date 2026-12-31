@@ -11,7 +11,7 @@ from tgdrive.assistant.service import AssistantService
 from tgdrive.assistant.tools import TOOLS, ToolContext, ToolError, tools_for
 
 FOLDER = {"id": "0123456789ab", "name": "下载", "available": True}
-ENVIRONMENT = client_environment({"client": "desktop", "capabilities": ["local_folders", "folder_sync"]})
+ENVIRONMENT = client_environment({"client": "desktop", "capabilities": ["local_folders", "local_folder_upload", "folder_sync"]})
 FOLDER_TOOLS = {"local_folders", "request_local_folder", "list_local_files", "upload_local_files"}
 SYNC_TOOLS = {"sync_status", "sync_control"}
 
@@ -48,7 +48,7 @@ class AvailabilityTests(unittest.TestCase):
         self.assertFalse(names & set(tools_for(TOOLS, "desktop", client_environment({"client": "desktop", "capabilities": ["upload"]}))))
         self.assertLessEqual(names, set(tools_for(TOOLS, "desktop", ENVIRONMENT)))
         only = set(tools_for(TOOLS, "desktop", client_environment({"client": "desktop", "capabilities": ["local_folders"]})))
-        self.assertEqual(names & only, FOLDER_TOOLS, "没有打开文件夹同步时不提供同步工具")
+        self.assertEqual(names & only, FOLDER_TOOLS - {"upload_local_files"}, "没有打开文件夹同步时不提供同步工具；不能保证只新建的桌面版不提供上传")
         service = object.__new__(AssistantService)
         service._user_tools = lambda uid: TOOLS
         state = SimpleNamespace(user_id=1, environment=ENVIRONMENT, channel="web", private=True)

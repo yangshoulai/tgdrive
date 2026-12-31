@@ -311,6 +311,8 @@ export const MIN_SHELL_RELEASE = "1.0.0-beta.71";
 export const indexesSynced = Boolean(bridge && bridge.version >= 66);
 /** v68：允许文件助手查看指定的本机文件夹（assistantLocal 的 folder_* 操作）。 */
 export const assistantFolders = Boolean(bridge && bridge.version >= 68);
+/** v69：助手上传本机文件时只新建。更早的外壳会替换提交前刚出现的同名文件，所以不提供助手上传。 */
+export const assistantUploads = Boolean(bridge && bridge.version >= 69);
 export const shellOutdated = Boolean(bridge && bridge.version < MIN_SHELL_VERSION);
 export const platform: "mac" | "win" | "other" = bridge?.platform === "darwin" ? "mac" : bridge?.platform === "win32" ? "win" : /Mac/.test(navigator.platform) ? "mac" : "other";
 export const isMac = platform === "mac";

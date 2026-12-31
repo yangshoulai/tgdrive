@@ -542,7 +542,7 @@ class AssistantService:
         tools = tools_for(self._user_tools(state.user_id), self._terminal(state), getattr(state, "environment", None))
         if state.private:
             tools.pop("image_generation", None)
-            tools = {name: tool for name, tool in tools.items() if tool.requires not in (*client_tools.LOCAL_CONTENT, "local_folders", "folder_sync")}
+            tools = {name: tool for name, tool in tools.items() if tool.requires not in (*client_tools.LOCAL_CONTENT, "local_folders", "local_folder_upload", "folder_sync")}
         if self._knowledge_only(state):
             tools = {name: spec for name, spec in tools.items() if name in ("knowledge_search", "knowledge_read", "knowledge_files")}
         return tools

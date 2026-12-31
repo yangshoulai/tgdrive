@@ -44,8 +44,8 @@ export function SubtitleTranslateDialog({ file, asset, onClose, onManage }: { fi
     setBusy(name); setError("");
     try { await run(); } catch (reason) { setError(api.errorMessage(reason, "操作没有完成，请重试")); } finally { setBusy(""); }
   }
-  const start = () => act("start", async () => trackSubtitleJob(await api.translateSubtitle({ path: file.key, asset: source, model_id: model, terms })));
-  const resume = () => act("resume", async () => trackSubtitleJob(await api.controlSubtitleJob(job!.id, "resume")));
+  const start = () => act("start", () => trackSubtitleJob(() => api.translateSubtitle({ path: file.key, asset: source, model_id: model, terms })));
+  const resume = () => act("resume", () => trackSubtitleJob(() => api.controlSubtitleJob(job!.id, "resume")));
   const cancel = () => act("cancel", async () => {
     await api.controlSubtitleJob(job!.id, "cancel");
     setStarted(null); forgetSubtitleJob(job!.id);
