@@ -6,11 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.test_public_links import Client
+from tests.assistant_support import AssistantCase, answer, call
+from tests.support import Client
 from tgdrive.app import create_app
 from tgdrive.objects import Scope
 from tgdrive.telegram import bot as botmod
-from tgdrive.telegram.client import HttpResponse, FileInfo
+from tgdrive.telegram.client import FileInfo, HttpResponse
 
 TOKEN = "123456789:" + "A" * 35
 
@@ -316,13 +317,6 @@ class TelegramBotTests(unittest.TestCase):
         self.assertEqual(botmod.markdown_html("```py\nx < 1\n```"), "<pre>x &lt; 1</pre>")
         self.assertEqual(botmod.markdown_html("# 标题\n- 一项"), "<b>标题</b>\n• 一项")
         self.assertEqual(len(botmod._chunks("a\n" * 5000, 100)[0]), 100)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-from tests.test_assistant import AssistantCase, answer, call  # noqa: E402
 
 
 class TelegramAssistantTests(AssistantCase):

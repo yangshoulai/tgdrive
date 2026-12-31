@@ -59,9 +59,8 @@
 - src/tgdrive/telegram/pool.py
 - src/tgdrive/telegram/store.py
 - tests/test_auth.py
-- tests/test_download_pipeline.py
-- tests/test_maintenance.py
-- tests/test_telegram_health.py
+- tests/test_storage.py
+- tests/test_telegram.py
 - web/src/admin/overview.tsx
 - web/src/api.ts
 - web/src/docs/docs-admin-content.tsx

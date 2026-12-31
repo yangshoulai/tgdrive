@@ -1,19 +1,18 @@
 """私密空间安全边界、设置接口与数据库迁移回归。"""
-
 import asyncio
 import json
-import unittest
 import logging
 import sqlite3
 import tempfile
+import unittest
 from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from tests.test_public_links import Client
-from tgdrive.api import UserApi, normalize_user_path
+from tests.support import Client
 from tgdrive.accounts import AccountService
+from tgdrive.api import UserApi, normalize_user_path
 from tgdrive.app import create_app
 from tgdrive.asgi import TgDriveASGI
 from tgdrive.authn import CsrfError, SessionExpired, SessionManager, TooManyAttempts, hash_password
@@ -412,8 +411,3 @@ class IdleMigrationTests(unittest.TestCase):
             with closing(Metadata(path)) as reopened:
                 self.assertEqual([tuple(row) for row in reopened.db.execute("SELECT * FROM private_spaces")], [(2, 1800, 789)])
             self.assertEqual(len(list(path.parent.glob("meta.db.v30.*.bak"))), 1)
-
-
-if __name__ == "__main__":
-    unittest.main()
-

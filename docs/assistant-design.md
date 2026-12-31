@@ -275,7 +275,7 @@ AssistantService（src/tgdrive/assistant/）
 - `{taken}` 依次取 EXIF、文件名里的日期（相机、截图、WhatsApp、微信 `mmexport` 毫秒时间戳），不退回修改时间；结果带 `taken_from`，卡片摘要写明有几个来自文件名。照片这次没有读到（存储不可用、超过 90 秒）时不改用文件名，提示稍后再整理。视频不解析容器里的拍摄时间，只看文件名。
 - 标签里的 `/ \ : * ? " < > |` 换成全角，多位歌手的「 / 」改为顿号，单个值最多 100 字节，保证同步到 Windows 后仍可用。
 - 归类与改名合成一张卡片（`rename`），避免先移动再改名确认两次。
-- 回归 `tests/test_assistant_naming.py`、`tests/test_library.py`。
+- 回归 `tests/test_assistant_actions.py`、`tests/test_library.py`。
 
 ### 7.4 网页与下载解析
 
@@ -1214,7 +1214,7 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 
 **8. 复制、解压与压缩工具**
 - `propose_copy`（操作类型 `copy`）：条目同 `propose_move`（冻结源版本与目标），冲突默认 `suffix`；执行用 `ObjectService.link_copy` 引用同一个 Blob，文件夹逐项复制并补目录标记，目标已有同名文件时自动改名；撤销删除本次创建的副本（`created`，复核 ETag）与新建的空目录。私密空间内可用（源与目标都在私密空间）。
-- `propose_extract`（`extract`）／`propose_compress`（`compress`）：执行器经 `executor.archives`（`asgi.py` 注入的 `ArchiveService`）启动与网页相同的解压／压缩任务并等待结束，共用全站 2 路、每人 5 个的限制；用户取消操作时一并取消任务。解压不可撤销，压缩可撤销（删除生成的 ZIP）。有密码的 ZIP、7z 或 RAR 跳过并提示到文件页输入密码——密码不经过模型。两者在私密空间不可用（`PRIVATE` 为 na）。回归 `tests/test_assistant_archive_tools.py`。
+- `propose_extract`（`extract`）／`propose_compress`（`compress`）：执行器经 `executor.archives`（`asgi.py` 注入的 `ArchiveService`）启动与网页相同的解压／压缩任务并等待结束，共用全站 2 路、每人 5 个的限制；用户取消操作时一并取消任务。解压不可撤销，压缩可撤销（删除生成的 ZIP）。有密码的 ZIP、7z 或 RAR 跳过并提示到文件页输入密码——密码不经过模型。两者在私密空间不可用（`PRIVATE` 为 na）。回归 `tests/test_assistant_actions.py`。
 
 ## 24. 私密对话（一至三期已实现；对话形态已由 §37 统一对话替代）
 
@@ -1447,7 +1447,7 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 - 审批模式显示卡片并等待点击；完全访问下，经同一会话的 `client_call` 自动提交缓存／清缓存，并将实际数量或错误写回工具结果，不再留下待点击卡片。设备缓存开关、私密设备信任和解锁要求不变。缩略图提交同样遵从访问模式；打开新标签、下载到本机、复制保留浏览器要求的用户手势。
 - 结果只包含缓存状态与字节数，不涉及文件内容，所以不属于读取外部内容（不进入 `TAINT_TOOLS`）。
 - 私密对话（§24.5.1）：三个工具都可用（`allow`），只作用于私密空间。私密文件只有管理员允许、这台设备已信任且私密空间已解锁时才能缓存或查询；否则状态工具返回原因，卡片按钮不可用并说明原因。锁定后卡片随抽屉卸载。
-- 回归：`tests/test_assistant_p5.py` 的 `test_cache_tools_*`。
+- 回归：`tests/test_assistant_tools.py` 的 `test_cache_tools_*`。
 
 ## 28. 输入区上方的统一确认
 
@@ -1614,7 +1614,7 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 - 换行与 BOM：编辑在统一为 `\n` 的文本上进行，原文件只用 CRLF 时写回 CRLF，BOM 保留；内容与原文件相同时报错。
 - 隐藏的密钥：`read_text_file` 交给模型的内容里疑似密钥的片段是占位「[已隐藏的密钥]」。编辑在同样隐藏后的文本上进行，`guard.redact_values` 按出现顺序取回被隐藏的原文，写入前把新内容里的占位依次还原；占位数量与原文不一致（删除、复制）时拒绝，不能把密钥写丢或写成占位。工具结果里的 diff 同样隐藏。
 - 冻结：条目记录路径、模式、原 ETag、新旧大小、增删行数、内容类型、BOM 与一句话说明；最终写入的文本作为冻结数据 `_frozen`（`_propose(frozen=)`）由 `trace.create_action` 单独加密存进 `assistant_actions.frozen`（schema v38），payload 里没有它：卡片读取、轮询与压缩只解密 payload，只有执行（`action_payload(row, frozen=True)`）与查看改动时才读取；操作完成或被拒绝时清除，过期等其余作废路径由 `cleanup` 统一回收。它不进入卡片条目、模型结果或日志。执行（`ActionExecutor._one` 的 `text`）：新建时目标仍不能存在；改写／局部修改先 `_check_source` 复核版本，再以 `put_object(if_match=原 ETag)` 条件覆盖，确认前文件被改过则跳过，不覆盖他人的修改；配额不足记为失败。
-- 确认卡片：条目行显示「新建」与 +/− 行数；待确认时「查看改动」经 `GET /api/user/v1/assistant/actions/<id>/text/<条目>`（`AssistantService.action_text`，只给所有者，私密操作要求已解锁）读取文件当前内容与修改后的内容：服务器先去掉相同的开头与结尾，只交出有变化的一段（前后各留 3 行上下文，每侧最多 2 MiB，`start`／`skipped_before`／`skipped_after`／`truncated`），浏览器按行比较（`web/src/text-diff.ts`，Myers 算法，计算量超限时退化为整段删除加新增；未改动的长段折叠，点击展开，最多显示 2000 行）。文件已不是冻结版本时提示确认会跳过。执行到终态后由 `assistant.tsx` 广播文件刷新。回归 `tests/test_assistant_text.py`、`node --test tests/test_text_diff.cjs`。
+- 确认卡片：条目行显示「新建」与 +/− 行数；待确认时「查看改动」经 `GET /api/user/v1/assistant/actions/<id>/text/<条目>`（`AssistantService.action_text`，只给所有者，私密操作要求已解锁）读取文件当前内容与修改后的内容：服务器先去掉相同的开头与结尾，只交出有变化的一段（前后各留 3 行上下文，每侧最多 2 MiB，`start`／`skipped_before`／`skipped_after`／`truncated`），浏览器按行比较（`web/src/text-diff.ts`，Myers 算法，计算量超限时退化为整段删除加新增；未改动的长段折叠，点击展开，最多显示 2000 行）。文件已不是冻结版本时提示确认会跳过。执行到终态后由 `assistant.tsx` 广播文件刷新。回归 `tests/test_assistant_files.py`、`node --test tests/test_preview.cjs`。
 
 ## 39. 下载对话
 
@@ -1754,7 +1754,7 @@ D 阶段证据问答（v55 及更早的外壳，已在 §60 删除）：桌面�
 - 整理歌单不改动文件。执行前逐首复核；撤销数据记下改动后的 `updated_at`，之后歌单又有改动时不撤销。移除的歌曲撤销后回到原位置。
 - 不提供删除歌单、调整顺序和分享，由用户在歌单页操作。
 - 提示词里「路径用 `代码格式`」曾让模型写出「代码：/音乐/」，改为说明用反引号并给出例子（p44）。
-- 回归：`tests/test_assistant_library.py`。
+- 回归：`tests/test_assistant_files.py`。
 
 ## 49. 仅依据知识库与片段提问
 
@@ -1779,7 +1779,7 @@ D 阶段证据问答（v55 及更早的外壳，已在 §60 删除）：桌面�
 - Word：标题按样式名与继承链识别；自动编号按 `numbering.xml` 计算（「第三条」「2.1」不在正文里）；保留修订后的内容，附脚注、尾注与批注，不含页眉页脚。Excel：每行以行号开头，列对齐到 A 列，日期、时间与百分比按单元格格式显示，公式取保存的结果，没有结果时显示公式。PowerPoint：按放映顺序，含表格与备注；图表与 SmartArt 不读取。
 - PDF 没有文字的页列在 `pages_without_text`，要求模型如实说明看不到；不做 OCR。填写在表单域里的内容与没有字形的空白文字不会读出。
 - 参数：`max_chars`（默认 6 万字符）、`max_mb`（默认 200）、`max_files_per_run`（默认 100）。读取后标记 `TAINT_TOOLS`，疑似密钥按 `redact_content` 隐藏。提示词版本 `2026.12-p48`。
-- 回归 `tests/test_assistant_documents.py`（样本在测试里拼出，不依赖生成 Office 或 PDF 的库）。
+- 回归 `tests/test_assistant_files.py`（样本在测试里拼出，不依赖生成 Office 或 PDF 的库）。
 
 ## 53. 知识库资料的时间与表格（2026-12-28）
 

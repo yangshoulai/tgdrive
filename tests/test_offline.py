@@ -1,25 +1,24 @@
 """离线下载的关键回归：命令隔离、授权、凭据加密与条件续传。"""
-
 import asyncio
 import json
 import tempfile
 import unittest
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
-from contextlib import asynccontextmanager
 
+from tests.support import Client, MemoryHttp
 from tgdrive.app import create_app
-from tgdrive.metadata import Metadata
-from tgdrive.work import Limiter
 from tgdrive.assistant.tools import ToolContext, ToolError, describe_tools, tool_params, validate_tool_settings
 from tgdrive.assistant.web_tools import parse_download_source
 from tgdrive.errors import NotFoundError
+from tgdrive.metadata import Metadata
 from tgdrive.objects import PRIVATE_PREFIX, PRIVATE_TRASH_PREFIX, Scope
 from tgdrive.offline.http import DownloadError, public_ip
 from tgdrive.offline.request import command_text, parse_requests
 from tgdrive.offline.resources import ResourceSettings
 from tgdrive.offline.service import OfflineDownloads
-from tests.test_public_links import Client
+from tgdrive.work import Limiter
 
 
 class RequestTests(unittest.TestCase):
@@ -71,6 +70,7 @@ class RequestTests(unittest.TestCase):
         for value in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "::1", "fc00::1", "::ffff:127.0.0.1", "64:ff9b::7f00:1", "224.0.0.1"):
             self.assertFalse(public_ip(value), value)
         self.assertTrue(public_ip("8.8.8.8"))
+
 
 class ParseLimitTests(unittest.IsolatedAsyncioTestCase):
     """只使用解析与留痕替身，不创建数据库或连接来源站。"""
@@ -233,36 +233,6 @@ class ParseLimitTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "每次解析一个"):
             await offline.parse(1, platforms)
         self.assertEqual(len((await offline.parse(1, platforms, max_urls=1000, multiple_platforms=True))["candidates"]), 2)
-
-
-class MemoryResponse:
-    def __init__(self, request, method, start, size, *, changed=False, modified=None):
-        self.url, self.method, self.start = request.url, method, start
-        self.size, self.status = size - start, 206 if start else 200
-        self.headers = ({"last-modified": modified} if modified else {"etag": '"changed"' if changed else '"version-1"'}) | {"content-type": "application/octet-stream"}
-        if start:
-            self.headers["content-range"] = f"bytes {start}-{size - 1}/{size}"
-
-    async def stream(self):
-        remaining = self.size
-        while remaining:
-            await asyncio.sleep(0.001)
-            piece = b"x" * min(65536, remaining)
-            remaining -= len(piece)
-            yield piece
-
-
-class MemoryHttp:
-    def __init__(self, size=1000):
-        self.size, self.calls, self.changed, self.modified = size, [], False, None
-
-    @asynccontextmanager
-    async def open(self, request, *, method=None, extra_headers=None, **kwargs):
-        method = method or request.method
-        extra = extra_headers or {}
-        self.calls.append((method, dict(extra), request.url))
-        start = int(extra.get("Range", "bytes=0-").split("=", 1)[1].split("-", 1)[0])
-        yield MemoryResponse(request, method, start, self.size, changed=self.changed, modified=self.modified)
 
 
 class TaskTests(unittest.IsolatedAsyncioTestCase):

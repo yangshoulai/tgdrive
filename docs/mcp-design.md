@@ -56,4 +56,4 @@
 
 ## 7. 测试
 
-`tests/test_mcp.py`、`desktop/test/mcp.test.mjs`。2026-12-30 用 Claude Code 的客户端在隔离的配置目录里实际连接过桌面端的地址与转发脚本，两种都通过；Claude 桌面版与 Cursor 没有实际连接过。
+`tests/test_keys.py`、`desktop/test/assistant.test.mjs`。2026-12-30 用 Claude Code 的客户端在隔离的配置目录里实际连接过桌面端的地址与转发脚本，两种都通过；Claude 桌面版与 Cursor 没有实际连接过。

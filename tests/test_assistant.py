@@ -1,130 +1,23 @@
-"""文件助手 P1：渠道与模型管理、Agent 循环与上限、作用域、只读工具、留痕与调用日志、管理端边界。"""
 import asyncio
 import json
 import sqlite3
-import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
+from unittest.mock import AsyncMock
 
-from tests.test_public_links import Client
-from tgdrive.app import create_app
+from tests.assistant_support import MEDIA_MAGIC, AssistantCase, answer, call
+from tgdrive.assistant.actions import ActionExecutor
+from tgdrive.assistant.client_tools import ui_navigate
 from tgdrive.assistant.providers import ProviderError, Reply, ToolCall, ToolDef, scrub
+from tgdrive.assistant.tools import ToolError
+from tgdrive.assistant.write_tools import _folder_row, _match_rows
 from tgdrive.objects import Scope
 
-
-MEDIA_MAGIC = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89PNG\r\n\x1a\n", ".gif": b"GIF89a",
-               ".webp": b"RIFF\x00\x00\x00\x00WEBP", ".mp4": b"\x00\x00\x00\x10ftypisom\x00\x00\x02\x00", ".mov": b"\x00\x00\x00\x10ftypqt  \x00\x00\x02\x00",
-               ".mkv": b"\x1aE\xdf\xa3", ".mp3": b"ID3", ".flac": b"fLaC"}
-
-class ScriptedModel:
-    """按顺序返回预设回复的假模型；记录每次调用收到的消息与工具定义。"""
-
-    def __init__(self, *replies):
-        self.replies = list(replies)
-        self.calls = []
-
-    async def __call__(self, endpoint, model, system, messages, tools, *, max_tokens, on_text=None, on_reasoning=None, on_reset=None, effort=None):
-        self.calls.append({"system": system, "messages": messages, "tools": [t.name for t in tools], "model": model, "effort": effort})
-        if not self.replies:
-            reply = Reply(text="好的。", input_tokens=10, output_tokens=5)
-        else:
-            reply = self.replies.pop(0)
-            if callable(reply):
-                reply = reply(messages, tools)
-        if on_reasoning and reply.reasoning:
-            await on_reasoning(reply.reasoning)
-        if on_text and reply.text:
-            await on_text(reply.text)
-        return reply
-
-
-def call(tool_name, /, **arguments):
-    return Reply(tool_calls=[ToolCall(f"call_{tool_name}_{time.time_ns()}", tool_name, json.dumps(arguments, ensure_ascii=False))],
-                 input_tokens=100, output_tokens=20)
-
-
-def answer(text):
-    return Reply(text=text, input_tokens=50, output_tokens=10)
-
-
-class AssistantCase(unittest.TestCase):
-    """助手测试的公共夹具（不含测试用例，供其他测试文件复用）。"""
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.app = create_app(Path(self.temp.name) / "data", secure_cookies=False, run_scheduler=False)
-        self.app.accounts.setup("encryption passphrase", "admin@example.com", "admin password")
-        self.alice = self.app.accounts.create_user("alice@example.com", "alice password")
-        self.client = Client(self.app)
-        self.service = self.app.assistant
-        self.model = ScriptedModel()
-        self.service.chat = self.model
-
-    def tearDown(self):
-        self.app.metadata.close()
-        self.temp.cleanup()
-
-    def run_async(self, coro):
-        return asyncio.run(coro)
-
-    async def req(self, method, path, body=None, headers=None):
-        status, response_headers, data = await self.client.request(
-            method, path, json.dumps(body, ensure_ascii=False).encode() if body is not None else b"", headers)
-        return status, (json.loads(data) if data and response_headers.get("content-type", "").startswith("application/json") else data)
-
-    async def put(self, key, data: bytes):
-        scope = Scope(self.alice.bucket_id, private_access=key.startswith(".tgdrive/private/"))
-        # 类型按内容判断：给媒体文件补上对应格式的文件头，占位内容才会被认成图片、视频或音频。
-        magic = next((value for suffix, value in MEDIA_MAGIC.items() if key.lower().endswith(suffix)), b"")
-        await self.app.objects.put_object(scope, key, data if not magic or data.startswith(magic) else magic + data)
-
-    async def setup_assistant(self, admin=None):
-        """建渠道、从上游列表（被替换为固定列表）选择模型加入、启用、设为默认并打开总开关。"""
-        admin = admin or await self.client.login("admin", "admin@example.com", "admin password")
-        upstream = mock.AsyncMock(return_value=[{"model": "test-model", "display_name": "测试模型", "context_window": 64000},
-                                                {"model": "other-model", "display_name": None, "context_window": None}])
-        with mock.patch("tgdrive.assistant.channels.providers.list_models", upstream):
-            status, channel = await self.req("POST", "/api/admin/v1/assistant/channels",
-                                             {"name": "测试", "kind": "openai", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-secret-value-1234"}, admin)
-            self.assertEqual(status, 201, channel)
-            _, models = await self.req("GET", f"/api/admin/v1/assistant/channels/{channel['id']}/models", headers=admin)
-            self.assertEqual(models, [], "新渠道不会自动加入模型")
-            status, found = await self.req("GET", f"/api/admin/v1/assistant/channels/{channel['id']}/discover", headers=admin)
-            self.assertEqual(status, 200, found)
-            self.assertEqual([item["model"] for item in found["models"]], ["test-model", "other-model"])
-            status, added = await self.req("POST", f"/api/admin/v1/assistant/channels/{channel['id']}/models/batch", {"models": ["test-model"]}, admin)
-            self.assertEqual(status, 201, added)
-            self.assertEqual(added["added"], 1)
-        _, models = await self.req("GET", f"/api/admin/v1/assistant/channels/{channel['id']}/models", headers=admin)
-        self.assertEqual([item["model"] for item in models], ["test-model"])
-        model = models[0]
-        self.assertFalse(model["enabled"], "目录中没有工具调用信息的模型默认停用")
-        status, model = await self.req("POST", f"/api/admin/v1/assistant/models/{model['id']}/update", {"enabled": True, "tools": "yes"}, admin)
-        self.assertEqual(status, 200, model)
-        status, settings = await self.req("POST", "/api/admin/v1/assistant/settings", {"default_model": model["id"], "enabled": True}, admin)
-        self.assertEqual(status, 200, settings)
-        return admin, channel, model
-
-    async def start_conversation(self, user, location="", ack=True):
-        if ack:
-            status, _ = await self.req("POST", "/api/user/v1/assistant/notice/ack", {}, user)
-            self.assertEqual(status, 204)
-        status, data = await self.req("POST", "/api/user/v1/assistant/conversations", {"location": location}, user)
-        self.assertEqual(status, 201, data)
-        return data["conversation"]["id"]
-
-    async def send(self, user, conversation_id, text, **extra):
-        status, data = await self.req("POST", f"/api/user/v1/assistant/conversations/{conversation_id}/messages", {"text": text, **extra}, user)
-        if status == 201:
-            await self.service.runs[data["run_id"]].task
-        return status, data
-
-    async def messages(self, user, conversation_id):
-        _, data = await self.req("GET", f"/api/user/v1/assistant/conversations/{conversation_id}", headers=user)
-        return data["messages"]
-
+# ---- 文件助手 P1：渠道与模型管理、Agent 循环与上限、作用域、只读工具、留痕与调用日志、管理端边界 ----
 
 class AssistantTests(AssistantCase):
 
@@ -732,5 +625,157 @@ class AssistantTests(AssistantCase):
         self.run_async(run())
 
 
-if __name__ == "__main__":
-    unittest.main()
+# ---- 长对话按模型上下文判断，用量预算与上下文容量独立 ----
+
+class AssistantLimitsTests(AssistantCase):
+    def test_larger_loop_and_capacity_limits_save_and_reject_overflow_atomically(self):
+        async def run():
+            admin, _, _ = await self.setup_assistant()
+            expected = {"max_steps": 2000, "max_tool_calls": 20_000, "parallel_calls": 128,
+                        "repeat_threshold": 200, "error_threshold": 500, "run_seconds": 86_400,
+                        "tool_seconds": 7200, "tool_result_bytes": 128 * 1024 * 1024, "run_tokens": 1_000_000_000,
+                        "user_concurrency": 32, "global_concurrency": 256, "user_messages_per_minute": 600,
+                        "max_conversations": 100_000, "action_items": 100_000, "download_urls": 50_000}
+            status, original = await self.req("GET", "/api/admin/v1/assistant/limits", headers=admin)
+            self.assertEqual(status, 200, original)
+            self.assertEqual({name: original["bounds"][name]["max"] for name in expected}, expected)
+            self.assertEqual(original["values"]["max_steps"], 40)
+            self.assertEqual(original["values"]["global_concurrency"], 4)
+            status, saved = await self.req("POST", "/api/admin/v1/assistant/limits", expected, admin)
+            self.assertEqual(status, 200, saved)
+            self.assertEqual({name: saved["values"][name] for name in expected}, expected)
+            # 任意字段超过硬上限时，整个提交失败，不能把同次提交的其他字段部分保存。
+            for name, high in expected.items():
+                status, result = await self.req("POST", "/api/admin/v1/assistant/limits",
+                                                {"max_steps": 40, name: high + 1}, admin)
+                self.assertEqual(status, 400, (name, result))
+                self.assertEqual(self.service.config.limits()["max_steps"], 2000)
+            _, restored = await self.req("POST", "/api/admin/v1/assistant/limits", {"tool_seconds": 6000}, admin)
+            self.assertEqual(restored["values"]["tool_seconds"], 6000)
+            self.assertEqual(restored["values"]["max_steps"], 2000, "修改其他项保留既有自定义上限")
+        self.run_async(run())
+
+    def test_expanded_global_and_user_token_ranges_preserve_custom_values(self):
+        async def run():
+            admin, _, _ = await self.setup_assistant()
+            _, settings = await self.req("GET", "/api/admin/v1/assistant/settings", headers=admin)
+            self.assertEqual(settings["user_daily_tokens"], 10_000_000)
+            self.assertEqual(settings["bounds"]["user_daily_tokens"]["max"], 10_000_000_000)
+            for value in (10_000_000_000, 0, 42_000_000):
+                status, settings = await self.req("POST", "/api/admin/v1/assistant/settings", {"user_daily_tokens": value}, admin)
+                self.assertEqual(status, 200, settings)
+                self.assertEqual(settings["user_daily_tokens"], value)
+                status, policy = await self.req("POST", f"/api/admin/v1/assistant/users/{self.alice.id}/policy", {"daily_tokens": value}, admin)
+                self.assertEqual(status, 200, policy)
+                self.assertEqual(policy["effective"]["daily_tokens"], value)
+            status, _ = await self.req("POST", "/api/admin/v1/assistant/settings", {"user_daily_tokens": 10_000_000_001}, admin)
+            self.assertEqual(status, 400)
+            _, limits = await self.req("GET", "/api/admin/v1/assistant/limits", headers=admin)
+            self.assertEqual(limits["values"]["run_tokens"], 2_000_000)
+            self.assertNotIn("max_messages", limits["values"])
+            for value in (0, 100_000_000, 400_000):
+                status, limits = await self.req("POST", "/api/admin/v1/assistant/limits", {"run_tokens": value, "max_messages": 20}, admin)
+                self.assertEqual(status, 200, limits)
+                self.assertEqual(limits["values"]["run_tokens"], value)
+                self.assertNotIn("max_messages", limits["bounds"])
+            await self.req("POST", "/api/admin/v1/assistant/limits", {"parallel_calls": 2}, admin)
+            self.assertEqual(self.service.config.limits()["run_tokens"], 400_000, "更新其他选项不覆盖已有预算")
+        self.run_async(run())
+
+    def test_old_large_conversation_continues_and_latest_messages_are_not_lost(self):
+        async def run():
+            admin, _, model = await self.setup_assistant()
+            self.service.channels.update_model(model["id"], {"context_window": 128000})
+            await self.req("POST", "/api/admin/v1/assistant/settings", {"user_daily_tokens": 10_000_000_000}, admin)
+            user = await self.client.login("user", "alice@example.com", "alice password")
+            conversation = await self.start_conversation(user)
+            trace = self.service.trace
+            self.service.config.write_raw("limits", {"max_messages": 20})
+            trace.append(conversation, None, "user", {"text": "最早的用户要求"})
+            for _ in range(5200):
+                trace.append(conversation, None, "event", {"type": "progress", "text": "工具进度"})
+            trace.add_usage(self.alice.id, model["id"], 100_000_001, 0)
+            self.model.replies = [answer("可以继续"), answer("标题")]
+            status, result = await self.send(user, conversation, "最新要求，继续处理")
+            self.assertEqual(status, 201, result)
+            self.assertEqual(self.service.runs[result["run_id"]].stop_reason, "completed")
+            prompt = json.dumps(next(c for c in self.model.calls if c["tools"])["messages"], ensure_ascii=False)
+            self.assertIn("最早的用户要求", prompt)
+            self.assertIn("最新要求，继续处理", prompt, "第 5000 条后的内容也必须进入上下文")
+            _, detail = await self.req("GET", f"/api/user/v1/assistant/conversations/{conversation}", headers=user)
+            # 占用里含系统提示词与工具定义（约 2.6 万 token）；5200 条历史若进入上下文会远超这个比例。
+            self.assertLess(detail["context"]["used"] / detail["context"]["window"], 0.25)
+            self.assertEqual(detail["messages"][-1]["text"], "可以继续")
+            self.assertEqual(len(detail["messages"]), 2000)
+            all_messages = detail["messages"]
+            cursor = detail["before_seq"]
+            while cursor:
+                status, page = await self.req("GET", f"/api/user/v1/assistant/conversations/{conversation}?before_seq={cursor}", headers=user)
+                self.assertEqual(status, 200, page)
+                self.assertLess(page["messages"][-1]["seq"], cursor)
+                all_messages = page["messages"] + all_messages
+                cursor = page["before_seq"]
+            self.assertEqual([m["seq"] for m in all_messages], list(range(1, detail["conversation"]["messages"] + 1)))
+            status, _ = await self.req("GET", f"/api/user/v1/assistant/conversations/{conversation}?before_seq=-1", headers=user)
+            self.assertEqual(status, 400)
+            # 摘要位于第 5000 条之后时，仍须找到它，并只传摘要及其后的内容。
+            upto = all_messages[-1]["seq"]
+            trace.append(conversation, None, "event", {"type": "summary", "upto": upto, "model_text": "保留的任务摘要"}, tool_name="summary")
+            trace.append(conversation, None, "user", {"text": "摘要之后的最新要求"})
+            history = json.dumps(self.service._history(conversation, model["context_window"]), ensure_ascii=False)
+            self.assertIn("保留的任务摘要", history)
+            self.assertIn("摘要之后的最新要求", history)
+            self.assertNotIn("最早的用户要求", history)
+        self.run_async(run())
+
+
+class AssistantBulkCapacityTests(unittest.TestCase):
+    def test_large_match_and_directory_revalidation_cover_entries_beyond_old_caps(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE objects(bucket_id INTEGER, key TEXT, etag TEXT, modified_at REAL, size INTEGER, "
+                       "PRIMARY KEY(bucket_id,key))")
+            db.executemany("INSERT INTO objects VALUES(1,?,?,1,1)",
+                           ((f"source/{index:05}.txt", "etag") for index in range(55_000)))
+            db.execute("INSERT INTO objects VALUES(1,'zz-other/last.txt','etag',1,1)")
+            ctx = SimpleNamespace(db=db, bucket_id=1, limits={"action_items": 60_000},
+                                  resolve=lambda path, **options: path.lstrip("/"), hide=lambda: "1=1", display=lambda key: "/" + key)
+            rows = _match_rows(ctx, {"path": "/source/"}, limit=60_000)()
+            self.assertEqual(len(rows), 55_000, "扫描预算应覆盖管理员配置的条目数，不再固定止于 50000")
+            folders = _match_rows(ctx, {"path": "/", "type": "folder"}, limit=60_000)()
+            self.assertEqual([row["key"] for row in folders], ["source/", "zz-other/"], "扫描尾部的目录也不能丢失")
+            frozen = _folder_row(ctx, "source/", limit=60_000)
+            executor = ActionExecutor(SimpleNamespace(metadata=SimpleNamespace(db=db)))
+            self.assertIsNone(executor._check_source(1, "", frozen, "source/"), "大目录冻结和执行复核应使用完整版本")
+            db.execute("UPDATE objects SET etag='changed' WHERE key='source/54999.txt'")
+            self.assertEqual(executor._check_source(1, "", frozen, "source/"), "源文件夹内容已变化，请重新生成操作",
+                             "旧复核边界之后的变化仍须检出")
+
+
+class BillableTests(unittest.TestCase):
+    def test_cached_input_counts_one_tenth(self):
+        from tgdrive.assistant.config import billable
+        self.assertEqual(billable(100_000, 90_000, 2_000), 10_000 + 9_000 + 2_000)
+        self.assertEqual(billable(1_000, 5_000, 0), 100, "缓存量不会超过输入量")
+        self.assertEqual(billable(1_000, 0, 10), 1_010)
+
+
+# ---- 私密导航的服务端边界：只用替身，不启动真实应用或数据库 ----
+
+class NavigationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_private_area_has_no_download_view(self):
+        context = SimpleNamespace(private=True, client=AsyncMock())
+        with self.assertRaisesRegex(ToolError, "私密回收站"):
+            await ui_navigate(context, {"view": "downloads"})
+        context.client.assert_not_awaited()
+
+    async def test_private_trash_navigation_stays_available(self):
+        context = SimpleNamespace(private=True, client=AsyncMock(return_value={"ok": True}))
+        result = await ui_navigate(context, {"view": "trash"})
+        context.client.assert_awaited_once_with("ui_navigate", {"view": "trash", "path": None, "private": True})
+        self.assertEqual(result.result["view"], "trash")
+
+    async def test_regular_download_navigation_stays_available(self):
+        context = SimpleNamespace(private=False, client=AsyncMock(return_value={"ok": True}))
+        await ui_navigate(context, {"view": "downloads"})
+        context.client.assert_awaited_once_with("ui_navigate", {"view": "downloads", "path": None})

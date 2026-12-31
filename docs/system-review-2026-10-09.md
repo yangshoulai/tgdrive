@@ -73,7 +73,7 @@
 - src/tgdrive/api.py
 - src/tgdrive/asgi.py
 - src/tgdrive/s3/auth.py
-- tests/test_pagination.py
+- tests/test_listing.py
 - web/src/api.ts
 - web/src/ui.tsx
 - web/src/files.tsx

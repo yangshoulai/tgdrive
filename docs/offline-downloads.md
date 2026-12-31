@@ -60,7 +60,7 @@ HTTP 只有在强 ETag、来源、总长度和实际 Range 响应一致时追加
 - `src/tgdrive/offline/resources.py`
 - `src/tgdrive/offline/service.py`
 - `tests/test_offline.py`
-- `tests/test_offline_http.py`
+- `tests/test_offline_transfer.py`
 - `web/src/admin/resources.tsx`
 - `web/src/user/downloads.tsx`
 

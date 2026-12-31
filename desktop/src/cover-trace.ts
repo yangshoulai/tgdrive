@@ -1,5 +1,5 @@
 // 生成封面读取文件内容（cover_read）的逐个请求记录：补封面失败时附在诊断日志里，看清卡在等服务器、读得慢还是来回跳读。
-// 只记录位置、状态、耗时与字节数，不记录地址和路径；文件用响应里的总大小区分。不依赖 Electron（desktop/test/cover-trace.test.mjs）。
+// 只记录位置、状态、耗时与字节数，不记录地址和路径；文件用响应里的总大小区分。不依赖 Electron（desktop/test/diagnostics.test.mjs）。
 
 type Entry = { at: number; start: number; total: number; status: number; headerMs: number; bytes: number; lifeMs: number; end: "done" | "cancel" | "error" | "open" };
 const LIMIT = 80;

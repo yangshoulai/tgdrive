@@ -50,11 +50,11 @@
 - 歌词与字幕的来源见设计 §17.7。清单新增字段不要塞进 `assets`：旧桌面版只认 32 位编号，会把结果记成部分完成。提取内置字幕只读完整本机副本，明文不能写磁盘，`busy()` 为真时立即让路。
 - 锁屏、睡眠用 `suspend()`／`wake()`，出错用内部的 `recover()`；两者都不停止模型下载，只有 `close()` 会。
 - 交给模型的文字都经过 `knowledge.ts` 的 `mask()`：私钥（包括被片段切开的一半）、常见令牌和「密码：…」；「密码为空」「token: string」这类说明要原样保留。
-- 读取原件一律经控制器的 `originals`（`originals.ts`，设计 §35）：先加密副本，再同步文件夹里的同一版本。不要直接调用 `store.indexInput`／`localCopy`，否则同步文件夹里的文件会被当成只在云端。同步文件夹的路径不能传给索引线程、页面或写进日志。回归：`desktop/test/synced-index.test.mjs`。
+- 读取原件一律经控制器的 `originals`（`originals.ts`，设计 §35）：先加密副本，再同步文件夹里的同一版本。不要直接调用 `store.indexInput`／`localCopy`，否则同步文件夹里的文件会被当成只在云端。同步文件夹的路径不能传给索引线程、页面或写进日志。回归：`desktop/test/synced-files.test.mjs`。
 - 本机副本变化（`store:changed` 的 `entries` 与 `rules`）只能调用 `localChanged()`，不要触发全量核对：预览补块时这个通知每 500 ms 一次。引擎会把 500 ms 内的变化合并成级别最高的一种，所以只听 `entries` 会漏掉「保留文件夹 + 小文件随即下载完」。
 - 视频采样经 `tessera-index://`：协议必须在 `main.ts` 顶层（就绪前）用 `registerSchemesAsPrivileged` 注册为 `stream`＋`corsEnabled`，响应带 `Access-Control-Allow-Origin`，解析器的 `<video>` 设 `crossOrigin`。少任何一步，画面都会被判为「不支持或过大」（自检「视频画面采样」会失败）。`registerSchemesAsPrivileged` 只能调用一次，新增特权协议要并到同一处。 协议处理器在解析分区里只注册一次，读模块级的 `playing`：解析窗口会随重新保存设置、开关和 5 分钟空闲而重建，重复 `protocol.handle` 会抛错并让之后全部解析失败（自检「解析窗口关闭后可重建」）。
 - 文字统一按 NFKC＋小写规范化（`catalog.ts` 的 `normalize`）。改变倒排表的切分或规范化时提升 `GRAM_SCHEME`，启动时会从已保存结果重建，不要提升分析器版本来重做。
-- 只有视频让索引暂停，听音乐不暂停（`main.ts` 的 `watching()`，设计 §28），不要改回 `nowPlaying()`。看本机已有的视频（`x-tessera-local` 为 `hit`／`synced`）也不暂停，由 `indexing/video-reads.ts` 按网关的 `onContent` 判断；新增不属于播放的视频读取要带 `cover_read` 或 `x-tessera-background`，否则会被当成正在看的视频。回归：`desktop/test/video-reads.test.mjs`。
+- 只有视频让索引暂停，听音乐不暂停（`main.ts` 的 `watching()`，设计 §28），不要改回 `nowPlaying()`。看本机已有的视频（`x-tessera-local` 为 `hit`／`synced`）也不暂停，由 `indexing/video-reads.ts` 按网关的 `onContent` 判断；新增不属于播放的视频读取要带 `cover_read` 或 `x-tessera-background`，否则会被当成正在看的视频。回归：`desktop/test/diagnostics.test.mjs`。
 - `controller.ts` 的 `pressure()` 返回非空时会启动 15 秒一次的条件检查，解除后自动 `refresh`；新增暂停条件放进 `blocked()`。
 - 助手的确认框（`confirm(…, conversation)`）被拒绝后，同一对话 60 秒内直接回错误、不再弹窗；设置页的确认不传对话编号。
 - 新增分析器：在 `ANALYZERS` 末尾追加（倒排表的文档号是 `cid*8 + 序号`，最多 8 个），给 `VERSIONS` 设版本，在 `scanAnalyzers`／`visibleAnalyzers` 里说明何时扫描、何时可见，并在 `worker.ts` 的 `analyze` 实现。提取逻辑变化时只提升对应分析器的版本，不要改 `user_version`。
@@ -96,7 +96,7 @@
 - `VideoSource` 带 `released` 时表示每一块都归它独占，换下后立即释放内存；`inMemory()` 的来源不能传，否则会把整份原件释放掉。
 - 界面用 `limitText(base, list)` 显示自动下载上限，可选值来自 `knowledge` 的 `fetchLimits`；没有它的旧外壳全部知识库共用固定的 `downloadLimit`（再早的没有这一项，是 32 MB），不显示选择框。「等待本机内容」的说明随知识库的 `origin` 变化（`stateHint`）。
 - 按块读取时 `reader.html` 的 `connect-src` 必须包含这个协议。读取中断回报 `unread`，按失败重试，不能记成 `unsupported`。
-- Office 三类（`document`、`spreadsheet`、`presentation`）按内容识别，不看扩展名：复合文档走 `legacy.js`（`.doc`、`.xls`、`.ppt` 与 WPS 的 `.wps`、`.et`、`.dps`；Word 97、Excel 95、PowerPoint 97 及以后），RTF 走 `plain.js`，网页和 2003 XML 走 `documents.js` 的 `markup()`，OpenDocument 走 `openDocument()`。输出要与新版格式一致（标题写成 `#`、自动编号、行号、日期、放映顺序），共用部分在 `shared.js`。新增模块要加进 `build-index.mjs` 的复制清单。服务器会把 `.rtf` 归到文本、`.wps` 归到其他、`.xls` 归到文档，桌面端读取清单时由 `catalog.ts` 的 `officeKind()` 按扩展名统一细分，旧服务器也适用。能读的 Office 格式变多时提升 `catalog.ts` 的 `FORMATS`，只重试以前读不了的这三类。iWork 与 MHTML 不支持。服务端助手的 `read_document` 仍只读新版格式。回归：`desktop/test/office-formats.test.mjs`（`support/office/` 是 LibreOffice 与 xlwt 生成的真实文件）。
+- Office 三类（`document`、`spreadsheet`、`presentation`）按内容识别，不看扩展名：复合文档走 `legacy.js`（`.doc`、`.xls`、`.ppt` 与 WPS 的 `.wps`、`.et`、`.dps`；Word 97、Excel 95、PowerPoint 97 及以后），RTF 走 `plain.js`，网页和 2003 XML 走 `documents.js` 的 `markup()`，OpenDocument 走 `openDocument()`。输出要与新版格式一致（标题写成 `#`、自动编号、行号、日期、放映顺序），共用部分在 `shared.js`。新增模块要加进 `build-index.mjs` 的复制清单。服务器会把 `.rtf` 归到文本、`.wps` 归到其他、`.xls` 归到文档，桌面端读取清单时由 `catalog.ts` 的 `officeKind()` 按扩展名统一细分，旧服务器也适用。能读的 Office 格式变多时提升 `catalog.ts` 的 `FORMATS`，只重试以前读不了的这三类。iWork 与 MHTML 不支持。服务端助手的 `read_document` 仍只读新版格式。回归：`desktop/test/documents.test.mjs`（`support/office/` 是 LibreOffice 与 xlwt 生成的真实文件）。
 - 读不了的固定原因在 `REASONS` 里，会写进诊断日志的汇总。解析器支持的范围扩大时把 `catalog.ts` 的 `PARSER` 加一：只重试以前读不了（`unsupported`）和没读完（`partial`，用 `more` 标记，重读成功前保留已有文字）的文档，其余结果不动。
 - EPUB 没有文字的章节（封面、插图页）不算没读完，整本都没有文字才是 `unsupported`。章节先按 XML 解析，失败再按网页解析，还读不出来的记进 `bad`；幻灯片同样。
 
@@ -109,14 +109,14 @@
 
 ## 回归
 
-- `desktop/test/index-log.test.mjs`：错误归类、字段过滤、每轮汇总、暂停与中断的原因、模型下载记录，并确认日志不含文件名、正文和查询。
-
+- `desktop/test/diagnostics.test.mjs`：错误归类、字段过滤、每轮汇总、暂停与中断的原因、模型下载记录，并确认日志不含文件名、正文和查询。
 - `desktop/test/smart-index.test.mjs`：加密隔离、改名复用、OOXML 命名空间、NFKC 检索、视频 Range 与 CORS 头、移除模型清理临时文件、分析器逐项记录（OCR 检索、改选项补做、字幕与画面并存）、退避重试、播放采样、2 万项分页与增量不重扫、增量处理、中断续做与检索通道，应用内改名／移动／删除／编辑的即时更新，`indexChange` 映射，模型断线续传。
 - `desktop/test/knowledge.test.mjs`：知识库定义、正文还原与分页、片段检索、自动加入范围、按需下载、版本核对、按意思查找与合并排序，章节与表头。
-- `desktop/test/long-documents.test.mjs`：分卷与整份保存的结果逐字一致、续读、扫描页追加、含义只补需要的卷、大文本编码、分段解析 XML、ZIP64、升级。
-- `desktop/test/rerank.test.mjs`：Unigram 分词、精排的合并规则、判断不了时保持原顺序。
-- `desktop/test/recognize.test.mjs`：图片文字与语音的处理过程、FFmpeg 解码、换引擎规则。真实模型的两项默认跳过：先 `node scripts/fetch-models.mjs <目录>`，再用 `TESSERA_MODELS=<目录>/tools TESSERA_SPEECH_SAMPLE=<目录>/sample.wav` 运行。改动识别逻辑后必须跑一次；`desktop.yml` 在 macOS 和 Windows 上都会用真实模型运行，失败时不出安装包。
-- `desktop/test/ocr-real.test.mjs`：macOS 小程序。
+- `desktop/test/documents.test.mjs`，按 `describe` 分组：
+  - 很长的文档：分卷与整份保存的结果逐字一致、续读、扫描页追加、含义只补需要的卷、大文本编码、分段解析 XML、ZIP64、升级。
+  - 重排：Unigram 分词、精排的合并规则、判断不了时保持原顺序。
+  - 文字与语音识别：图片文字与语音的处理过程、FFmpeg 解码、换引擎规则。真实模型的两项默认跳过：先 `node scripts/fetch-models.mjs <目录>`，再用 `TESSERA_MODELS=<目录>/tools TESSERA_SPEECH_SAMPLE=<目录>/sample.wav` 运行。改动识别逻辑后必须跑一次；`desktop.yml` 在 macOS 和 Windows 上都会用真实模型运行，失败时不出安装包。
+  - 真实识别：macOS 小程序。
 - `tests/test_client_cache.py`：清单接口（范围、版本、`since`、Office 细分）。
 - 桌面自检：ONNX 运行时、沙箱 PDF 提取、按页渲染、不支持的图片、视频画面采样（需要 FFmpeg，没有时跳过）。
 
@@ -130,7 +130,7 @@
 
 - 文件信息里的索引状态（外壳 v58）：`indexInfo` 的字符串参数只读本机范围、状态和各项步骤，文件夹返回各状态数量；`indexInclude` 把文件夹加入分析范围，与保存知识库共用 `widened`／`widen`，在排除目录里时报错。界面在 `web/src/desktop/index-info.tsx`，状态名称与说明也在这里，不要在别处另写一份。
 - 外壳 v53 的 localCover 只接收工作区检索快照和已经返回的候选编号，提取前后重新检查权限范围和版本。复用本机文件引擎及沙箱，图片缩放、PDF 首页与视频单帧只返回最多 128px 的小图，视频最多读取 16 个本机块。macOS 的 HEIC 回退调用系统图像解码，不做 OCR。关闭页面释放临时小图，不回源、不写封面。
-- 资源统计：索引的请求用自己的 `createUpstream(…, "index")`，模型下载用 `netFetch` 的 `category: "model"`，不要共用传输的 upstream（会被算成上传／下载到本机）；识别进程名是 `resource-usage.ts` 的 `RECOGNIZER`，解析窗口的类型是 `indexReader`。FFmpeg 与 `tessera-ocr` 是普通子进程，不在 `getAppMetrics` 里，运行时间短，不计入内存。「释放空闲内存」经 `Runtime.release()` 关掉空闲的识别进程与解析窗口，有任务时不动。回归：`desktop/test/resource-usage.test.mjs`、`traffic.test.mjs`。
+- 资源统计：索引的请求用自己的 `createUpstream(…, "index")`，模型下载用 `netFetch` 的 `category: "model"`，不要共用传输的 upstream（会被算成上传／下载到本机）；识别进程名是 `resource-usage.ts` 的 `RECOGNIZER`，解析窗口的类型是 `indexReader`。FFmpeg 与 `tessera-ocr` 是普通子进程，不在 `getAppMetrics` 里，运行时间短，不计入内存。「释放空闲内存」经 `Runtime.release()` 关掉空闲的识别进程与解析窗口，有任务时不动。回归：`desktop/test/diagnostics.test.mjs`。
 - `knowledgeFiles` 接受 `state` 筛选并返回 `etag`（beta.60 起）。旧外壳没有这两项：界面自己再筛一遍，没有 `etag` 时不显示本机状态列与本机操作。
 - 主进程的确认框是 `desktop/src/windows/confirm.ts` 的 `ConfirmWindow`（页面 `connect/confirm.html`，文案由 `confirm-preload.cts` 写成纯文本）：页面不开放任何接口，只认 `isTrusted` 的点击和按键，弹出 400 ms 内的「允许」不算；会话失效时经 `AbortSignal` 关闭并按拒绝处理。`controller.confirm()` 排队，一次只显示一个。助手的确认不要改到工作区页面里显示。回归：自检「确认框只接受真实点击」。
 
@@ -145,7 +145,7 @@
 - 知识库列表的有序行号只留在内存中，按路径和状态变化失效。正文、含义、识别进度改变时要更新 revision。外壳 v59 的 smart-index:updated 不传路径，只通知页面重新读取，不能代替清除授权的 smart-index:reset。
 - 删库或缩小范围时在同一事务清理未被引用的语义向量。目录跟随先登记新位置，完成核对再清理。异步推理提交前校验仍为同一组知识库，不能复活已撤销的数据。
 - 失败步骤按 retry 时间取到期路径。永久无法读取、立刻需要授权和次数耗尽的情况不自动重试。PDF 的已完成页号与文字一起加密保存，检查点在当前版本核验后提交，不能只以最后一页推断前面每页都已识别。
-- 回归覆盖 tests/test_client_cache.py、desktop/test/knowledge.test.mjs、desktop/test/smart-index.test.mjs 和 tests/test_assistant_knowledge.cjs。大库验证要覆盖超过 65,536 个向量的最后一批。
+- 回归覆盖 tests/test_client_cache.py、desktop/test/knowledge.test.mjs、desktop/test/smart-index.test.mjs 和 tests/test_assistant_ui.cjs。大库验证要覆盖超过 65,536 个向量的最后一批。
 
 ### 片段与覆盖（设计 §31）
 
@@ -164,5 +164,5 @@
 - 高频词按行号与分析器位图匹配，知识库先按内容与路径加分再读取前 120 份独立文档。界面只能复用 60 秒内同修订、同条件的排序，失效项仍需过滤。除了当前分页快照，最多保留前一次查询的 10 万项排序引用，不保留旧快照权限。语义矩阵超过 65,536 行时可保留前 30 个 2,048 行的批次，其余按批加载。改写、删库清理和释放向量后不得重新使用旧批次。
 - 增量目录按页处理，旧引用在全部新位置核对完后才分批撤下。停止时先接回在途路径，未完成队列保留到下一次启动。手动暂停不能被自动恢复覆盖。连续三次原件网络下载失败后，后续读取逐步降速，成功后恢复。
 
-- 状态栏的进度由 `status-bar.tsx` 的 `useIndexActivity` 单独读取 `status`（运行时 1.5 秒、空闲 10 秒，失败逐步退避），不要提到 `shell.tsx`，否则每次进度都会重绘工作区。文案在 `index-activity.ts`（纯函数，回归 `tests/test_index_activity.cjs`）。索引线程在一轮开始时也发 `updated`；`status` 的 `work`（当前阶段的 done／total）和 `built`（完整核对过）旧外壳没有，缺少时只写阶段名称。
+- 状态栏的进度由 `status-bar.tsx` 的 `useIndexActivity` 单独读取 `status`（运行时 1.5 秒、空闲 10 秒，失败逐步退避），不要提到 `shell.tsx`，否则每次进度都会重绘工作区。文案在 `index-activity.ts`（纯函数，回归 `tests/test_ui.cjs`）。索引线程在一轮开始时也发 `updated`；`status` 的 `work`（当前阶段的 done／total）和 `built`（完整核对过）旧外壳没有，缺少时只写阶段名称。
 - 智能索引、知识库加载和比对使用 LoadingState，运行阶段和可操作的异常仍留在页面原处。检索页的模式切换、主搜索框和知识库详情的搜索框使用标准控件高度，不单独改写；焦点样式、筛选控件和底部分页跟随桌面公共控件。

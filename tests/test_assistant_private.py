@@ -2,9 +2,7 @@
 import asyncio
 import json
 
-from tests.test_assistant import AssistantCase, answer, call
-from tests.test_assistant_actions import ActionHelpers
-from tests.test_assistant_http import HttpFixture
+from tests.assistant_support import ActionHelpers, AssistantCase, HttpFixture, answer, call
 
 BASE = "/api/user/v1/assistant"
 

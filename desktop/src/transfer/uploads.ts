@@ -4,7 +4,7 @@
 // - ≤ 64 MiB 单次 PUT /files；更大的分段上传（/uploads），已完成的分段记在任务里，续传有效期 7 天（与服务端清理一致）。
 // - 同名文件默认替换原文件（服务端保留已有的公开链接）；带 ifAbsent 的任务（助手发起的上传）从开始到提交都只新建，不替换；文件夹上传后公开时，全部成功后再公开顶层文件夹。
 // 源文件在排队后被移动、删除或修改时任务失败并说明原因。本机路径只来自 preload（用户选择或拖入的文件），不接受页面传来的路径字符串。
-// 不依赖 Electron（回源由外壳注入），便于在 Node 中测试（desktop/test/upload.test.mjs）。
+// 不依赖 Electron（回源由外壳注入），便于在 Node 中测试（desktop/test/transfer.test.mjs）。
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from urllib.parse import quote
 
-from tests.test_public_links import Client
+from tests.support import Client
 from tgdrive.app import create_app
 from tgdrive.fingerprint import BlockHasher, combine
 from tgdrive.metadata import Metadata
@@ -248,6 +248,3 @@ class FolderSyncTests(unittest.TestCase):
                     waiting = asyncio.ensure_future(anext(other))
             self.assertEqual(sync._waiters, {})
         asyncio.run(run())
-
-if __name__ == "__main__":
-    unittest.main()

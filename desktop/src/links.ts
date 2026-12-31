@@ -1,4 +1,4 @@
-// tessera:// 链接（docs/desktop-client-design.md §4.9 [2]）：解析、校验与生成。不依赖 Electron，测试见 desktop/test/links.test.mjs。
+// tessera:// 链接（docs/desktop-client-design.md §4.9 [2]）：解析、校验与生成。不依赖 Electron，测试见 desktop/test/assistant.test.mjs。
 //
 //   tessera://open?server=<服务器地址>&path=<路径>      打开文件或文件夹（以 / 结尾为文件夹，空路径为「全部文件」）
 //   tessera://share/<令牌>?server=<服务器地址>          在应用内查看分享，可保存到自己的文件

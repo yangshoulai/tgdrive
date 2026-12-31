@@ -1,5 +1,4 @@
 """Images API 与对话附件边界。仅使用模拟渠道和内存对象。"""
-
 import asyncio
 import base64
 import json

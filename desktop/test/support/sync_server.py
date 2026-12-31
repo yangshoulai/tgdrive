@@ -1,4 +1,4 @@
-"""给 desktop/test/sync-server.test.mjs 用的真实服务器：临时数据目录、本地存储、两个账号。端口与地址从标准输出给出。
+"""给 desktop/test/sync-host.test.mjs 用的真实服务器：临时数据目录、本地存储、两个账号。端口与地址从标准输出给出。
 数据目录已有内容时解锁后继续使用；第二个参数指定端口，用来模拟服务器重启。"""
 import json
 import socket

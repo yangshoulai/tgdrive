@@ -1,113 +1,103 @@
-"""计划状态与执行循环的定向回归；使用临时数据目录里的留痕与工具替身。"""
-
 import asyncio
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from tests.assistant_support import HttpFixture, plan_step, real_trace, tool_call, tool_result
 from tgdrive.assistant import prompts
+from tgdrive.assistant.actions import Progress
 from tgdrive.assistant.config import LIMITS
+from tgdrive.assistant.http_tools import HttpGuard, http_request
 from tgdrive.assistant.planning import Plan, display_plan
 from tgdrive.assistant.providers import Reply, ToolCall
-from tgdrive.assistant.service import AssistantService, RunState
-from tgdrive.assistant.tools import TOOLS, ToolContext, ToolOutput, ToolSpec
+from tgdrive.assistant.service import AssistantService, RunState, _run_clock
+from tgdrive.assistant.tools import TOOLS, ToolContext, ToolError, ToolOutput, ToolSpec, ask_user
 from tgdrive.assistant.web_tools import collect_gallery
 from tgdrive.offline.http import DownloadError
-from tests.trace_fixture import real_trace
 
-
-def step(status="in_progress", **extra):
-    return {"id": "one", "content": "核对文件", "status": status, **extra}
-
-
-def result(call_id="c1", status="ok", **extra):
-    return {"call_id": call_id, "name": "search_files", "status": status, "summary": "已查询", "result": {}, **extra}
-
-
-def call(name, args=None, ident="c1"):
-    return ToolCall(ident, name, json.dumps(args or {}, ensure_ascii=False))
-
+# ---- 计划状态与执行循环的定向回归；使用临时数据目录里的留痕与工具替身 ----
 
 class PlanTests(unittest.TestCase):
     def test_completion_requires_actual_result_and_stable_ids(self):
         plan = Plan("run")
-        first = plan.update({"items": [step()]})
+        first = plan.update({"items": [plan_step()]})
         with self.assertRaisesRegex(ValueError, "成功"):
-            plan.update({"items": [step("completed")]})
+            plan.update({"items": [plan_step("completed")]})
         plan.begin("c1", "search_files", "one")
         with self.assertRaisesRegex(ValueError, "进行中"):
-            plan.update({"items": [step("completed")]})
-        plan.observe(result())
-        final = plan.update({"items": [step("completed")]})
+            plan.update({"items": [plan_step("completed")]})
+        plan.observe(tool_result())
+        final = plan.update({"items": [plan_step("completed")]})
         self.assertEqual(final["id"], first["id"])
         self.assertEqual(final["status"], "completed")
         plan.begin("c2", "search_files", "one")
         self.assertEqual(plan.data["status"], "in_progress")
         with self.assertRaisesRegex(ValueError, "进行中"):
-            plan.update({"items": [step("completed")]})
-        plan.observe(result("c2"))
-        plan.update({"items": [step("completed")]})
-        plan.update({"items": [step("pending", content="重新核对并分类")]})
+            plan.update({"items": [plan_step("completed")]})
+        plan.observe(tool_result("c2"))
+        plan.update({"items": [plan_step("completed")]})
+        plan.update({"items": [plan_step("pending", content="重新核对并分类")]})
         self.assertEqual(plan.data["items"][0].get("evidence", []), [])
         with self.assertRaisesRegex(ValueError, "成功"):
-            plan.update({"items": [step("completed", content="重新核对并分类")]})
+            plan.update({"items": [plan_step("completed", content="重新核对并分类")]})
 
     def test_confirmation_and_partial_action_results_are_not_completion(self):
         plan = Plan()
-        plan.update({"items": [step()]})
+        plan.update({"items": [plan_step()]})
         plan.begin("c1", "propose_move", "one")
-        plan.observe(result(event={"type": "action", "action_id": "a1"}))
+        plan.observe(tool_result(event={"type": "action", "action_id": "a1"}))
         self.assertEqual(plan.data["status"], "waiting_user")
         with self.assertRaisesRegex(ValueError, "待确认"):
-            plan.update({"items": [step("completed")]})
+            plan.update({"items": [plan_step("completed")]})
         plan.reconcile([{"id": "a1", "status": "running"}])
         self.assertEqual(plan.data["status"], "in_progress")
         plan.reconcile([{"id": "a1", "status": "partial"}])
         self.assertEqual(plan.data["status"], "failed")
         plan.begin("c2", "propose_move", "one")
-        plan.observe(result("c2", event={"type": "action", "action_id": "a2"}))
+        plan.observe(tool_result("c2", event={"type": "action", "action_id": "a2"}))
         plan.reconcile([{"id": "a1", "status": "partial"}, {"id": "a2", "status": "done"}])
         self.assertEqual(plan.data["status"], "in_progress", "操作完成后还需核对计划的全部范围")
-        plan.update({"items": [step("completed")]})
+        plan.update({"items": [plan_step("completed")]})
         self.assertEqual(plan.data["status"], "completed")
 
     def test_reasoning_needs_summary_and_tool_use_prevents_bypass(self):
         plan = Plan()
         with self.assertRaisesRegex(ValueError, "detail"):
-            plan.update({"items": [step("completed", kind="reasoning")]})
-        plan.update({"items": [step(kind="reasoning")]})
+            plan.update({"items": [plan_step("completed", kind="reasoning")]})
+        plan.update({"items": [plan_step(kind="reasoning")]})
         plan.begin("c1", "search_files", "one")
-        plan.observe(result(status="error"))
+        plan.observe(tool_result(status="error"))
         with self.assertRaisesRegex(ValueError, "纯分析"):
-            plan.update({"items": [step("completed", kind="reasoning", detail="已分析")]})
+            plan.update({"items": [plan_step("completed", kind="reasoning", detail="已分析")]})
 
     def test_explicit_plan_waits_for_all_calls_and_preserves_failure(self):
         plan = Plan("run")
-        plan.update({"items": [step()]})
-        calls = [call("search_files", ident=f"c{i}") for i in range(3)]
+        plan.update({"items": [plan_step()]})
+        calls = [tool_call("search_files", ident=f"c{i}") for i in range(3)]
         for entry in calls:
             plan.begin(entry.id, entry.name, "one")
-        plan.observe(result("c0", status="error"))
-        plan.observe(result("c1"))
-        plan.observe(result("c2"))
+        plan.observe(tool_result("c0", status="error"))
+        plan.observe(tool_result("c1"))
+        plan.observe(tool_result("c2"))
         self.assertEqual(plan.data["status"], "failed")
-        retry = call("search_files", ident="retry")
+        retry = tool_call("search_files", ident="retry")
         plan.begin(retry.id, retry.name, "one")
-        plan.observe(result("retry"))
-        plan.update({"items": [step("completed")]})
+        plan.observe(tool_result("retry"))
+        plan.update({"items": [plan_step("completed")]})
         self.assertEqual(plan.data["status"], "completed")
 
     def test_plan_can_be_edited_reordered_and_reopened_after_action_completion(self):
         plan = Plan("run")
-        plan.update({"items": [step()]})
+        plan.update({"items": [plan_step()]})
         plan.begin("c1", "propose_move", "one")
-        plan.observe(result(event={"type": "action", "action_id": "a1"}))
+        plan.observe(tool_result(event={"type": "action", "action_id": "a1"}))
         plan.reconcile([{"id": "a1", "status": "done"}])
-        plan.update({"items": [step("completed")]})
+        plan.update({"items": [plan_step("completed")]})
         snapshot = plan.snapshot()
         resumed = Plan("next", snapshot)
         updated = resumed.update({"plan_id": snapshot["id"], "items": [
-            {"id": "two", "content": "检查新规则", "status": "pending"}, step(content="按新要求整理")]})
+            {"id": "two", "content": "检查新规则", "status": "pending"}, plan_step(content="按新要求整理")]})
         self.assertEqual(updated["id"], snapshot["id"])
         self.assertEqual(updated["status"], "in_progress")
         resumed.reconcile([{"id": "a1", "status": "done"}])
@@ -118,19 +108,19 @@ class PlanTests(unittest.TestCase):
 
     def test_pending_steps_cannot_be_removed_and_metadata_does_not_block_reads(self):
         plan = Plan()
-        plan.update({"items": [step()]})
+        plan.update({"items": [plan_step()]})
         plan.begin("c1", "propose_move", "one")
-        plan.observe(result(event={"type": "action", "action_id": "a1"}))
+        plan.observe(tool_result(event={"type": "action", "action_id": "a1"}))
         with self.assertRaisesRegex(ValueError, "等待确认"):
             plan.update({"items": [{"id": "two", "content": "替换", "status": "pending"}]})
         plan.begin("c2", "search_files", "one")
-        plan.observe(result("c2"))
+        plan.observe(tool_result("c2"))
         plan.reconcile([{"id": "a1", "status": "pending"}])
         self.assertEqual(plan.data["status"], "waiting_user")
 
     def test_resume_and_restart_keep_completed_steps(self):
         plan = Plan("run")
-        plan.update({"items": [step("completed", kind="reasoning", detail="已确认范围"),
+        plan.update({"items": [plan_step("completed", kind="reasoning", detail="已确认范围"),
                                {"id": "two", "content": "执行整理", "status": "in_progress"}]})
         snapshot = display_plan(plan.snapshot(), [], active=False)
         self.assertEqual([item["status"] for item in snapshot["items"]], ["completed", "paused"])
@@ -142,14 +132,14 @@ class PlanTests(unittest.TestCase):
         resumed.finish("stopped", "stopped")
         self.assertEqual([item["status"] for item in resumed.data["items"]], ["completed", "cancelled"])
         with self.assertRaisesRegex(ValueError, "当前对话"):
-            Plan(candidate=snapshot).update({"plan_id": "other", "items": [step()]})
+            Plan(candidate=snapshot).update({"plan_id": "other", "items": [plan_step()]})
 
     def test_private_conversation_keeps_plan_in_trace(self):
         trace, _ = real_trace(self)
         cid = trace.create_conversation(1, "", 1, keep=1, private=True)
         rid = trace.start_run(cid, 1, "test")
         plan = Plan(rid)
-        event = plan.update({"items": [step()]})
+        event = plan.update({"items": [plan_step()]})
         trace.append(cid, rid, "event", {"type": "plan", "event": event}, tool_name="update_plan")
         self.assertEqual(trace.latest_plan(cid), event)
         trace.latest_plan(cid)["items"].clear()
@@ -163,7 +153,7 @@ class PlanTests(unittest.TestCase):
 
     def test_stopping_or_restarting_http_confirmation_is_resumable(self):
         plan = Plan()
-        plan.update({"items": [step()]})
+        plan.update({"items": [plan_step()]})
         plan.begin("http", "http_request", "one")
         plan.wait("http", "等待确认 HTTP 请求")
         snapshot = plan.snapshot()
@@ -173,65 +163,65 @@ class PlanTests(unittest.TestCase):
 
     def test_missing_confirmation_request_does_not_leave_plan_waiting(self):
         plan = Plan()
-        plan.update({"items": [step("waiting_user")]})
+        plan.update({"items": [plan_step("waiting_user")]})
         plan.finish("failed", "missing_review")
         self.assertEqual(plan.snapshot()["status"], "failed")
         self.assertIn("没有生成可确认", plan.snapshot()["items"][0]["detail"])
 
     def test_partial_tool_results_cannot_be_completed_by_changing_status(self):
         plan = Plan()
-        plan.update({"items": [step()]})
+        plan.update({"items": [plan_step()]})
         plan.begin("c1", "search_files", "one")
-        plan.observe(result(result={"stopped": "达到上限"}))
-        plan.update({"items": [step("paused")]})
+        plan.observe(tool_result(result={"stopped": "达到上限"}))
+        plan.update({"items": [plan_step("paused")]})
         with self.assertRaisesRegex(ValueError, "成功"):
-            plan.update({"items": [step("completed")]})
-        plan.update({"items": [step()]})
+            plan.update({"items": [plan_step("completed")]})
+        plan.update({"items": [plan_step()]})
         plan.begin("c2", "search_files", "one")
-        plan.observe(result("c2"))
-        self.assertEqual(plan.update({"items": [step("completed")]})["status"], "completed")
+        plan.observe(tool_result("c2"))
+        self.assertEqual(plan.update({"items": [plan_step("completed")]})["status"], "completed")
 
     def test_completion_flag_does_not_hide_failures_or_truncation(self):
         for payload in ({"complete": True, "failed": 1}, {"complete": True, "partial": True},
                         {"complete": True, "truncated": True}, {"complete": True, "body_complete": False}):
             with self.subTest(payload=payload):
                 plan = Plan()
-                plan.update({"items": [step()]})
+                plan.update({"items": [plan_step()]})
                 plan.begin("c1", "collect_gallery", "one")
-                plan.observe(result(name="collect_gallery", result=payload))
+                plan.observe(tool_result(name="collect_gallery", result=payload))
                 with self.assertRaisesRegex(ValueError, "成功"):
-                    plan.update({"items": [step("completed")]})
+                    plan.update({"items": [plan_step("completed")]})
 
 
 class PlanBasisTests(unittest.TestCase):
     def test_explicit_basis_completes_unlinked_step_and_marks_it(self):
         plan = Plan()
-        plan.update({"items": [step()]})
+        plan.update({"items": [plan_step()]})
         with self.assertRaisesRegex(ValueError, "detail"):
-            plan.update({"items": [step("completed")]})
-        done = plan.update({"items": [step("completed", detail="上一步的搜索结果已列出全部 12 个文件")]})
+            plan.update({"items": [plan_step("completed")]})
+        done = plan.update({"items": [plan_step("completed", detail="上一步的搜索结果已列出全部 12 个文件")]})
         self.assertEqual(done["status"], "completed")
         self.assertTrue(done["items"][0]["unverified"])
         # 重新打开后旧依据清除，再完成仍需新的依据或真实结果。
-        plan.update({"items": [step("pending")]})
+        plan.update({"items": [plan_step("pending")]})
         self.assertNotIn("unverified", plan.data["items"][0])
 
     def test_basis_cannot_close_running_or_unconfirmed_steps(self):
         plan = Plan()
-        plan.update({"items": [step()]})
+        plan.update({"items": [plan_step()]})
         plan.begin("c1", "search_files", "one")
         with self.assertRaisesRegex(ValueError, "进行中"):
-            plan.update({"items": [step("completed", detail="模型认为已完成")]})
-        plan.observe(result(event={"type": "action", "action_id": "a1"}))
+            plan.update({"items": [plan_step("completed", detail="模型认为已完成")]})
+        plan.observe(tool_result(event={"type": "action", "action_id": "a1"}))
         with self.assertRaisesRegex(ValueError, "待确认"):
-            plan.update({"items": [step("completed", detail="模型认为已完成")]})
+            plan.update({"items": [plan_step("completed", detail="模型认为已完成")]})
 
     def test_model_view_omits_internal_records_and_allows_twenty_steps(self):
         plan = Plan()
         items = [{"id": f"s{index}", "content": f"步骤 {index}", "status": "pending"} for index in range(20)]
         plan.update({"items": items})
         plan.begin("c1", "search_files", "s0")
-        plan.observe(result())
+        plan.observe(tool_result())
         view = json.loads(plan.context())
         self.assertNotIn("evidence", view["items"][0])
         self.assertTrue(plan.actionable)
@@ -266,9 +256,9 @@ class GalleryPlanTests(unittest.IsolatedAsyncioTestCase):
             fetch.assert_not_awaited()
         self.assertEqual(len(trace.collection(1, ident)["urls"]), output.result["count"])
         plan = Plan("run")
-        plan.update({"items": [step()]})
+        plan.update({"items": [plan_step()]})
         plan.begin("c1", "collect_gallery", "one")
-        plan.observe(result(name="collect_gallery", result=output.result))
+        plan.observe(tool_result(name="collect_gallery", result=output.result))
         return output, plan
 
     async def test_natural_gallery_end_allows_plan_completion(self):
@@ -279,7 +269,7 @@ class GalleryPlanTests(unittest.IsolatedAsyncioTestCase):
                 output, plan = await self.collect(pages, snapshot=snapshot)
                 self.assertIs(output.result.get("complete"), True)
                 self.assertEqual(output.result["count"], 1)
-                self.assertEqual(plan.update({"items": [step("completed")]})["status"], "completed")
+                self.assertEqual(plan.update({"items": [plan_step("completed")]})["status"], "completed")
 
     async def test_limits_and_failed_pages_keep_plan_incomplete(self):
         for pages, options, reason in (([self.page(1)], {"max_pages": 1}, "页数上限"),
@@ -292,7 +282,7 @@ class GalleryPlanTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(reason, output.result["stopped"])
                 self.assertIn(reason, plan.snapshot()["items"][0]["detail"])
                 with self.assertRaisesRegex(ValueError, "one.*成功"):
-                    plan.update({"items": [step("completed")]})
+                    plan.update({"items": [plan_step("completed")]})
 
     async def test_runtime_limit_keeps_plan_incomplete(self):
         with patch("tgdrive.assistant.web_tools.time") as clock:
@@ -301,7 +291,7 @@ class GalleryPlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(output.result.get("complete"), False)
         self.assertIn("时间", output.result["stopped"])
         with self.assertRaisesRegex(ValueError, "成功"):
-            plan.update({"items": [step("completed")]})
+            plan.update({"items": [plan_step("completed")]})
 
 
 class LoopTests(unittest.IsolatedAsyncioTestCase):
@@ -347,15 +337,15 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_plan_precedes_parallel_work_and_uses_real_evidence(self):
         service, state = await self.run_fixture([
-            Reply(tool_calls=[call("update_plan", {"items": [step()]}, "plan1"), call("search_files", {"plan_step_id": "one"})]),
-            Reply(tool_calls=[call("update_plan", {"items": [step("completed")]}, "plan2")]), Reply(text="已核对")])
+            Reply(tool_calls=[tool_call("update_plan", {"items": [plan_step()]}, "plan1"), tool_call("search_files", {"plan_step_id": "one"})]),
+            Reply(tool_calls=[tool_call("update_plan", {"items": [plan_step("completed")]}, "plan2")]), Reply(text="已核对")])
         self.assertEqual(state.status, "completed")
         self.assertEqual(service.trace.latest_plan(state.conversation_id)["status"], "completed")
         self.assertEqual(service.search.await_args.args[1], {})
         service.search.assert_awaited_once()
 
     async def test_final_check_has_one_retry_then_preserves_unfinished_plan(self):
-        service, state = await self.run_fixture([Reply(tool_calls=[call("update_plan", {"items": [step()]})]),
+        service, state = await self.run_fixture([Reply(tool_calls=[tool_call("update_plan", {"items": [plan_step()]})]),
                                                  Reply(text="已经全部完成"), Reply(text="本轮暂停")])
         messages = service.trace.messages(state.conversation_id)
         self.assertEqual(service._model_call.await_count, 3)
@@ -368,7 +358,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_simple_multiple_tool_calls_do_not_create_plan(self):
         service, state = await self.run_fixture([
-            Reply(tool_calls=[call("search_files", ident="c1"), call("search_files", {"q": "next"}, "c2")]), Reply(text="已查询")])
+            Reply(tool_calls=[tool_call("search_files", ident="c1"), tool_call("search_files", {"q": "next"}, "c2")]), Reply(text="已查询")])
         self.assertEqual(service.search.await_count, 2)
         self.assertIsNone(service.trace.latest_plan(state.conversation_id))
 
@@ -396,11 +386,11 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
             events = [m.get("type") for m in service.trace.messages(state.conversation_id) if m["role"] == "event"]
             return service._model_call.await_count, search.await_count, events, state.status
         ask = "获取客户端私钥的接口是什么"
-        self.assertEqual(await run(ask, [Reply(text="我不能提供私钥。"), Reply(tool_calls=[call("knowledge_search", {})]), Reply(text="没有找到。")]),
+        self.assertEqual(await run(ask, [Reply(text="我不能提供私钥。"), Reply(tool_calls=[tool_call("knowledge_search", {})]), Reply(text="没有找到。")]),
                          (3, 1, ["knowledge_check"], "completed"))
         # 只提醒一次；先查过、引用了已有资料、寒暄时都不提醒。
         self.assertEqual(await run(ask, [Reply(text="不能。"), Reply(text="不能。")]), (2, 0, ["knowledge_check"], "completed"))
-        self.assertEqual(await run(ask, [Reply(tool_calls=[call("knowledge_search", {})]), Reply(text="没有找到。")]), (2, 1, [], "completed"))
+        self.assertEqual(await run(ask, [Reply(tool_calls=[tool_call("knowledge_search", {})]), Reply(text="没有找到。")]), (2, 1, [], "completed"))
         self.assertEqual(await run("再说一遍", [Reply(text="两个月 `kb:1a2b3c4d`。")]), (1, 0, [], "completed"))
         self.assertEqual(await run("好的，谢谢！", [Reply(text="不客气。")]), (1, 0, [], "completed"))
 
@@ -426,14 +416,14 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
                              [not any(word in messages[-1] for word in ("没有足够", "没有显示"))], "补查不能重复统计，缺少依据时应标记为未通过")
             return messages
 
-        search = Reply(tool_calls=[call("knowledge_search", {})])
+        search = Reply(tool_calls=[tool_call("knowledge_search", {})])
         valid = "租期三年 `kb:1234abcd`"
         self.assertEqual((await run([search, Reply(text=valid)]))[-1], valid)
         for text, etag in (("", "current"), ("正文", "stale")):
             messages = await run([search, Reply(text=valid), Reply(text=valid)], text, etag)
             self.assertNotIn(valid, messages)
             self.assertIn("没有足够" if not text else "有改动", messages[-1])
-        messages = await run([Reply(tool_calls=[call("search_files", {})]), Reply(text="猜测 kb:deadbeef"), Reply(text="编造")])
+        messages = await run([Reply(tool_calls=[tool_call("search_files", {})]), Reply(text="猜测 kb:deadbeef"), Reply(text="编造")])
         self.assertNotIn("猜测", "".join(messages))
         self.assertIn("没有足够", messages[-1])
 
@@ -456,7 +446,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
             return ([m["text"] for m in messages if m["role"] == "assistant"][-1], events, handler.await_count,
                     [e["knowledge_verified"] for e in state.events if "knowledge_verified" in e])
 
-        search = Reply(tool_calls=[call("knowledge_search", {})])
+        search = Reply(tool_calls=[tool_call("knowledge_search", {})])
         valid = "租期三年 `kb:1234abcd`"
         # 漏写：提醒里列出可用编号，改对后显示，只查过一次。
         text, events, searched, verified = await run([search, Reply(text="租期三年"), Reply(text=valid)])
@@ -513,7 +503,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         # 只要求操作：不催它去查资料，不说成资料不足，也不计入核验统计。
         self.assertEqual(await run([Reply(text=f"`{mark}`\n")]), (1, prompts.BEYOND_ONLY, [prompts.BEYOND_NOTICE], []))
         # 同时问了资料：回答照常核验，再说明没做的部分。
-        search = Reply(tool_calls=[call("knowledge_search", {})])
+        search = Reply(tool_calls=[tool_call("knowledge_search", {})])
         self.assertEqual(await run([search, Reply(text=f"租期三年 `kb:1234abcd`。\n\n{mark}")]),
                          (2, "租期三年 `kb:1234abcd`。", [prompts.BEYOND_NOTICE], [True]))
         # 带标记也不能绕过核验。
@@ -538,7 +528,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_promise_to_continue_gets_one_nudge_then_real_work(self):
         service, state = await self.run_fixture([Reply(text="已分析相册，我会自动继续处理剩下的页面。"),
-                                                 Reply(tool_calls=[call("search_files", {})]), Reply(text="12 页都已处理完成。")])
+                                                 Reply(tool_calls=[tool_call("search_files", {})]), Reply(text="12 页都已处理完成。")])
         messages = service.trace.messages(state.conversation_id)
         self.assertEqual(service._model_call.await_count, 3)
         self.assertEqual([m.get("type") for m in messages if m["role"] == "event"], ["continue_check"])
@@ -597,12 +587,12 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         service._title.assert_awaited_once()
 
     async def test_cancellation_keeps_explicit_plan_progress(self):
-        service, state = await self.run_fixture([Reply(tool_calls=[call("update_plan", {"items": [step()]})]), asyncio.CancelledError()])
+        service, state = await self.run_fixture([Reply(tool_calls=[tool_call("update_plan", {"items": [plan_step()]})]), asyncio.CancelledError()])
         self.assertEqual(state.status, "stopped")
         self.assertEqual(service.trace.latest_plan(state.conversation_id)["status"], "cancelled")
 
     async def test_budget_limit_keeps_limit_reason_and_plan_progress(self):
-        service, state = self.fixture([Reply(tool_calls=[call("update_plan", {"items": [step()]})]), Reply(text="预算已用完")])
+        service, state = self.fixture([Reply(tool_calls=[tool_call("update_plan", {"items": [plan_step()]})]), Reply(text="预算已用完")])
         service.config.limits.return_value["max_steps"] = 1
         with patch("tgdrive.assistant.service.knowledge.public_config", return_value={}):
             await service._run(state)
@@ -610,16 +600,16 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.trace.latest_plan(state.conversation_id)["status"], "paused")
 
     def segmented(self, extra_replies, auto_continue=3):
-        two = [step(), {"id": "two", "content": "整理结果", "status": "pending", "kind": "reasoning"}]
-        replies = [Reply(tool_calls=[call("update_plan", {"items": two}, "p1")] + [call("search_files", {"plan_step_id": "one", "n": n}, f"s{n}")
+        two = [plan_step(), {"id": "two", "content": "整理结果", "status": "pending", "kind": "reasoning"}]
+        replies = [Reply(tool_calls=[tool_call("update_plan", {"items": two}, "p1")] + [tool_call("search_files", {"plan_step_id": "one", "n": n}, f"s{n}")
                                                                                    for n in range(3)])] + extra_replies
         service, state = self.fixture(replies)
         service.config.limits.return_value.update(max_steps=1, auto_continue=auto_continue)
         return service, state
 
     async def test_budget_with_progress_continues_in_new_segment(self):
-        done = [step("completed"), {"id": "two", "content": "整理结果", "status": "completed", "kind": "reasoning", "detail": "已汇总"}]
-        service, state = self.segmented([Reply(tool_calls=[call("update_plan", {"items": done}, "p2")]), Reply(text="全部完成")])
+        done = [plan_step("completed"), {"id": "two", "content": "整理结果", "status": "completed", "kind": "reasoning", "detail": "已汇总"}]
+        service, state = self.segmented([Reply(tool_calls=[tool_call("update_plan", {"items": done}, "p2")]), Reply(text="全部完成")])
         with patch("tgdrive.assistant.service.knowledge.public_config", return_value={}):
             await service._run(state)
         types = [message.get("type") for message in service.trace.messages(state.conversation_id)]
@@ -631,7 +621,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_continuation_disabled_or_without_progress_stops_at_limit(self):
         for auto, extra in ((0, [Reply(text="预算已用完")]),
-                            (3, [Reply(tool_calls=[call("update_plan", {"items": [step(), {"id": "two", "content": "整理结果", "status": "pending"}]}, "p2")]),
+                            (3, [Reply(tool_calls=[tool_call("update_plan", {"items": [plan_step(), {"id": "two", "content": "整理结果", "status": "pending"}]}, "p2")]),
                                  Reply(text="预算已用完")])):
             with self.subTest(auto=auto):
                 service, state = self.segmented(extra, auto_continue=auto)
@@ -643,16 +633,16 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_next_run_resumes_same_plan_without_repeating_completed_step(self):
         first = {"id": "scope", "content": "确认范围", "kind": "reasoning", "status": "completed", "detail": "已确认"}
-        pending = step("paused")
-        service, state = await self.run_fixture([Reply(tool_calls=[call("update_plan", {"items": [first, pending]})]),
+        pending = plan_step("paused")
+        service, state = await self.run_fixture([Reply(tool_calls=[tool_call("update_plan", {"items": [first, pending]})]),
                                                  Reply(text="稍后继续"), Reply(text="本轮暂停")])
         previous = service.trace.latest_plan(state.conversation_id)
         rid = service.trace.start_run(state.conversation_id, 1, "test")
         resumed = RunState(rid, state.conversation_id, 1, 1, "test", 1, "files", "")
         service._model_call.side_effect = [
-            Reply(tool_calls=[call("update_plan", {"plan_id": previous["id"], "items": [first, step()]}, "resume"),
-                              call("search_files", {"plan_step_id": "one"})]),
-            Reply(tool_calls=[call("update_plan", {"items": [first, step("completed")]}, "finish")]), Reply(text="核对完成")]
+            Reply(tool_calls=[tool_call("update_plan", {"plan_id": previous["id"], "items": [first, plan_step()]}, "resume"),
+                              tool_call("search_files", {"plan_step_id": "one"})]),
+            Reply(tool_calls=[tool_call("update_plan", {"items": [first, plan_step("completed")]}, "finish")]), Reply(text="核对完成")]
         with patch("tgdrive.assistant.service.knowledge.public_config", return_value={}):
             await service._run(resumed)
         latest = service.trace.latest_plan(state.conversation_id)
@@ -660,10 +650,6 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(latest["items"][0]["status"], "completed")
         service.search.assert_awaited_once()
         self.assertIn(previous["id"], service._model_call.call_args_list[-3].args[4][-1]["content"])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PromisePhraseTests(unittest.TestCase):
@@ -710,3 +696,230 @@ class BatchSizeTests(unittest.TestCase):
         self.assertEqual(batch_size(calls("image_generation", "propose_save_attachment")), 1)
         self.assertEqual(batch_size(calls("propose_save_attachment", "image_generation")), 2)
         self.assertEqual(batch_size(calls("unknown_tool")), 1)
+
+
+# ---- 确认等待与有效期回归：使用临时数据目录里的留痕和替身，不访问外网 ----
+
+class ReviewTests(unittest.IsolatedAsyncioTestCase):
+    def continuation_fixture(self):
+        memory, _ = real_trace(self)
+        cid = memory.create_conversation(1, "", 1, keep=1, private=True)
+        rid = memory.start_run(cid, 1, "test")
+        memory.finish_run(rid, status="completed", stop_reason="waiting_user", steps=1, tool_calls=1, input_tokens=0, output_tokens=0)
+        service = object.__new__(AssistantService)
+        service.memory = service.trace = memory
+        origin = RunState(rid, cid, 1, 1, "session", 1, "private", "", status="completed", finished_at=1,
+                          private=True, access="grant")
+        service.runs = {rid: origin}
+        service._private_actions = {}
+        service._execution_tasks, service.executions, service.private_space, service.on_audit = {}, {}, None, None
+        service._session = Mock(return_value=(None, SimpleNamespace(id=1, bucket_id=1)))
+        service._check_private, service._require_available, service._admit = Mock(), Mock(), Mock()
+        service._choose_model = Mock(return_value=1)
+        service.config = SimpleNamespace(setting=lambda key: 0)
+        service._start = Mock(side_effect=lambda run_id, *args, **kwargs: SimpleNamespace(id=run_id))
+        aid = memory.create_action(cid, rid, 1, "session", "move", "propose_move", {}, count=1)
+        memory.start_action(aid)
+        return service, origin, memory.action(1, aid)
+
+    async def test_confirmation_result_continues_once_after_all_actions_settle(self):
+        service, origin, row = self.continuation_fixture()
+        async def execute(**kwargs):
+            kwargs["progress"].ok = 1
+        service.executor = SimpleNamespace(execute=execute)
+        extra = service.memory.create_action(origin.conversation_id, origin.id, 1, "session", "move", "propose_move", {}, count=1)
+        outcome = await service._run_action(row, SimpleNamespace(id=1, bucket_id=1), {}, Progress(total=1), "session",
+                                          service.trace.action_recorder(row["id"], origin.conversation_id), private=True, access="grant")
+        self.assertEqual(outcome["status"], "done")
+        service._start.assert_not_called()
+        service.memory.start_action(extra)
+        second = service.memory.action(1, extra)
+        await service._run_action(second, SimpleNamespace(id=1, bucket_id=1), {}, Progress(total=1), "session",
+                                  service.trace.action_recorder(extra, origin.conversation_id), private=True, access="grant")
+        results = await asyncio.gather(service._continue_action(row, "session"), service._continue_action(row, "session"))
+        self.assertEqual(results, [None, None])
+        service._start.assert_called_once()
+
+    async def test_switching_mode_preserves_current_run_and_pending_request(self):
+        service, origin, row = self.continuation_fixture()
+        origin.status, origin.finished_at = "running", None
+        origin.task = asyncio.get_running_loop().create_future()
+        service._access_mode = Mock(return_value="full")
+        result = service.update_conversation("session", "csrf", origin.conversation_id, {"access_mode": "full"})
+        self.assertEqual(result["access_mode"], "full")
+        self.assertFalse(origin.task.done())
+        self.assertEqual(service.memory.action(1, row["id"])["status"], "running")
+        service._start.assert_not_called()
+        origin.task.set_result(None)
+
+    async def test_mode_event_follows_full_access_settings(self):
+        service, origin, _ = self.continuation_fixture()
+        origin.task = asyncio.get_running_loop().create_future()
+        service._access_mode = Mock(return_value="full")
+        service.config = SimpleNamespace(setting=lambda key: 1 if key == "full_auto_share" else 0)
+        append, events = service.trace.append, []
+        service.trace.append = lambda cid, run_id, kind, payload: (events.append(payload), append(cid, run_id, kind, payload))[1]
+        service.update_conversation("session", "csrf", origin.conversation_id, {"access_mode": "full"})
+        origin.task.set_result(None)
+        text = events[-1]["model_text"]
+        self.assertIn("完全访问模式", text)
+        self.assertNotIn("公开分享", text)
+        self.assertNotIn("彻底删除", text)
+        self.assertNotIn("HTTP", text)
+        from tgdrive.assistant import prompts
+        confirms = prompts.full_access_confirms(auto_share=True, auto_purge=False, can_http=False)
+        self.assertNotIn("公开分享", confirms)
+        self.assertIn("需要访问密码的分享", confirms)
+        self.assertNotIn("HTTP DELETE", confirms)
+        prompt = prompts.system_prompt(date="2026-12-21", timezone="UTC", scope_root="/", can_write=True, can_read_text=True, access_mode="full")
+        self.assertNotIn("http_request", prompt)
+        self.assertNotIn("HTTP DELETE", prompt)
+        readonly = prompts.system_prompt(date="2026-12-21", timezone="UTC", scope_root="/", can_write=False,
+                                         can_read_text=False, access_mode="full", tool_names=set(), auto_share=True, auto_purge=True)
+        for claim in ("普通文件修改自动执行", "公开分享（需要访问密码的除外）", "彻底删除也会自动执行"):
+            self.assertNotIn(claim, readonly)
+
+    async def test_old_stopped_or_unauthorized_task_cannot_resume(self):
+        for reason in ("new_task", "stopped", "revoked", "rejected"):
+            with self.subTest(reason=reason):
+                service, origin, row = self.continuation_fixture()
+                service.memory.action_recorder(row["id"], origin.conversation_id)("done", {}, None, {})
+                if reason == "new_task":
+                    service.memory.start_run(origin.conversation_id, 1, "new")
+                elif reason == "stopped":
+                    service.memory.finish_run(origin.id, status="stopped", stop_reason="stopped", steps=1, tool_calls=1,
+                                              input_tokens=0, output_tokens=0)
+                elif reason == "rejected":
+                    aid = service.memory.create_action(origin.conversation_id, origin.id, 1, "session", "move", "propose_move", {}, count=1)
+                    service.memory.decide_action(aid, "rejected")
+                else:
+                    service._check_private.side_effect = PermissionError("已锁定")
+                self.assertIsNone(await service._continue_action(row, "session"))
+                service._start.assert_not_called()
+
+    async def test_result_arriving_after_final_response_is_not_lost(self):
+        for seen in (False, True):
+            with self.subTest(seen=seen):
+                service, origin, row = self.continuation_fixture()
+                service.memory.action_recorder(row["id"], origin.conversation_id)("done", {}, None, {})
+                service.memory.finish_run(origin.id, status="completed", stop_reason="completed", steps=1, tool_calls=1,
+                                          input_tokens=0, output_tokens=0)
+                origin.action_revision, origin.seen_action_revision = 1, int(seen)
+                continued = await service._continue_action(row, "session")
+                self.assertEqual(continued is not None, not seen)
+
+    async def test_private_keepalive_uses_real_work_and_same_binding(self):
+        service, origin, row = self.continuation_fixture()
+        blocker = asyncio.get_running_loop().create_future()
+        origin.status, origin.finished_at, origin.task = "running", None, blocker
+        self.assertTrue(service.private_busy("session", "grant"))
+        self.assertFalse(service.private_busy("other", "grant"))
+        origin.approval_waiters = 1
+        self.assertFalse(service.private_busy("session", "grant"))
+        service._execution_tasks[row["id"]] = blocker
+        self.assertFalse(service.private_busy("session", "grant"))  # 不涉及私密的操作不续期
+        service._private_actions[row["id"]] = "grant"
+        self.assertTrue(service.private_busy("session", "grant"))
+        blocker.set_result(None)
+        self.assertFalse(service.private_busy("session", "grant"))
+
+    async def test_new_requests_preserve_existing_confirmation_queue(self):
+        memory, _ = real_trace(self)
+        cid = memory.create_conversation(1, "", 1, keep=1)
+        rid = memory.start_run(cid, 1, "test")
+        ids = [memory.create_action(cid, rid, 1, "s", "move", "propose_move", {}, count=1) for _ in range(128)]
+        self.assertEqual(len(memory.pending_actions(cid)), 128)
+        with self.assertRaisesRegex(ValueError, "原有请求已保留"):
+            memory.create_action(cid, rid, 1, "s", "move", "propose_move", {}, count=1)
+        self.assertTrue(all(memory.action(1, aid)["status"] == "pending" for aid in ids))
+
+    async def test_action_lifetime_is_one_day(self):
+        memory, _ = real_trace(self)
+        cid = memory.create_conversation(1, "", 1, keep=1, private=True)
+        rid = memory.start_run(cid, 1, "test")
+        with patch("tgdrive.assistant.trace.time.time", return_value=1000):
+            aid = memory.create_action(cid, rid, 1, "session", "move", "propose_move", {}, count=1)
+        row = memory.action(1, aid)
+        self.assertEqual(row["expires_at"] - row["created_at"], 86400)
+        with patch("tgdrive.assistant.trace.time.time", return_value=4600):
+            self.assertEqual(memory.action_json(row)["status"], "pending")
+        with patch("tgdrive.assistant.trace.time.time", return_value=87401):
+            self.assertEqual(memory.action_json(row)["status"], "expired")
+            self.assertFalse(memory.decide_action(aid, "confirmed"))
+
+    async def test_parallel_approvals_pause_run_clock_once(self):
+        events, clock = [], [100.0]
+        async def emit(event):
+            events.append(event)
+        state = SimpleNamespace(listeners=1, client_waiters={}, emit=emit)
+        fake_time = SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 1000)
+        with patch("tgdrive.assistant.service.time", fake_time):
+            first = asyncio.create_task(AssistantService._client_call(None, state, "one", "http_request_approval", {}))
+            await asyncio.sleep(0)
+            clock[0] = 110
+            second = asyncio.create_task(AssistantService._client_call(None, state, "two", "http_request_approval", {}))
+            await asyncio.sleep(0)
+            self.assertEqual(_run_clock(state), 100)
+            self.assertTrue(all(event["expires_at"] == 2800 for event in events))
+            clock[0] = 120
+            state.client_waiters[events[0]["call_id"]].set_result({"approved": False})
+            await first
+            self.assertEqual(state.approval_waiters, 1)
+            clock[0] = 140
+            state.client_waiters[events[1]["call_id"]].set_result({"approved": True})
+            await second
+            self.assertEqual(state.approval_seconds, 40)
+            self.assertEqual(state.approval_waiters, 0)
+            clock[0] = 145
+            self.assertEqual(_run_clock(state), 105)
+
+    async def test_human_wait_outlives_run_budget_but_work_still_times_out(self):
+        state = RunState("run", "chat", 1, 1, "session", 1, "files", "", listeners=1)
+        call = ToolCall("one", "http_request", "{}")
+        async def execute(*args):
+            task = asyncio.create_task(AssistantService._client_call(None, state, "one", "http_request_approval", {}))
+            await asyncio.sleep(0)
+            future = next(iter(state.client_waiters.values()))
+            asyncio.get_running_loop().call_later(0.15, future.set_result, {"approved": False})
+            return await task
+        service = SimpleNamespace(_execute=execute, _skipped_tool=AssistantService._skipped_tool)
+        result = await AssistantService._tool_batch(service, state, [call], {}, {}, {}, _run_clock(state) + 0.05)
+        self.assertEqual(result, [{"approved": False}])
+        async def slow(*args):
+            await asyncio.sleep(0.15)
+        service._execute = slow
+        result = await AssistantService._tool_batch(service, state, [call], {}, {}, {}, _run_clock(state) + 0.02)
+        self.assertEqual(result[0]["status"], "limited")
+
+    async def test_http_review_does_not_consume_tool_timeout(self):
+        service = Mock()
+        service._knowledge_only.return_value = False
+        service._user_tools.return_value = {"http_request": SimpleNamespace(handler=http_request, parameters=TOOLS["http_request"].parameters, level="meta", timeout=0, area=None, area_skip=(), private="allow", private_note="")}
+        service._tool_settings.return_value = {}
+        service._conversation_taint.return_value = None
+        service.trace.conversation.return_value = {"scope_root": "", "access_mode": "approval"}
+        service.objects.metadata.db.execute.return_value.fetchone.return_value = None
+        service.guard.redact.side_effect = lambda value: value
+        service.guard.redact_value.side_effect = lambda value: value
+        service._fit.side_effect = lambda value, limit: (value, False)
+        async def reject(*args, review):
+            review.update(id="review", requested_at=1)
+            await asyncio.sleep(0.06)
+            return {"approved": False}
+        service._client_call = AsyncMock(side_effect=reject)
+        service.offline, service.http_guard = SimpleNamespace(http=HttpFixture()), HttpGuard()
+        state = SimpleNamespace(id="r", user_id=1, bucket_id=1, conversation_id="c", private=False, view="files", location="",
+                                environment={}, model_id=1, tainted=None, emit=AsyncMock())
+        call = ToolCall("one", "http_request", json.dumps({"url": "https://public.example/api", "method": "POST", "max_bytes": 100000}))
+        with patch("tgdrive.assistant.service.knowledge.public_config", return_value={}):
+            result = await AssistantService._execute(service, state, call, {}, {"tool_seconds": 0.02, "tool_result_bytes": 65536}, {})
+        self.assertEqual(result["event"]["decision"], "rejected")
+        self.assertNotIn("max_bytes", result["arguments"])
+        self.assertEqual(service.offline.http.requests, [])
+
+    async def test_open_questions_accept_text_without_options(self):
+        result = await ask_user(None, {"question": "希望按什么规则命名？"})
+        self.assertEqual(result.event["options"], [])
+        self.assertTrue(result.ends_turn)
+        with self.assertRaises(ToolError):
+            await ask_user(None, {"question": "规则？", "options": ["x"] * 7})

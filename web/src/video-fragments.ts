@@ -1,7 +1,7 @@
 /** 「分块」MP4 的开头几块：浏览器打开 MP4 时会把顶层 box 逐个跳读一遍才算读完索引。分段（fragmented）MP4 的 moof／mdat
  *  与 moov 之后跟着很多个 mdat 的文件（有的录制工具每段音视频写一个 mdat）都有几百个顶层 box，远端每跳一次等一次往返，
  *  大文件截一帧要几十上百次请求、常常超时。生成封面时只取 moov 加开头几块拼成一个小视频交给浏览器。
- *  纯函数，便于用 Node 测试（tests/test_video_fragments.cjs）。 */
+ *  纯函数，便于用 Node 测试（tests/test_video.cjs）。 */
 
 const ascii = (bytes: Uint8Array, start: number) => String.fromCharCode(bytes[start], bytes[start + 1], bytes[start + 2], bytes[start + 3]);
 const uint32 = (bytes: Uint8Array, at: number) => ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0;

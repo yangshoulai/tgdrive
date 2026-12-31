@@ -1,4 +1,4 @@
-// 待同步队列（docs/desktop-client-design.md §4.9 [2]「断网使用」）：不依赖 Electron，测试见 desktop/test/pending.test.mjs。
+// 待同步队列（docs/desktop-client-design.md §4.9 [2]「断网使用」）：不依赖 Electron，测试见 desktop/test/offline.test.mjs。
 //
 // 离线时（或队列里还有没提交的操作时），网关把普通空间的改名／移动、移到回收站、新建文件夹写进这里，
 // 立即返回预期的结果（带 x-tessera-pending: 1）；之后的文件夹列表叠加这些操作，界面按预期结果显示。

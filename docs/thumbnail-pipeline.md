@@ -129,4 +129,4 @@
 - 后端：`src/tgdrive/thumbnail_cache.py`、`thumbnails.py`、`blobengine.py`、`objects.py`、`api.py`、`asgi.py`。
 - 前端：`web/src/thumbnails.ts`、`api.ts`、`files.tsx`、`preview-media.tsx`、`preview-media-engine.ts`、`user/uploads.tsx`、`user/files.tsx`、`user/preview-host.tsx`、`user/assistant-thread.tsx`、`user/thumbnail-editor.tsx`、`admin/maintenance.tsx`、`styles.css`。
 - 同步说明：`AGENTS.md`、`README.md`、`DESIGN.md`、`UX-CONTRACT.md`、`docs/architecture-v2.md`、用户和管理员文档、助手公共使用知识。
-- 回归：`tests/test_thumbnail_range_input.py`、`tests/test_thumbnail_policy.py` 使用内存与存储替身，覆盖超过 64 MiB 交付、缓存回收重取、授权撤销、统一生成策略、大文件无读取上限、进度查询、停止、票据续期及后台异常不写永久失败标记。既有 `tests/test_thumbnail_generation.py`、`tests/test_thumbnails.py` 覆盖存储及权限集成；真实 FFmpeg 验证使用本地合成媒体与存储替身，不修改业务数据库。
+- 回归：`tests/test_thumbnails.py`（存储、权限、生成权发放、失败状态与重试），网页端生成与补全见 `tests/test_ui.cjs`、`tests/test_video.cjs`。（2.0 起服务端不再生成封面，原有的 FFmpeg 生成测试已随之移除。）

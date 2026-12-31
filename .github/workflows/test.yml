@@ -58,7 +58,7 @@ jobs:
         working-directory: web
       - run: node build-apps.mjs
         working-directory: web
-      - run: node --test tests/*.cjs
+      - run: node --test tests/test_*.cjs
 
   server:
     name: 服务端

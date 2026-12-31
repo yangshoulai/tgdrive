@@ -1,4 +1,4 @@
-/** 按行比较两份文本，用于冲突对比。只依赖文本本身，便于用 Node 测试（tests/test_line_diff.cjs）。 */
+/** 按行比较两份文本，用于冲突对比。只依赖文本本身，便于用 Node 测试（tests/test_preview.cjs）。 */
 export type DiffLine = { kind: "same" | "removed" | "added"; text: string; /** 在左、右两份里的行号，从 1 开始。 */ left?: number; right?: number };
 /** 连续的一段改动及其上下文；skipped 是它前面省略的相同行数。 */
 export type DiffHunk = { skipped: number; lines: DiffLine[] };

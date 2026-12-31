@@ -1,4 +1,4 @@
-// 应用实际收发的流量（状态栏的上传、下载速度与「网络活动」面板）：不依赖 Electron，便于用 node:test 验证（desktop/test/traffic.test.mjs）。
+// 应用实际收发的流量（状态栏的上传、下载速度与「网络活动」面板）：不依赖 Electron，便于用 node:test 验证（desktop/test/diagnostics.test.mjs）。
 // 经 net.request 的请求（网关转发的播放、预览、目录，本机文件引擎取块，上传，下载到本机，直链与 M3U8 下载任务）
 // 都在 gateway.ts 的 send() 里按用途计数；磁力与 yt-dlp 不经过它，由下载任务队列另报速度。
 

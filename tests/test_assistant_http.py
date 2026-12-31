@@ -1,38 +1,21 @@
-"""HTTP 能力与安全边界的定向回归；使用内存替身，不建数据库、不访问外网。"""
 import asyncio
 import base64
 import json
 import unittest
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from tests.assistant_support import HttpFixture
 from tgdrive.assistant.guard import HIDDEN
 from tgdrive.assistant.http_tools import HttpGuard, http_request
-from tgdrive.assistant.tools import TOOLS, ToolContext, ToolError
 from tgdrive.assistant.service import AssistantService
+from tgdrive.assistant.structure import parse_structure
+from tgdrive.assistant.tools import TOOLS, ToolContext, ToolError, effective_tools
+from tgdrive.assistant.web_tools import inspect_page
 from tgdrive.offline.http import DownloadError, HttpResponse, SafeHttpClient, public_ip
 from tgdrive.offline.request import DownloadRequest
 
-
-class HttpFixture:
-    def __init__(self, body=b'{"ok":true}', mime="application/json", status=200, headers=None, hops=()):
-        self.body, self.mime, self.status = body, mime, status
-        self.headers, self.hops, self.requests = headers or {}, hops, []
-
-    @asynccontextmanager
-    async def open(self, request, **options):
-        if options.get("url_check"):
-            for url in [request.url, *self.hops]:
-                options["url_check"](url)
-        self.requests.append((request, options))
-        body = self.body if request.method != "HEAD" else b""
-        async def stream():
-            yield body
-        yield SimpleNamespace(status=self.status, url=request.url, size=len(body), history=[],
-                              headers={"content-type": self.mime, **self.headers},
-                              raw_headers=list({"content-type": self.mime, **self.headers}.items()), stream=stream)
-
+# ---- HTTP 能力与安全边界的定向回归；使用内存替身，不建数据库、不访问外网 ----
 
 def context(http=None, **kwargs):
     return ToolContext(1, 1, "", None, SimpleNamespace(http=http or HttpFixture()), "files", "", {}, {},
@@ -458,3 +441,52 @@ class HttpWireTests(unittest.IsolatedAsyncioTestCase):
             async with client.open(DownloadRequest("https://public.example/", method="PUT"), request_body=b"data"):
                 self.fail("不应重放")
         self.assertEqual(client._connect.await_count, 1)
+
+
+# ---- 通用网页结构回归：仅解析固定 HTML 与 HTTP 替身，不访问外网或数据库 ----
+
+HTML = """<!doctype html><title>数据目录</title><header>站点导航</header>
+<nav><a href="/">首页</a><a rel="next" href="?page=2">下一页</a></nav>
+<main id="content"><h1>相册列表</h1><section><h2>统计</h2>
+<table><caption>列表</caption><tr><th>名称</th><th>数量</th></tr>
+<tr><td>相册 <b>A</b></td><td>100</td></tr></table></section>
+<form action="/search"><input name="password" value="must-not-be-returned"></form>
+<div hidden><h2>隐藏标题</h2></div><script>window.secret = 'script-must-not-run'</script></main>"""
+
+
+class StructureTests(unittest.IsolatedAsyncioTestCase):
+    def context(self):
+        http = HttpFixture(HTML.encode(), "text/html; charset=utf-8")
+        ctx = ToolContext(1, 1, "", None, SimpleNamespace(http=http), "private", "", {}, {}, trace=Mock(),
+                          taint=Mock(), base=".tgdrive/private/")
+        return ctx, http
+
+    async def test_page_without_images_has_layout_headings_tables_and_links(self):
+        ctx, http = self.context()
+        payload = (await inspect_page(ctx, {"url": "https://public.example/list"})).result
+        self.assertEqual(payload["title"], "数据目录")
+        self.assertEqual([item["text"] for item in payload["headings"]], ["相册列表", "统计"])
+        self.assertEqual(payload["tables"][0]["row_count"], 2)
+        self.assertTrue(any(item["tag"] == "main" for item in payload["layout"]))
+        self.assertFalse(payload["scripts_executed"])
+        self.assertNotIn("must-not", json.dumps(payload))
+        ctx.taint.assert_called_once()
+        self.assertIn("inspect_page", effective_tools({}, "read"))
+        self.assertEqual(len(http.requests), 1)
+
+    async def test_sections_and_table_rows_page_without_refetching(self):
+        ctx, http = self.context()
+        links = (await inspect_page(ctx, {"url": "https://public.example/list", "section": "links", "limit": 1})).result
+        self.assertEqual((len(links["items"]), links["total"], links["next_offset"]), (1, 2, 1))
+        rows = (await inspect_page(ctx, {"url": "https://public.example/list", "section": "tables", "table_index": 0,
+                                        "offset": 1, "limit": 1})).result
+        self.assertEqual(rows["items"], [{"cells": ["相册 A", "100"], "header": False}])
+        self.assertIsNone(rows["next_offset"])
+        self.assertEqual(len(http.requests), 1)
+        with self.assertRaisesRegex(ToolError, "表格编号"):
+            await inspect_page(ctx, {"url": "https://public.example/list", "section": "tables", "table_index": 2})
+
+    async def test_structure_limits_are_explicit(self):
+        payload = parse_structure("<main>" + "<div>内容</div>" * 1005 + "</main>", "https://public.example/")
+        self.assertTrue(payload["truncated"])
+        self.assertEqual(len(payload["layout"]), 1000)

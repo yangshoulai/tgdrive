@@ -194,7 +194,7 @@
 | Row actions | `Menu` | file / folder / user / object | keyboard + browser |
 | CRUD | 页面内调用 `web/src/api.ts` | list / create / status / public | API tests |
 | Preview | `FilePreview`、`PreviewModal` | image / video / audio / pdf / text / fallback | CodeMirror、markdown-it、ArtPlayer；音乐为原生 Audio 自绘界面，图片为 `preview-image.tsx` 查看器，PDF 为 `preview-pdf.tsx` 自绘阅读器（pdf.js），与文本同为沉浸式阅读：工具（目录、翻页、页码、缩放）放进浮动头部，窄窗口只留目录与页码 |
-| Sharing | `ShareDialog`、`SharePage` | on / off | `tests/test_m8.py` |
+| Sharing | `ShareDialog`、`SharePage` | on / off | `tests/test_sharing.py` |
 
 ## 共享行为
 

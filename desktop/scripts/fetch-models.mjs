@@ -1,4 +1,4 @@
-// 下载图片文字与语音识别模型和一段示例录音，供 test/recognize.test.mjs 用真实模型验证（先运行 npm run build）。
+// 下载图片文字与语音识别模型和一段示例录音，供 test/documents.test.mjs 用真实模型验证（先运行 npm run build）。
 // 用法：node scripts/fetch-models.mjs <目录>；下载、续传和校验与应用内完全相同，已存在且校验通过时跳过。
 import { createHash } from "node:crypto";
 import fs from "node:fs";
