@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import * as api from "../api";
 import { generateCover } from "./thumbnail-backfill";
 import * as ai from "../assistant-api";
+import { sortModels } from "../assistant-models";
 import { AssistantMark, Badge, Button, ConfirmDialog, ContextMenu, EmptyState, downloadFile, Icon, IconButton, Menu, Modal, Segmented, SkeletonRows, formatBytes, isShortcutControl, shortcutLabel, toast, type IconName, type MenuItem } from "../ui";
 import type { PageImport } from "./page-import";
 import { Thread, PlanBar, latestPlan, type HttpApproval, type LiveRun } from "./assistant-thread";
@@ -1185,7 +1186,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           disabled={!config.notice_ack || exhausted || revising || Boolean(revisionPrompt)} mentions={mention.known.map(item => display(item.key))}
           onToken={mention.setToken} onKey={mention.onKey} onRecall={recallMessage} onPasteFiles={files => addFiles(files, true)} onPasteOverflow={pasteOverflow} />
         <div className="assistant-controls">
-          <Menu label="选择模型" align="start" className="assistant-model" items={config.models.map(model => ({ label: model.label,
+          <Menu label="选择模型" align="start" className="assistant-model" items={sortModels(config.models).map(model => ({ label: model.label,
             description: [model.channel_name ?? "模型渠道", model.capabilities?.reasoning ? "推理" : "", model.capabilities?.vision ? "识图" : "",
               model.context_window ? `${Math.round(model.context_window / 1000)}K 上下文` : "", model.id === config.default_model ? "默认" : ""].filter(Boolean).join(" · "),
             icon: model.capabilities?.reasoning ? "brain" : "server", checked: model.id === modelId,

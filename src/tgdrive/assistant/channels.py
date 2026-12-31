@@ -169,6 +169,12 @@ class ChannelStore:
         return row
 
     def create(self, payload: dict) -> dict[str, object]:
+        """新建渠道。copy_from 为另一个渠道的编号时复制它：没有提交的 API Key、请求头沿用原渠道的（密文与渠道编号绑定，
+        在这里解密后重新加密，不经过浏览器），已加入的模型连同设置一起带过去。"""
+        source_id = payload.get("copy_from")
+        if source_id is not None and (isinstance(source_id, bool) or not isinstance(source_id, int)):
+            raise ValueError("要复制的渠道不正确")
+        payload = {key: value for key, value in payload.items() if key != "copy_from"}
         values = self._fields(payload, creating=True)
         protocol = values.pop("protocol", "chat_completions")
         if values["kind"] != "openai" and protocol != "chat_completions":
@@ -179,6 +185,16 @@ class ChannelStore:
         headers = self._headers(payload.get("headers"))
         now = time.time()
         with self.metadata.transaction() as db:
+            source = self._row(source_id) if source_id is not None else None
+            if source is not None:
+                if source["kind"] != values["kind"]:
+                    raise ValueError("复制渠道时不能更换类型，请新建渠道")
+                if "api_key" not in payload:
+                    secret = self._open(source_id, "secret", source["secret"])
+                    api_key = secret.decode() if secret else None
+                if "headers" not in payload:
+                    saved = self._open(source_id, "headers", source["headers"])
+                    headers = json.loads(saved) if saved else {}
             cursor = db.execute(
                 "INSERT INTO ai_channels(name,kind,base_url,enabled,concurrency,timeout,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
                 (values["name"], values["kind"], values["base_url"], values.get("enabled", 1), values.get("concurrency", 4),
@@ -188,7 +204,19 @@ class ChannelStore:
             db.execute("UPDATE ai_channels SET secret=?, headers=? WHERE id=?",
                        (self._seal(channel_id, "secret", api_key.encode()) if api_key else None,
                         self._seal(channel_id, "headers", json.dumps(headers).encode()) if headers else None, channel_id))
+            if source is not None:
+                self._copy_models(db, source, channel_id, same_url=source["base_url"] == values["base_url"], now=now)
         return self.get(channel_id)
+
+    @staticmethod
+    def _copy_models(db, source, channel_id: int, *, same_url: bool, now: float) -> None:
+        """复制渠道的模型。逐列照抄，以后新增的设置不会漏；测试结果属于原渠道，不带过去。"""
+        for row in db.execute("SELECT * FROM ai_models WHERE channel_id=? ORDER BY sort, id", (source["id"],)).fetchall():
+            values = {key: row[key] for key in row.keys() if key not in ("id", "tested_at", "test_note")}
+            values.update(channel_id=channel_id, created_at=now)
+            if not same_url:
+                values["removed_upstream"] = 0  # 换了接口地址，原来的「上游已移除」不再成立
+            db.execute(f"INSERT INTO ai_models({','.join(values)}) VALUES({','.join('?' * len(values))})", tuple(values.values()))
 
     def update(self, channel_id: int, payload: dict) -> dict[str, object]:
         row = self._row(channel_id)

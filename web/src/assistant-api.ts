@@ -64,7 +64,7 @@ export type AiChannel = {
   models: number; enabled_models: number; created_at: number; updated_at: number; health?: ChannelHealth | null;
   sync?: { total: number; added: number; removed: number; note: string }; sync_error?: string;
 };
-export type ChannelInput = { name?: string; kind?: AiChannel["kind"]; protocol?: ChannelProtocol; base_url?: string; api_key?: string | null; headers?: Record<string, string>; enabled?: boolean; concurrency?: number; timeout?: number };
+export type ChannelInput = { /** 只用于新建：复制这个渠道，没有提交的 API Key、请求头与全部模型沿用它的。 */ copy_from?: number; name?: string; kind?: AiChannel["kind"]; protocol?: ChannelProtocol; base_url?: string; api_key?: string | null; headers?: Record<string, string>; enabled?: boolean; concurrency?: number; timeout?: number };
 export type ToolLevel = "read" | "write" | "danger" | "scope" | "meta";
 export type ToolParam = { name: string; label: string; default: number; min: number; max: number; value: number };
 export type AdminTool = {

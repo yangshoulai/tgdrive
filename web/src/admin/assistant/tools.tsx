@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import * as api from "../../api";
 import * as ai from "../../assistant-api";
+import { sortModels } from "../../assistant-models";
 import { Notice, Badge, Button, ByteSizeInput, EmptyState, Field, Icon, IconButton, Modal, Panel, Segmented,
   SkeletonRows, Switch, toast, useUnsavedChanges } from "../../ui";
 
@@ -162,9 +163,9 @@ export function ToolParamsDialog({ tool, values, onClose, onApply }: { tool: ai.
               {Number(form[param.name]) > 0 && !tool.image_models.some(model => String(model.id) === form[param.name]) &&
                 <option disabled value={form[param.name]}>原模型已不可用</option>}
               {([["drawing", "绘图模型"], ["unknown", "未识别的模型"], ["other", "目录标明不输出图片"]] as const).map(([group, label]) => {
-                const models = tool.image_models!.filter(model => drawingGroup(model) === group
+                const models = sortModels(tool.image_models!).filter(model => drawingGroup(model) === group
                   && (model.image[param.name === "edit_model_id" ? "edit" : "generate"] || String(model.id) === form[param.name]));
-                return models.length > 0 && <optgroup key={group} label={label}>{models.map(model => <option key={model.id} value={model.id}>{model.channel_name} / {model.display_name || model.model}{model.display_name && model.display_name !== model.model ? ` (${model.model})` : ""}</option>)}</optgroup>;
+                return models.length > 0 && <optgroup key={group} label={label}>{models.map(model => <option key={model.id} value={model.id}>{model.display_name || model.model}{model.display_name && model.display_name !== model.model ? ` (${model.model})` : ""} · {model.channel_name}</option>)}</optgroup>;
               })}
             </select>
           </Field> : <Field key={param.name} label={settingLabel(param.name, param.label)} hint={`默认 ${settingNumber(param.name, param.default)}，范围 ${settingRange(param.name, param)}（硬上限）`}>

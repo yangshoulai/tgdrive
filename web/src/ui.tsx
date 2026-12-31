@@ -1041,7 +1041,12 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, audio, cl
     setPosition({ top: Math.max(8, top), left: Math.max(8, Math.min(left, window.innerWidth - width - 8)) });
   }, []);
   useLayoutEffect(() => {
-    if (position) list.current?.querySelector<HTMLElement>("[role^=menuitem]:not(:disabled)")?.focus({ preventScroll: true });
+    const node = list.current;
+    if (!position || !node) return;
+    // 长到需要滚动的菜单从已选中的一项开始，否则打开后看不到当前选了什么。
+    const checked = node.scrollHeight > node.clientHeight ? node.querySelector<HTMLElement>("[aria-checked=true]:not(:disabled)") : null;
+    if (checked) node.scrollTop += checked.getBoundingClientRect().top - node.getBoundingClientRect().top - (node.clientHeight - checked.offsetHeight) / 2;
+    (checked ?? node.querySelector<HTMLElement>("[role^=menuitem]:not(:disabled)"))?.focus({ preventScroll: true });
   }, [position]);
   useEffect(() => {
     const close = () => closeRef.current();

@@ -93,6 +93,7 @@ function auditDetail(event: api.AuditEvent) {
   if ("quota_bytes" in detail) parts.push(detail.quota_bytes ? `配额 ${formatBytes(Number(detail.quota_bytes))}` : "不限配额");
   if (typeof detail.name === "string") parts.push(detail.name);
   if (typeof detail.keep === "number") parts.push(`最多保留 ${detail.keep} 份备份`);
+  if (typeof detail.copy_from === "number") parts.push("由已有渠道复制");
   if (typeof detail.model === "string") parts.push(detail.model);
   if (Array.isArray(detail.models)) parts.push(`${detail.models.length} 个模型`);
   if (detail.api_key === "changed") parts.push("更换 API Key");

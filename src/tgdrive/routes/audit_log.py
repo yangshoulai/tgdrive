@@ -252,6 +252,8 @@ class AuditRoutes:
         elif action in ("assistant.channel.create", "assistant.channel.update"):
             # 不记录 API Key 与请求头的值，只记录是否修改。
             detail = {key: payload.get(key) for key in ("name", "kind", "protocol", "enabled", "concurrency", "timeout") if key in payload}
+            if isinstance(payload.get("copy_from"), int):
+                detail["copy_from"] = payload["copy_from"]
             if "api_key" in payload:
                 detail["api_key"] = "changed"
             if "headers" in payload:

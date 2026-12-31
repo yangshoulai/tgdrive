@@ -1,6 +1,7 @@
 /** 把影片的一条外文字幕翻译成中文，另存为一条新字幕。开始后可以关闭窗口，任务在服务器上继续。 */
 import { useEffect, useId, useState } from "react";
 import * as api from "../api";
+import { sortModels } from "../assistant-models";
 import { Button, Disclosure, Field, LoadingState, Modal, Notice, Progress, formatCount, toast } from "../ui";
 import { baseName } from "../files";
 import { forgetSubtitleJob, isActive, subtitleOptions, trackSubtitleJob, useSubtitleTranslation } from "./subtitle-jobs";
@@ -77,7 +78,7 @@ export function SubtitleTranslateDialog({ file, asset, onClose, onManage }: { fi
             {sources.map(item => <option key={item.id} value={item.id}>{item.name}{item.language && !item.name.includes(item.language) ? ` · ${item.language}` : ""}</option>)}
           </select></Field>
           {options.models.length > 1 && <Field label="模型" htmlFor={`${id}-model`}><select id={`${id}-model`} className="input" value={model ?? ""} onChange={event => setModel(Number(event.target.value))}>
-            {options.models.map(item => <option key={item.id} value={item.id}>{item.display_name || item.model}{item.channel_name ? ` · ${item.channel_name}` : ""}</option>)}
+            {sortModels(options.models).map(item => <option key={item.id} value={item.id}>{item.display_name || item.model}{item.channel_name ? ` · ${item.channel_name}` : ""}</option>)}
           </select></Field>}
           <Disclosure title="人名与术语（可选）" description="系统会自动整理，固定译法可以写在这里">
             <textarea className="input" aria-label="人名与术语" rows={4} maxLength={2000} value={terms} onChange={event => setTerms(event.target.value)} placeholder={"每行一条，例如：\nWinterfell=临冬城"} />

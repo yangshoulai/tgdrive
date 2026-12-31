@@ -5,6 +5,7 @@ import * as ai from "../../assistant-api";
 import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, KeyValue, Menu, Modal, Panel, PasswordField, SetupGuide, SearchInput, Segmented,
   SkeletonRows, Switch, formatDateTime, toast } from "../../ui";
 
+import { copyName } from "../../assistant-models";
 import { CapabilityBadges, OutputBadge, KIND_EXAMPLE, channelLabel, price, tokens } from "./shared";
 
 export const CHANNEL_STEPS = [
@@ -29,6 +30,7 @@ export function ChannelsTab({ settings, onChanged }: { settings: ai.AssistantSet
   const [channels, setChannels] = useState<ai.AiChannel[] | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [editing, setEditing] = useState<ai.AiChannel | "new" | null>(null);
+  const [copying, setCopying] = useState<ai.AiChannel | null>(null);
   const [deleting, setDeleting] = useState<ai.AiChannel | null>(null);
   const [picking, setPicking] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -59,11 +61,13 @@ export function ChannelsTab({ settings, onChanged }: { settings: ai.AssistantSet
             </ul>
           </Panel>
           {channel && <ChannelDetail key={`${channel.id}-${picking === null}`} channel={channel} defaultModel={settings?.default_model ?? null}
-            onEdit={() => setEditing(channel)} onDelete={() => setDeleting(channel)} onPick={() => setPicking(channel.id)} onChanged={() => { load(); onChanged(); }} />}
+            onEdit={() => setEditing(channel)} onCopy={() => setCopying(channel)} onDelete={() => setDeleting(channel)} onPick={() => setPicking(channel.id)} onChanged={() => { load(); onChanged(); }} />}
         </div>
       )}
       {editing && <ChannelDialog channel={editing === "new" ? null : editing} onClose={() => setEditing(null)}
         onSaved={(saved, created) => { setEditing(null); setSelected(saved.id); load(); onChanged(); if (created) setPicking(saved.id); }} />}
+      {copying && <ChannelDialog channel={copying} copyAs={copyName(copying.name, channels.map(item => item.name))} onClose={() => setCopying(null)}
+        onSaved={saved => { setCopying(null); setSelected(saved.id); load(); onChanged(); }} />}
       {picking !== null && <ModelPickerDialog channel={channels.find(item => item.id === picking) ?? null} channelId={picking}
         onClose={() => setPicking(null)} onAdded={() => { load(); onChanged(); }} />}
       {deleting && <ConfirmDialog title={`删除渠道 ${deleting.name}？`} confirmLabel="删除渠道" onClose={() => setDeleting(null)}
@@ -76,7 +80,7 @@ export function ChannelsTab({ settings, onChanged }: { settings: ai.AssistantSet
   );
 }
 
-export function ChannelDetail({ channel, defaultModel, onEdit, onDelete, onPick, onChanged }: { channel: ai.AiChannel; defaultModel: number | null; onEdit: () => void; onDelete: () => void; onPick: () => void; onChanged: () => void }) {
+export function ChannelDetail({ channel, defaultModel, onEdit, onCopy, onDelete, onPick, onChanged }: { channel: ai.AiChannel; defaultModel: number | null; onEdit: () => void; onCopy: () => void; onDelete: () => void; onPick: () => void; onChanged: () => void }) {
   const [models, setModels] = useState<ai.AiModel[] | null>(null);
   const [filter, setFilter] = useState<"all" | "enabled" | "disabled">("all");
   const [search, setSearch] = useState("");
@@ -122,6 +126,7 @@ export function ChannelDetail({ channel, defaultModel, onEdit, onDelete, onPick,
         <Button size="sm" icon="edit" onClick={onEdit}>编辑</Button>
         <Menu label={`${channel.name} 的更多操作`} items={[
           { label: syncing ? "正在检查上游…" : "检查上游", description: "标记上游已经下线的模型", icon: "refresh", onSelect: () => void sync() },
+          { label: "复制渠道", description: "连同 API Key 与已加入的模型", icon: "copy", onSelect: onCopy },
           channel.enabled
             ? { label: "停用渠道", icon: "lock", onSelect: () => void ai.updateAdminChannel(channel.id, { enabled: false }).then(() => { toast.success("渠道已停用"); onChanged(); }).catch(reason => toast.error(api.errorMessage(reason, "停用失败"))) }
             : { label: "启用渠道", icon: "unlock", onSelect: () => void ai.updateAdminChannel(channel.id, { enabled: true }).then(() => { toast.success("渠道已启用"); onChanged(); }).catch(reason => toast.error(api.errorMessage(reason, "启用失败"))) },
@@ -194,9 +199,11 @@ export function parseHeaders(text: string): Record<string, string> | string {
   return result;
 }
 
-export function ChannelDialog({ channel, onClose, onSaved }: { channel: ai.AiChannel | null; onClose: () => void; onSaved: (channel: ai.AiChannel, created: boolean) => void }) {
+/** 添加、编辑渠道；传入 copyAs（副本的名称）时以 channel 为原渠道新建一份。 */
+export function ChannelDialog({ channel, copyAs, onClose, onSaved }: { channel: ai.AiChannel | null; copyAs?: string; onClose: () => void; onSaved: (channel: ai.AiChannel, created: boolean) => void }) {
   const [clearHeaders, setClearHeaders] = useState(false);
-  const [form, setForm] = useState({ name: channel?.name ?? "", kind: channel?.kind ?? "openai" as ai.AiChannel["kind"], base_url: channel?.base_url ?? "",
+  const editing = channel !== null && copyAs === undefined;
+  const [form, setForm] = useState({ name: copyAs ?? channel?.name ?? "", kind: channel?.kind ?? "openai" as ai.AiChannel["kind"], base_url: channel?.base_url ?? "",
     protocol: channel?.protocol ?? "chat_completions" as ai.ChannelProtocol,
     api_key: "", headers: "", concurrency: String(channel?.concurrency ?? 4), timeout: String(channel?.timeout ?? 120), enabled: channel?.enabled ?? true });
   const [error, setError] = useState("");
@@ -210,26 +217,27 @@ export function ChannelDialog({ channel, onClose, onSaved }: { channel: ai.AiCha
     const input: ai.ChannelInput = { name: form.name.trim(), base_url: form.base_url.trim(), enabled: form.enabled,
       concurrency: Number(form.concurrency), timeout: Number(form.timeout) };
     if (form.kind === "openai") input.protocol = form.protocol;
-    if (!channel) input.kind = form.kind;
+    if (!editing) input.kind = form.kind;
+    if (channel && !editing) input.copy_from = channel.id;
     if (form.api_key.trim()) input.api_key = form.api_key.trim();
     if (clearHeaders || form.headers.trim() || !channel) input.headers = clearHeaders ? {} : headers;
     setBusy(true); setError("");
     try {
-      const saved = channel ? await ai.updateAdminChannel(channel.id, input) : await ai.createAdminChannel(input);
-      toast.success(channel ? "渠道已保存" : "渠道已添加，请选择要加入的模型");
+      const saved = editing ? await ai.updateAdminChannel(channel.id, input) : await ai.createAdminChannel(input);
+      toast.success(editing ? "渠道已保存" : channel ? `已复制为 ${saved.name}` : "渠道已添加，请选择要加入的模型");
       onSaved(saved, !channel);
     } catch (reason) { setError(api.errorMessage(reason, "保存失败")); }
     finally { setBusy(false); }
   }
   return (
-    <Modal title={channel ? "编辑模型渠道" : "添加模型渠道"} icon="server" onClose={onClose} dismissible={!busy}
-      description={channel ? "API Key 留空表示不修改。" : "保存后从这个渠道的模型列表中选择要加入的模型。API Key 加密保存，不会再次显示。"}
-      footer={<><Button onClick={onClose} disabled={busy}>取消</Button><Button variant="primary" type="submit" form="channel-form" loading={busy}>{channel ? "保存" : "添加并选择模型"}</Button></>}>
+    <Modal title={editing ? "编辑模型渠道" : channel ? "复制模型渠道" : "添加模型渠道"} icon="server" onClose={onClose} dismissible={!busy}
+      description={editing ? "API Key 留空表示不修改。" : channel ? `${channel.models ? `「${channel.name}」的 ${channel.models} 个模型及其设置一起复制，` : ""}之后两个渠道互不影响。` : "保存后从这个渠道的模型列表中选择要加入的模型。API Key 加密保存，不会再次显示。"}
+      footer={<><Button onClick={onClose} disabled={busy}>取消</Button><Button variant="primary" type="submit" form="channel-form" loading={busy}>{editing ? "保存" : channel ? "复制" : "添加并选择模型"}</Button></>}>
       <form id="channel-form" className="form assistant-config-form" onSubmit={submit} noValidate>
         <div className="assistant-form-section"><h3>连接信息</h3><p>填写模型服务提供的接口地址与凭据。</p></div>
         <div className="form-row">
           <Field label="名称"><input className="input" value={form.name} maxLength={40} placeholder="例如：DeepSeek" onChange={event => setForm({ ...form, name: event.target.value })} autoFocus /></Field>
-          <Field label="类型" hint={channel ? "创建后不能修改" : undefined}>
+          <Field label="类型" hint={editing ? "创建后不能修改" : channel ? "与原渠道相同" : undefined}>
             <select className="input" value={form.kind} disabled={Boolean(channel)} onChange={event => setForm({ ...form, kind: event.target.value as ai.AiChannel["kind"] })}>
               <option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option>
             </select>
@@ -246,14 +254,14 @@ export function ChannelDialog({ channel, onClose, onSaved }: { channel: ai.AiCha
           <input className="input mono" value={form.base_url} placeholder={KIND_EXAMPLE[form.kind]} autoCapitalize="none" spellCheck={false} onChange={event => setForm({ ...form, base_url: event.target.value })} />
         </Field>
         <PasswordField label="API Key" name="channel-api-key" autoComplete="off" value={form.api_key} onChange={api_key => setForm({ ...form, api_key })}
-          hint={channel?.api_key ? `已保存 ${channel.api_key}；留空保留，填写新值替换。` : "仅用于连接模型服务，加密保存；本地模型可留空。"} />
+          hint={channel?.api_key ? editing ? `已保存 ${channel.api_key}；留空保留，填写新值替换。` : `留空沿用原渠道的 ${channel.api_key}，填写新值则改用新的。` : "仅用于连接模型服务，加密保存；本地模型可留空。"} />
         <details className="settings-disclosure assistant-advanced">
           <summary><Icon name="settings" size={16} /><span>高级设置</span><span className="disclosure-meta">请求头、并发与超时</span><Icon name="chevronDown" size={16} /></summary>
           <div className="disclosure-body form">
-        <Field label="附加请求头" hint={`每行一个，格式为 名称: 值；值加密保存。${channel?.header_names.length ? `当前：${channel.header_names.join("、")}（留空表示不修改）` : ""}`}>
+        <Field label="附加请求头" hint={`每行一个，格式为 名称: 值；值加密保存。${channel?.header_names.length ? `当前：${channel.header_names.join("、")}（${editing ? "留空表示不修改" : "留空沿用"}）` : ""}`}>
           <textarea className="input mono" rows={3} disabled={clearHeaders} value={form.headers} placeholder="HTTP-Referer: https://drive.example.com" onChange={event => setForm({ ...form, headers: event.target.value })} />
         </Field>
-        {Boolean(channel?.header_names.length) && <Switch label="移除已保存的请求头" description="保存后清除当前渠道的附加请求头。" checked={clearHeaders} onChange={setClearHeaders} />}
+        {Boolean(channel?.header_names.length) && <Switch label={editing ? "移除已保存的请求头" : "不复制请求头"} description={editing ? "保存后清除当前渠道的附加请求头。" : "副本不带原渠道的附加请求头。"} checked={clearHeaders} onChange={setClearHeaders} />}
         <div className="form-row">
           <Field label="并发请求数" hint="1–32"><input className="input" type="number" min={1} max={32} value={form.concurrency} onChange={event => setForm({ ...form, concurrency: event.target.value })} /></Field>
           <Field label="超时（秒）" hint="10–600"><input className="input" type="number" min={10} max={600} value={form.timeout} onChange={event => setForm({ ...form, timeout: event.target.value })} /></Field>
@@ -355,7 +363,7 @@ export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { c
               <option value="unknown">未知</option><option value="yes">支持</option><option value="no">不支持</option>
             </select>
           </Field>
-          <Field label="显示顺序" hint="数字越小越靠前。"><input className="input" type="number" min={0} max={100000} value={form.sort} onChange={event => setForm({ ...form, sort: event.target.value })} /></Field>
+          <Field label="显示顺序" hint="在本页的排列，数字越小越靠前。用户选择模型时按显示名称排序。"><input className="input" type="number" min={0} max={100000} value={form.sort} onChange={event => setForm({ ...form, sort: event.target.value })} /></Field>
         </div>
         <Field label={`图片输入（识图）${tag("vision")}`} hint={`支持时，用户 @ 或上传的图片会以预览图发给模型，并可使用「查看图片」工具。${!model?.catalog_id ? "模型目录未收录这个模型，跟随目录时按不支持处理。"
           : manual.has("vision") ? "已手动设置，改回「跟随模型目录」后使用目录中的值。"

@@ -130,6 +130,49 @@ class AssistantTests(AssistantCase):
 
     # ---------- 渠道与模型 ----------
 
+    def test_copying_a_channel_carries_key_headers_and_model_settings(self):
+        async def run():
+            admin, channel, model = await self.setup_assistant()
+            base, store = "/api/admin/v1/assistant", self.service.channels
+            await self.req("POST", f"{base}/channels/{channel['id']}/update",
+                           {"headers": {"X-Team": "header-secret"}, "protocol": "responses", "concurrency": 7}, admin)
+            await self.req("POST", f"{base}/models/{model['id']}/update",
+                           {"display_name": "主力", "context_window": 32000, "sort": 5, "private_ok": True, "reasoning_effort": "low", "vision": "yes"}, admin)
+            with self.app.metadata.transaction() as db:
+                db.execute("UPDATE ai_models SET tested_at=1, test_note='连通正常', removed_upstream=1 WHERE id=?", (model["id"],))
+            source = store.model(model["id"])
+            body = {"name": "测试 副本", "kind": "openai", "protocol": "responses", "base_url": channel["base_url"], "concurrency": 7, "copy_from": channel["id"]}
+            status, copied = await self.req("POST", f"{base}/channels", body, admin)
+            self.assertEqual(status, 201, copied)
+            self.assertNotIn("sk-secret", json.dumps(copied))
+            self.assertNotEqual(copied["id"], channel["id"])
+            endpoint = store.endpoint(copied["id"])
+            self.assertEqual((endpoint.api_key, endpoint.headers, endpoint.protocol), ("sk-secret-value-1234", {"X-Team": "header-secret"}, "responses"))
+            _, models = await self.req("GET", f"{base}/channels/{copied['id']}/models", headers=admin)
+            own = {"id", "channel_id", "tested_at", "test_note"}
+            self.assertEqual([{k: v for k, v in item.items() if k not in own} for item in models], [{k: v for k, v in source.items() if k not in own}])
+            self.assertEqual((models[0]["tested_at"], models[0]["test_note"]), (None, None), "测试结果属于原渠道")
+            # 两份互不影响：删除原渠道后副本仍能用。
+            await self.req("POST", f"{base}/channels/{copied['id']}/update", {"api_key": "sk-new-key-567890"}, admin)
+            self.assertEqual(store.endpoint(channel["id"]).api_key, "sk-secret-value-1234")
+            # 复制时提交的值优先；换了地址，「上游已移除」不再成立。
+            status, other = await self.req("POST", f"{base}/channels", {**body, "name": "另一份", "base_url": "http://127.0.0.1:8/v1", "api_key": "sk-other-key-9999", "headers": {}}, admin)
+            self.assertEqual(status, 201, other)
+            endpoint = store.endpoint(other["id"])
+            self.assertEqual((endpoint.api_key, endpoint.headers), ("sk-other-key-9999", {}))
+            self.assertFalse(store.models(other["id"])[0]["removed_upstream"])
+            # 不合法的复制不留下空渠道。
+            count = len(store.list())
+            for change, expected in (({"kind": "anthropic", "protocol": "chat_completions"}, 400), ({"copy_from": 9999}, 404), ({"copy_from": True}, 400)):
+                status, _ = await self.req("POST", f"{base}/channels", {**body, **change}, admin)
+                self.assertEqual(status, expected, change)
+            self.assertEqual(len(store.list()), count)
+            rows = [row["detail"] for row in self.app.metadata.db.execute("SELECT detail FROM audit_log WHERE action='assistant.channel.create'")]
+            self.assertTrue(any(json.loads(row or "{}").get("copy_from") == channel["id"] for row in rows))
+            for secret in ("sk-secret", "sk-other", "header-secret"):
+                self.assertNotIn(secret, json.dumps(rows))
+        self.run_async(run())
+
     def test_channel_secret_is_masked_and_survives_passphrase_rotation(self):
         async def run():
             admin, channel, model = await self.setup_assistant()

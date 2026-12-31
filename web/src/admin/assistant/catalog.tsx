@@ -1,5 +1,5 @@
 /** 系统管理 · 文件助手 · 模型目录：models.dev 同步与手动条目。（docs/assistant-design.md §12.1） */
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import * as api from "../../api";
 import * as ai from "../../assistant-api";
 import { Notice, Badge, Button, Checkbox, EmptyState, Field, KeyValue, Menu, Modal, Panel, SearchInput, 
@@ -17,6 +17,7 @@ export function CatalogTab() {
   const [output, setOutput] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [editing, setEditing] = useState<ai.CatalogEntry | "new" | null>(null);
+  const [copying, setCopying] = useState<ai.CatalogEntry | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [more, setMore] = useState(false);
   const load = useCallback((cursor: string | null = null) => {
@@ -76,6 +77,7 @@ export function CatalogTab() {
             <span role="cell">{entry.source === "manual" ? <Badge tone="accent">手动</Badge> : <span className="muted">{entry.source}</span>}</span>
             <span role="cell" className="cell-actions"><Menu label={`${entry.id} 的操作`} items={[
               { label: "编辑", icon: "edit", onSelect: () => setEditing(entry) },
+              { label: "复制", icon: "copy", onSelect: () => setCopying(entry) },
               ...(entry.source === "manual" ? [{ label: "删除", icon: "trash" as const, danger: true, divider: true, onSelect: () => void remove(entry) }] : []),
             ]} /></span>
           </div>)}
@@ -83,6 +85,7 @@ export function CatalogTab() {
       {data.next_cursor && <div className="panel-more"><Button size="sm" variant="ghost" loading={more} onClick={() => { setMore(true); load(data.next_cursor); }}>加载更多</Button></div>}
     </Panel>
     {editing && <CatalogEntryDialog entry={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+    {copying && <CatalogEntryDialog entry={copying} copy onClose={() => setCopying(null)} onSaved={() => { setCopying(null); load(); }} />}
     {settingsOpen && <CatalogSettingsDialog status={status} onClose={() => setSettingsOpen(false)} onSaved={() => { setSettingsOpen(false); load(); }} />}
   </div>;
 }
@@ -111,7 +114,12 @@ export function CatalogSettingsDialog({ status, onClose, onSaved }: { status: ai
   </Modal>;
 }
 
-export function CatalogEntryDialog({ entry, onClose, onSaved }: { entry: ai.CatalogEntry | null; onClose: () => void; onSaved: () => void }) {
+/** 新增、编辑目录条目；copy 时以 entry 的内容预填，保存为新的手动条目。 */
+export function CatalogEntryDialog({ entry, copy = false, onClose, onSaved }: { entry: ai.CatalogEntry | null; copy?: boolean; onClose: () => void; onSaved: () => void }) {
+  const editing = entry !== null && !copy;
+  /** 复制时模型 ID 与服务商都没有改。 */
+  const [same, setSame] = useState(false);
+  const modelInput = useRef<HTMLInputElement>(null);
   const text = (value: number | null | undefined) => value == null ? "" : String(value);
   const [form, setForm] = useState({ provider: entry?.provider ?? "", model: entry?.model ?? "", name: entry?.name ?? "",
     context_window: text(entry?.context_window), max_output: text(entry?.max_output), input_price: text(entry?.input_price),
@@ -125,18 +133,21 @@ export function CatalogEntryDialog({ entry, onClose, onSaved }: { entry: ai.Cata
   const [modesChanged, setModesChanged] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // 表单比窗口长，错误提示在末尾，出现时滚到看得见的地方。
+  useEffect(() => { if (error) document.getElementById("catalog-entry")?.lastElementChild?.scrollIntoView({ block: "nearest" }); }, [error]);
   const number = (value: string) => value.trim() ? Number(value) : null;
   async function submit(event: FormEvent) {
     event.preventDefault();
     const values: ai.CatalogInput = { name: form.name.trim() || null, context_window: number(form.context_window), max_output: number(form.max_output),
-      input_price: number(form.input_price), output_price: number(form.output_price), cache_price: number(form.cache_price), capabilities: caps, ...(modesChanged || !entry ? { modalities: modes } : {}),
+      input_price: number(form.input_price), output_price: number(form.output_price), cache_price: number(form.cache_price), capabilities: caps, ...(modesChanged || !editing ? { modalities: modes } : {}),
       reasoning_efforts: [...new Set(form.efforts.split(/[\s,，、]+/).map(value => value.trim().toLowerCase()).filter(Boolean))] };
     for (const [key, value] of Object.entries(values)) if (typeof value === "number" && (!Number.isFinite(value) || value < 0)) { setError(`${key} 不正确`); return; }
+    if (copy && `${form.provider.trim()}/${form.model.trim()}` === entry?.id) { setError(""); setSame(true); modelInput.current?.focus(); return; }
     setBusy(true); setError("");
     try {
-      if (entry) await ai.updateCatalogEntry(entry.id, values);
+      if (editing) await ai.updateCatalogEntry(entry.id, values);
       else await ai.createCatalogEntry({ provider: form.provider.trim(), model: form.model.trim(), ...values });
-      toast.success(entry ? "目录条目已保存，之后同步不会覆盖它" : "已新增目录条目");
+      toast.success(editing ? "目录条目已保存，之后同步不会覆盖它" : copy ? "已复制为新的目录条目" : "已新增目录条目");
       onSaved();
     } catch (reason) { setError(api.errorMessage(reason, "保存失败")); }
     finally { setBusy(false); }
@@ -154,13 +165,14 @@ export function CatalogEntryDialog({ entry, onClose, onSaved }: { entry: ai.Cata
     <div className="assistant-types">{MODALITY_LABELS.filter(([key]) => side === "input" || key !== "pdf").map(([key, name]) => <label key={key}>
       <Checkbox label={`${label}：${name}`} checked={modes[side].includes(key)} onChange={on => toggle(side, key, on)} />{name}</label>)}</div>
     <p className="field-hint">{hint}</p></div>;
-  return <Modal title={entry ? "编辑目录条目" : "手动新增目录条目"} description={entry ? `${entry.id}${entry.source !== "manual" ? " · 保存后转为手动条目，之后同步不会覆盖" : ""}` : "渠道加入模型时会按模型 ID 匹配这里的条目。"}
+  return <Modal title={editing ? "编辑目录条目" : copy ? "复制目录条目" : "手动新增目录条目"} description={copy ? `内容取自 ${entry?.id}，保存为手动条目，同步不会覆盖。` : entry ? `${entry.id}${entry.source !== "manual" ? " · 保存后转为手动条目，之后同步不会覆盖" : ""}` : "渠道加入模型时会按模型 ID 匹配这里的条目。"}
     icon="box" onClose={onClose} dismissible={!busy}
     footer={<><Button onClick={onClose} disabled={busy}>取消</Button><Button variant="primary" type="submit" form="catalog-entry" loading={busy}>保存</Button></>}>
     <form id="catalog-entry" className="form assistant-config-form" onSubmit={submit} noValidate>
-      {!entry && <div className="form-row">
-        <Field label="服务商" hint="如 openai、deepseek、local"><input className="input mono" value={form.provider} onChange={event => setForm({ ...form, provider: event.target.value })} autoFocus /></Field>
-        <Field label="模型 ID" hint="与渠道中的模型 ID 一致"><input className="input mono" value={form.model} onChange={event => setForm({ ...form, model: event.target.value })} /></Field>
+      {!editing && <div className="form-row">
+        <Field label="服务商" hint="如 openai、deepseek、local"><input className="input mono" value={form.provider} onChange={event => { setSame(false); setForm({ ...form, provider: event.target.value }); }} /></Field>
+        <Field label="模型 ID" hint="与渠道中的模型 ID 一致" error={same ? "请改成新的模型 ID，或换一个服务商" : undefined}><input ref={modelInput} className="input mono" value={form.model} data-initial-focus={copy || undefined}
+          onChange={event => { setSame(false); setForm({ ...form, model: event.target.value }); }} onFocus={event => { if (copy) event.target.select(); }} /></Field>
       </div>}
       <Field label="名称"><input className="input" value={form.name} maxLength={120} onChange={event => setForm({ ...form, name: event.target.value })} /></Field>
       <div className="form-row">
@@ -173,7 +185,7 @@ export function CatalogEntryDialog({ entry, onClose, onSaved }: { entry: ai.Cata
       </div>
       {types("input", "输入类型", "勾选「图片」表示支持识图。全部不选表示未知。")}
       {types("output", "输出类型", "不输出文本的模型不会出现在聊天模型里。全部不选表示未知。")}
-      {(entry?.image_preset || modes.output.includes("image")) && <Notice>{entry?.image_preset ? `绘图能力（自动识别）：${imageSummary(entry.image_preset)}。` : "没有识别出这个型号的绘图能力。"}需要调整时在「渠道与模型」编辑渠道里的模型。</Notice>}
+      {((editing && entry.image_preset) || modes.output.includes("image")) && <Notice>{editing && entry.image_preset ? `绘图能力（自动识别）：${imageSummary(entry.image_preset)}。` : copy ? "绘图能力在保存后按模型 ID 自动识别。" : "没有识别出这个型号的绘图能力。"}需要调整时在「渠道与模型」编辑渠道里的模型。</Notice>}
       <div className="form-row">{capability("tools", "工具调用")}{capability("reasoning", "推理")}</div>
       {capability("structured", "结构化输出")}
       <Field label="思考程度档位" hint="模型接受的 effort 取值，按从低到高用逗号分隔，如 low, medium, high；留空表示没有可选的思考程度。渠道模型可从这些档位中选择。">
