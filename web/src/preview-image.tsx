@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import type { PreviewNav, PreviewStrip } from "./preview-playlist";
 import { Icon, isShortcutControl, type IconName } from "./ui";
 import { decodeHeif } from "./heif";
+import { ImageCompare, type CompareControls } from "./preview-compare";
 import { PreviewToolsContext } from "./preview-text";
 
 type Size = { width: number; height: number };
@@ -80,6 +81,20 @@ export function ImageViewer({ match, url: source, name, heic = false, poster, po
   const [view, setView] = useState<View>(FIT);
   const [dragging, setDragging] = useState(false);
   const [idle, setIdle] = useState(false);
+  // 对比：另一张图片的路径；左侧始终是当前图片。换当前图片时退出。
+  const [comparing, setComparing] = useState<string | null>(null), [compareScale, setCompareScale] = useState(1), [dockHeight, setDockHeight] = useState(0);
+  const compareControls = useRef<CompareControls | null>(null), dock = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { setComparing(null); }, [source]);
+  const images = strip?.url && strip.items.length > 1 ? strip.items : [];
+  const comparable = images.length > 1, other = images.find(file => file.key === comparing);
+  const compareWith = (from: string, direction: 1 | -1) => {
+    // 跳过当前图片；只有两张时停在另一张。
+    let index = images.findIndex(file => file.key === from);
+    do index = (index + direction + images.length) % images.length; while (images[index].key === strip!.current);
+    setComparing(images[index].key);
+  };
+  const toggleCompare = () => { if (comparing) setComparing(null); else if (comparable) compareWith(strip!.current, 1); };
+  useLayoutEffect(() => { if (comparing) setDockHeight(dock.current?.offsetHeight ?? 0); }, [comparing, box.width, box.height]);
   const viewRef = useRef(view);
   viewRef.current = view;
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -223,6 +238,7 @@ export function ImageViewer({ match, url: source, name, heic = false, poster, po
       const actions: Record<string, () => void> = {
         "+": () => zoomAt(viewRef.current.scale * 1.4), "=": () => zoomAt(viewRef.current.scale * 1.4),
         "-": () => zoomAt(viewRef.current.scale / 1.4), "0": () => setView(FIT),
+        c: () => { if (!event.repeat) toggleCompare(); },
         r: () => { setRotation(value => value + 90); setView(FIT); }, R: () => { setRotation(value => value + 90); setView(FIT); },
       };
       const current = navRef.current;
@@ -278,7 +294,19 @@ export function ImageViewer({ match, url: source, name, heic = false, poster, po
   const stripScrollable = Boolean(strip && strip.items.length > 1);
   // 宿主可提供工具位置或在现有底栏加入窗口操作。
   const tools = useContext(PreviewToolsContext);
-  const toolbar = <div className="image-toolbar" role="group" aria-label="图片操作">
+  const compareTool = comparable && <ToolButton icon="compare" label={other ? "退出对比（C）" : "与另一张对比（C）"} pressed={Boolean(other)} onClick={toggleCompare} />;
+  const toolbar = other ? <div className="image-toolbar" role="group" aria-label="对比操作">
+    <div className="image-zoom-tools" role="group" aria-label="同时缩放两张">
+      <ToolButton icon="zoomOut" label="缩小（-）" disabled={compareScale === 1} onClick={() => compareControls.current?.zoom(1 / 1.4)} />
+      <span className="image-zoom-level"><span className="sr-only">缩放倍数 </span>{compareScale.toFixed(1)}×</span>
+      <ToolButton icon="zoomIn" label="放大（+）" onClick={() => compareControls.current?.zoom(1.4)} />
+    </div>
+    <ToolButton icon="fitScreen" label="适应窗口（0）" text="适应" pressed={compareScale === 1} onClick={() => compareControls.current?.fit()} />
+    <span className="image-tool-divider" aria-hidden="true" />
+    <ToolButton icon="chevronLeft" label="对比上一张（←）" disabled={images.length < 3} onClick={() => compareWith(other.key, -1)} />
+    <ToolButton icon="chevronRight" label="对比下一张（→）" disabled={images.length < 3} onClick={() => compareWith(other.key, 1)} />
+    {compareTool}
+  </div> : <div className="image-toolbar" role="group" aria-label="图片操作">
     <div className="image-zoom-tools" role="group" aria-label="缩放">
       <ToolButton icon="zoomOut" label="缩小（-）" disabled={!natural || fitting} onClick={() => zoomAt(view.scale / 1.4)} />
       <span className="image-zoom-level"><span className="sr-only">缩放比例 </span>{natural ? `${Math.round(actual * 100)}%` : "—"}</span>
@@ -290,6 +318,7 @@ export function ImageViewer({ match, url: source, name, heic = false, poster, po
     </div>
     <span className="image-tool-divider" aria-hidden="true" />
     <ToolButton icon="rotate" label="旋转（R）" onClick={() => { setRotation(value => value + 90); setView(FIT); }} />
+    {compareTool}
     {dockActions}
     {/* 独立工具栏标明当前队列中的位置。网页端仍由预览底栏显示计数。 */}
     {!tools && nav && nav.count > 1 && (!stripScrollable || (dockActions && strip && strip.items[nav.index]?.key === strip.current)) &&
@@ -298,7 +327,7 @@ export function ImageViewer({ match, url: source, name, heic = false, poster, po
   const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale}) rotate(${rotation}deg)`;
   const sized = display ? { width: display.width, height: display.height } : undefined;
   const showStrip = stripScrollable;
-  return <div ref={root} className={`image-viewer${idle && !dragging ? " is-idle" : ""}${loaded ? " is-loaded" : ""}${warm ? " is-warm" : ""}${poster ? " has-poster" : ""}${view.scale > 1 ? " is-zoomed" : ""}${dragging ? " is-dragging" : ""}`}
+  return <div ref={root} className={`image-viewer${idle && !dragging ? " is-idle" : ""}${loaded ? " is-loaded" : ""}${warm ? " is-warm" : ""}${poster ? " has-poster" : ""}${view.scale > 1 ? " is-zoomed" : ""}${dragging ? " is-dragging" : ""}${other ? " is-comparing" : ""}`}
     onPointerMove={wake}>
     <div className="image-backdrop" aria-hidden="true">{backdrops.map(snapshot => <div key={snapshot} className="image-backdrop-layer" style={{ backgroundImage: `url("${snapshot}")` } as CSSProperties} />)}</div>
     <div ref={canvas} className="image-canvas" aria-busy={!loaded} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}
@@ -320,10 +349,13 @@ export function ImageViewer({ match, url: source, name, heic = false, poster, po
         <button type="button" className="image-arrow is-next" aria-label="下一张（→）" title="下一张（→）" onClick={nav.onNext}><Icon name="chevronRight" size={22} /></button>
       </>}
     </div>
+    {other && strip?.url && <div className="image-compare-host" style={{ bottom: dockHeight }}>
+      <ImageCompare sides={[{ key: strip.current, url, name }, { key: other.key, url: strip.url(other), name: other.key.slice(other.key.lastIndexOf("/") + 1) }]}
+        controls={compareControls} onView={setCompareScale} onExit={() => setComparing(null)} onStep={direction => compareWith(other.key, direction)} /></div>}
     {tools ? createPortal(toolbar, tools.target) : null}
-    <div className={`image-dock${showStrip ? " has-strip" : ""}${tools ? " is-strip-only" : ""}`}>
+    <div ref={dock} className={`image-dock${showStrip ? " has-strip" : ""}${tools ? " is-strip-only" : ""}`}>
       {!tools && toolbar}
-      {showStrip && strip && <ImageStrip strip={strip} ready={loaded} />}
+      {showStrip && strip && <ImageStrip strip={other ? { ...strip, current: other.key, onSelect: file => { if (file.key !== strip.current) setComparing(file.key); } } : strip} ready={loaded} />}
     </div>
   </div>;
 }

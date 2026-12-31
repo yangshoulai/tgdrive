@@ -83,6 +83,7 @@
 :root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > .preview-meta-dimensions { order: 1; }
 :root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > .preview-meta-date { display: none; }
 :root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > .preview-meta-public { order: 3; color: var(--public); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > .preview-meta-dirty { order: 4; color: var(--warning); }
 :root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > .preview-meta-public svg { color: var(--public); }
 :root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > span + span::before { margin: 0 4px; color: var(--ink-3); }
 /* 本类型工具在操作按钮之前，中间一条 1px 细线。 */
@@ -148,7 +149,15 @@
 :root[data-shell] .preview-table-body .preview-table-row, :root[data-shell] .preview-table-row > span { border-color: var(--rule-soft); }
 :root[data-shell] .preview-tree-scroll { padding-block: 6px; }
 :root[data-shell] .preview-tree-row { padding-left: 8px; }
-:root[data-shell] .preview-archive-list { padding: 6px 12px 24px; }
+:root[data-shell] .preview-archive-list { padding: 6px 12px 16px; }
+:root[data-shell] .preview-archive-tree { border-color: var(--rule-soft); background: var(--bg-sub); }
+:root[data-shell] .preview-archive-folder.is-current { background: var(--accent-soft); color: var(--accent-text); }
+:root[data-shell] .preview-archive-status { padding-inline: var(--panel-gutter); border-color: var(--rule-soft); }
+:root[data-shell] .preview-transcript :is(.preview-transcript-time, .preview-transcript-more) { color: var(--ink-3); }
+:root[data-shell] .preview-transcript .is-second { color: var(--ink-2); }
+:root[data-shell] .preview-transcript-follow { border-color: var(--line); background: var(--bg-raised); color: var(--ink); }
+/* 长文章按阅读行宽居中，日志与代码仍铺满。 */
+:root[data-shell] .preview-text.is-prose .cm-line { max-width: 88ch; }
 :root[data-shell] .preview-archive-row { min-height: 38px; }
 /* 正文里的表格与代码块：浅底细线，不做斑马纹。 */
 :root[data-shell] .md :is(th, tbody tr:nth-child(even)) { background: transparent; }
@@ -842,7 +851,8 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
 :root[data-shell] .preview-modal-video .preview-stage.is-playlist-open .art-subtitle {
   bottom: calc(var(--video-controls-height) + 4px);
 }
-:root[data-shell] .preview-modal-video .preview-stage.is-playlist-open .art-subtitle {
+:root[data-shell] .preview-modal-video .preview-stage:has(> .preview-transcript) .art-subtitle { bottom: calc(var(--video-controls-height) + 4px); }
+:root[data-shell] .preview-modal-video .preview-stage:is(.is-playlist-open, :has(> .preview-transcript)) .art-subtitle {
   width: calc(100% - var(--video-queue-width) - var(--video-queue-inset));
 }
 @container preview-window (max-width: 560px) {

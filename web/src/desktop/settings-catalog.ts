@@ -3,26 +3,32 @@ import { type IconName } from "../ui";
 import { assistantFolders, biometricLabel, biometricLogin, folderSync, smartIndex, type AppSettings } from "./native";
 
 export const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; icon: IconName }[] }[] = [
-  { label: "这台电脑", items: [
+  { label: "应用", items: [
     { key: "general", label: "通用", icon: "settings" },
     { key: "appearance", label: "外观", icon: "palette" },
     { key: "notifications", label: "通知", icon: "bell" },
-    ...(assistantFolders ? [{ key: "assistant", label: "文件助手", icon: "sparkle" as const }] : []),
-    ...(smartIndex ? [{key:"index", label:"智能索引",icon:"search" as const}] : []),
+  ] },
+  { label: "文件与传输", items: [
     ...(folderSync ? [{ key: "sync", label: "文件夹同步", icon: "refresh" as const }] : []),
     { key: "storage", label: "本机存储", icon: "hardDrive" },
     { key: "transfers", label: "下载与传输", icon: "download" },
+    { key: "image-host", label: "文件外链", icon: "link" as const },
+  ] },
+  ...(smartIndex || assistantFolders ? [{ label: "搜索与助手", items: [
+    ...(smartIndex ? [{ key: "index", label: "智能索引", icon: "search" as const }] : []),
+    ...(assistantFolders ? [{ key: "assistant", label: "文件助手", icon: "sparkle" as const }] : []),
+  ] }] : []),
+  { label: "连接", items: [
     { key: "network", label: "服务器连接", icon: "server" },
     { key: "proxy", label: "网络代理", icon: "globe" },
     { key: "platforms", label: "平台账号", icon: "at" },
-    { key: "image-host", label: "文件外链", icon: "link" as const },
   ] },
   { label: "Tessera 账号", items: [
     { key: "account", label: "账号", icon: "user" },
     { key: "keys", label: "访问密钥", icon: "key" },
     { key: "private", label: "私密空间", icon: "lock" },
   ] },
-  { label: "应用", items: [{ key: "performance", label: "性能与诊断", icon: "pulse" as const }, { key: "advanced", label: "帮助与关于", icon: "info" }] },
+  { label: "支持", items: [{ key: "performance", label: "性能与诊断", icon: "pulse" as const }, { key: "advanced", label: "帮助与关于", icon: "info" }] },
 ];
 
 export const SECTIONS = SETTINGS_GROUPS.flatMap(group => group.items);

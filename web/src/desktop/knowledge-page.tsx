@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { baseName, parentPath } from "../files";
-import { LoadingState, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, Notice, SearchInput, formatBytes, formatFileDate, toast } from "../ui";
+import { LoadingState, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, Notice, SearchInput, Segmented, formatBytes, formatFileDate, toast } from "../ui";
 import { IndexContext, type ContextTarget } from "./index-context";
 import { FolderPicker } from "../user/folders";
 import { usePreview } from "../user/preview-host";
@@ -318,7 +318,10 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
   const [choice,setChoice] = useState(initialFilter ?? "");
   const [query, setQuery] = useState(""), [items, setItems] = useState<Passage[]>(), [failure, setFailure] = useState(""), [loading, setLoading] = useState(false);
   const [working, setWorking] = useState(false);
-  const generation = useRef(0), text = query.trim();
+  // 「问助手」模式：输入的是问题，回车交给文件助手，不触发查找。
+  const [asking, setAsking] = useState(false), [question, setQuestion] = useState("");
+  const askable = online && base.access !== "off" && covered(base) > 0 && !!question.trim();
+  const generation = useRef(0), text = asking ? "" : query.trim();
   const [selected,setSelected]=useState<Passage[]>([]), [context,setContext]=useState<{source:Passage;target:ContextTarget}>();
   const [exact,setExact]=useState(false),[more,setMore]=useState(false),[fallback,setFallback]=useState(false);
   const selection:Selection={
@@ -405,7 +408,17 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
         {list.busy && <span className="kb-busy"><i className="spinner" aria-hidden="true" />正在分析</span>}</div>
       {notes.length > 0 && <p>{notes}</p>}
     </div>
-    <SearchInput value={query} label={`在「${name}」里查找`} placeholder={meaning?.ready ? "输入关键词或一句话，查找正文和文件名" : "输入关键词，查找正文和文件名"} onChange={value => { setRelated(undefined); setQuery(value); }} onClear={() => setQuery("")} onSubmit={() => void search()} />
+    <div className="kb-find">
+      {/* 查原文在本机完成；提问会把相关片段交给模型，先写明范围再输入。 */}
+      <Segmented label="查找方式" value={asking ? "ask" : "find"} onChange={value=>{ setAsking(value==="ask"); if (value==="ask") setRelated(undefined); }} showLabels options={[{value:"find",label:"查原文"},{value:"ask",label:"问助手"}]}/>
+      {asking ? <SearchInput value={question} label={`就「${name}」提问`} placeholder={base.access==="off" ? "这个知识库不允许助手使用" : "输入问题，助手根据库内原文回答"} onChange={setQuestion} onClear={()=>setQuestion("")}
+          onSubmit={()=>{ if (askable) { onAsk(question.trim()); setQuestion(""); } }}/>
+        : <SearchInput value={query} label={`在「${name}」里查找`} placeholder={meaning?.ready ? "输入关键词或一句话，查找正文和文件名" : "输入关键词，查找正文和文件名"} onChange={value => { setRelated(undefined); setQuery(value); }} onClear={() => setQuery("")} onSubmit={() => void search()} />}
+      {asking && <Button variant="primary" disabled={!askable} onClick={()=>{ onAsk(question.trim()); setQuestion(""); }}>填入助手</Button>}
+    </div>
+    {asking && <p className="kb-scope">{base.access==="off" ? <>这个知识库设为不允许助手使用。<button type="button" className="kb-link" onClick={()=>onEdit()}>更改授权</button></>
+      : !done ? "还没有可查找的正文，分析完成后才能根据原文回答。"
+      : <>问题会填入文件助手，由你确认后发送。助手只查找这个知识库里 {done.toLocaleString()} 份有正文的资料{count(base)>done ? `，另外 ${(count(base)-done).toLocaleString()} 份读不到内容` : ""}。查到的片段会发送给所选的模型服务，回答里的引用可以点开原文。{base.access==="ask" ? "每个对话先确认一次。" : ""}</>}</p>}
     {Array.from(text).length===1 && <p className="kb-muted" role="status">再输入一个字即可查找。下方仍是文件列表。</p>}
     {(Array.from(text).length>=2) && <div className="kb-query-actions">
       {items && <span role="status">{loading ? "正在查找…" : more ? "前 30 处匹配" : `${items.length} 处匹配`}</span>}

@@ -2,6 +2,7 @@
  * 在沉浸式预览窗口里（PreviewToolsContext 提供头部插槽）：工具移到浮动头部，Markdown／纯文本放在居中的纸张上，
  * 代码与 Markdown 源码用通栏深色编辑器，行数与截断提示浮在底部；Markdown 预览提供标题目录抽屉。
  * 没有插槽时（分享页等内嵌场景）保持原来的工具栏布局。 */
+import { readTextPosition, writeTextPosition } from "./text-position";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadTextEngine } from "./preview-runtime";
@@ -69,8 +70,8 @@ function loadRemoteImages(root: HTMLElement) {
   }
 }
 
-export function TextPreview({ initialLine, content, name, code = false, downloadUrl, resolveImage, onError, edit }: {
-  initialLine?: number; content: PreviewText; name: string; code?: boolean; downloadUrl: string; resolveImage?: (src: string) => string | null; onError: (reason: unknown) => void; edit?: TextEdit;
+export function TextPreview({ initialLine, positionKey = null, remember = true, content, name, code = false, downloadUrl, resolveImage, onError, edit }: {
+  initialLine?: number; /** 按内容版本记住读到的位置；remember 为假时只记在本页内存里（私密文件）。 */ positionKey?: string | null; remember?: boolean; content: PreviewText; name: string; code?: boolean; downloadUrl: string; resolveImage?: (src: string) => string | null; onError: (reason: unknown) => void; edit?: TextEdit;
 }) {
   // 有专门视图的文本（Markdown、CSV、JSON／YAML、Notebook）默认打开视图，其余直接显示源码。
   const view = textViewOf(name);
@@ -113,6 +114,8 @@ export function TextPreview({ initialLine, content, name, code = false, download
     }
     return count;
   }, [content.text]);
+  // 没有代码结构的长文章限制行宽，日志与代码仍铺满。
+  const prose = !code && /\.(txt|text|srt|vtt|lrc|md|markdown)$/i.test(name) && mode === "source";
   const compact = content.text.length <= 1200 && lineCount <= 8;
   useEffect(() => {
     let cancelled = false;
@@ -127,8 +130,11 @@ export function TextPreview({ initialLine, content, name, code = false, download
       } else {
         editor.current = engine.createTextView(host.current, draft.current, name, {
           onChange: () => { if (editingRef.current) setDirty(true); }, onSave: () => void saveRef.current(false),
+          onTopLine: line => writeTextPosition(positionKey, remember, { line }),
         });
+        const last = readTextPosition(positionKey, remember).line;
         if (initialLine) editor.current.reveal(initialLine);
+        else if (last && last > 1 && !editingRef.current) editor.current.restore(last);
         if (editingRef.current) editor.current.setEditable(true);
       }
       setReady(true);
@@ -202,6 +208,7 @@ export function TextPreview({ initialLine, content, name, code = false, download
       if (key === "e" && edit && !editBlocked && !editingRef.current) { event.preventDefault(); if (!event.repeat) startEditing(); }
       else if (key === "t" && view) { event.preventDefault(); if (!event.repeat) setMode(value => value === "render" ? "source" : "render"); }
       else if (key === "o" && mode === "render" && headings.length) { event.preventDefault(); if (!event.repeat) { if (outline) closeOutline(); else setOutline(true); } }
+      else if (key === "g" && mode === "source" && ready) { event.preventDefault(); if (!event.repeat) editor.current?.gotoLine(); }
       else if (key === "w" && mode === "source") { event.preventDefault(); if (!event.repeat) setWrapping(value => !value); }
     };
     document.addEventListener("keydown", handle);
@@ -234,6 +241,23 @@ export function TextPreview({ initialLine, content, name, code = false, download
     return () => document.removeEventListener("pointerdown", outside);
   }, [outline]);
 
+  // Markdown 排版视图按滚动比例恢复与记录阅读位置。
+  useEffect(() => {
+    const node = host.current;
+    if (!ready || mode !== "render" || structured || !node || !positionKey) return;
+    const scroller = scrollParent(node);
+    if (scroller === document.documentElement) return;
+    const ratio = readTextPosition(positionKey, remember).ratio;
+    if (ratio) scroller.scrollTop = ratio * (scroller.scrollHeight - scroller.clientHeight);
+    let timer = 0;
+    const update = () => { window.clearTimeout(timer); timer = window.setTimeout(() => {
+      const room = scroller.scrollHeight - scroller.clientHeight;
+      if (room > 0) writeTextPosition(positionKey, remember, { ratio: Math.round(scroller.scrollTop / room * 10000) / 10000 });
+    }, 250); };
+    scroller.addEventListener("scroll", update, { passive: true });
+    return () => { window.clearTimeout(timer); scroller.removeEventListener("scroll", update); };
+  }, [ready, mode, structured, positionKey, remember]);
+
   // 目录跟随滚动：当前标题是最后一个越过阅读区顶部的标题；滚到底时是最后一个标题。
   useEffect(() => {
     const node = host.current;
@@ -262,6 +286,7 @@ export function TextPreview({ initialLine, content, name, code = false, download
     const items: MenuItem[] = [];
     if (mode === "source") items.push(
       { label: "查找", icon: "search", shortcut: "Mod+F", disabled: !ready, onSelect: () => editor.current?.search() },
+      { label: "跳转到行", icon: "list", shortcut: "G", disabled: !ready, onSelect: () => editor.current?.gotoLine() },
       { label: "自动换行", icon: "wrap", shortcut: "W", checked: wrapping, onSelect: () => setWrapping(value => !value) },
     );
     items.push({ label: content.truncated ? "复制已加载的预览内容" : "复制全部内容", icon: "copy", disabled: !ready && mode === "source", onSelect: copy });
@@ -279,6 +304,7 @@ export function TextPreview({ initialLine, content, name, code = false, download
     {markdown && mode === "render" && headings.length > 0 && <IconButton icon="list" label="目录" shortcut="O" size="sm" className="playlist-toggle" active={outline} onClick={() => setOutline(value => !value)} />}
     {!compactTools && mode === "source" && <>
       <IconButton icon="search" label="查找" shortcut="Mod+F" size="sm" disabled={!ready} onClick={() => editor.current?.search()} />
+      <IconButton icon="list" label="跳转到行" shortcut="G" size="sm" disabled={!ready} onClick={() => editor.current?.gotoLine()} />
       <IconButton icon="wrap" label={wrapping ? "关闭自动换行" : "自动换行"} shortcut="W" size="sm" active={wrapping} onClick={() => setWrapping(value => !value)} />
     </>}
     {!compactTools && <IconButton icon="copy" label={content.truncated ? "复制已加载的预览内容" : "复制全部内容"} size="sm" disabled={!ready && mode === "source"} onClick={copy} />}
@@ -301,7 +327,7 @@ export function TextPreview({ initialLine, content, name, code = false, download
     : mode === "source" && ready ? (content.text.length ? `${lineCount.toLocaleString()} 行` : "文件内容为空") : null;
   const truncated = content.truncated && <span>仅显示前 {formatBytes(TEXT_PREVIEW_LIMIT)}{content.total ? `（共 ${formatBytes(content.total)}）` : ""}，<a href={downloadUrl}>下载完整文件</a></span>;
 
-  return <div className={`preview-text${editing ? " is-editing" : ""}${compact ? " is-compact" : ""}${markdown && mode === "source" ? " is-markdown-source" : ""}${structured ? ` is-view-${view}` : ""}${content.truncated ? " is-truncated" : ""}${immersive ? paper ? " is-paper" : structured ? " is-panel" : " is-code" : ""}`}>
+  return <div className={`preview-text${editing ? " is-editing" : ""}${compact ? " is-compact" : ""}${prose ? " is-prose" : ""}${markdown && mode === "source" ? " is-markdown-source" : ""}${structured ? ` is-view-${view}` : ""}${content.truncated ? " is-truncated" : ""}${immersive ? paper ? " is-paper" : structured ? " is-panel" : " is-code" : ""}`}>
     {tools ? createPortal(toolbar, tools.target) : toolbar}
     {!ready && <div className="preview-engine-loading" role="status"><span className="spinner" />正在准备预览…</div>}
     {conflict && <div className="preview-edit-conflict" role="alert">

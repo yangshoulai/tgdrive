@@ -23,6 +23,8 @@ const CONFLICT_HINTS: Record<api.ArchiveConflict, string> = {
 /** 一次最多显示的行数：展开很大的文件夹时其余行用「再显示」继续，避免一次挂载几万行。 */
 const TREE_PAGE = 500;
 
+const CLASH_RESULT: Record<api.ArchiveConflict, string> = { rename: "，解出的文件会自动改名", skip: "，这些文件不会解出", overwrite: "，已有文件会被替换" };
+
 /** 选择要解压的文件：按目录展开的树（文件夹的复选框选中其中全部文件，部分选中显示半选），可搜索文件名。 */
 function ArchiveTree({ entries, selected, onChange, disabled }: { entries: api.ArchiveEntry[]; selected: Set<string>; onChange: (next: Set<string>) => void; disabled?: boolean }) {
   const files = useMemo(() => archiveFiles(entries), [entries]);
@@ -165,6 +167,9 @@ export function ExtractDialog({ file, picks, volumes, restart, onClose, onOpenFo
   const need = info?.total_bytes == null ? null : partial ? selectedBytes
     : Math.max(0, info.total_bytes - (conflict === "skip" || conflict === "overwrite" ? info.conflict_bytes ?? 0 : 0));
   const short = !(restart && partial && conflict !== "rename") && need !== null && info?.room != null && need > info.room;
+  // 保存位置已有同名文件的条目；只解压一部分时只算所选的。
+  const clashes = useMemo(() => (info?.conflict_names ?? []).filter(item => !listing || selected.has(item)), [info?.conflict_names, listing, selected]);
+  const clashCount = partial ? clashes.length : info?.conflicts ?? 0;
   const selectionPending = selectionRequired && (!info?.listable || !listing || !selected.size);
   const optionalPassword = usesDecoder(info?.format);
   const needsPassword = listing ? listing.some(entry => entry.encrypted && !entry.dir && selected.has(entry.name)) : Boolean(info?.encrypted);
@@ -267,7 +272,12 @@ export function ExtractDialog({ file, picks, volumes, restart, onClose, onOpenFo
           ]} />
         </Field>
         {place === "other" && <div className="extract-picker"><FolderPicker value={other} onChange={setOther} onReady={setOtherReady} /></div>}
-        <p className="muted extract-destination">保存到 {api.privatePathLabel(destination) || rootLabel()}{info.listable && info.conflicts && !partial ? `，其中 ${info.conflicts} 个文件已存在` : ""}{partial ? "，保留压缩包里的目录结构" : ""}</p>
+        <p className="muted extract-destination">保存到 {api.privatePathLabel(destination) || rootLabel()}{partial ? "，保留压缩包里的目录结构" : ""}</p>
+        {info.listable && clashCount > 0 && <div className="extract-clashes" role="status">
+          <p><Icon name="alert" size={16} /><span><strong>{clashCount.toLocaleString()} 个文件与保存位置的文件同名</strong>{CLASH_RESULT[conflict]}</span></p>
+          {clashes.length > 0 && <details><summary>查看同名文件</summary>
+            <ul>{clashes.slice(0, 200).map(item => <li key={item} title={item}>{item}</li>)}{clashCount > 200 && <li className="muted">还有 {(clashCount - 200).toLocaleString()} 个</li>}</ul></details>}
+        </div>}
         <Field label="同名文件" hint={CONFLICT_HINTS[conflict]}>
           <Segmented label="同名文件" value={conflict} onChange={setConflict} showLabels options={CONFLICTS} />
         </Field>

@@ -77,8 +77,8 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     item.tooltip = `${rate}×`;
     for (const option of item.selector ?? []) { option.default = false; option.$item?.classList.remove("art-current"); }
   });
-  // 右键菜单只留有用的项：播放器版本链接与「关闭」（点别处即可收起）不显示。
-  for (const name of ["version", "close"]) player.contextmenu.remove(name);
+  // 右键菜单只留有用的项：播放器版本链接与「关闭」（点别处即可收起）不显示。触屏设备上 ArtPlayer 不建右键菜单，删除不存在的项会抛错，整个播放器都打不开。
+  for (const name of ["version", "close"]) if (player.contextmenu[name]) player.contextmenu.remove(name);
   // ArtPlayer 一开始播放就隐藏封面，但网络慢时画面要过一会儿才到：封面留到第一帧解码出来再隐藏，加载期间不是一片空白。
   const posterLayer = player.template.$poster as HTMLElement;
   player.on("video:play", () => { if (player.video.readyState < 2 && player.poster) posterLayer.style.display = ""; });

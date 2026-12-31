@@ -26,16 +26,17 @@ html[data-shell] #root { height: 100%; }
 .dk-status { grid-area: 3 / 2; display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 calc(var(--panel-inset) + 14px) 0 14px; color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .dk-status > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-status-end { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 16px; margin-left: auto; }
-.dk-resource-status { display: inline-flex; align-items: baseline; gap: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dk-resource-status > span { text-align: end; min-width: 9ch; }
-.dk-resource-status > span + span { min-width: 13ch; }
-/* 传输速度：数字等宽、固定最小宽度，每秒更新时不左右跳动。 */
-.dk-status button.dk-transfer-speed { gap: 10px; white-space: nowrap; }
-.dk-transfer-speed > span { display: inline-flex; align-items: center; gap: 3px; min-width: 11ch; justify-content: flex-end; }
+/* 图标与文字相距 4px，关联的数据相距 8px，组与组相距 16px（按钮自己的 6px 内边距由负外边距抵消）。
+   数值按常见长度留最小宽度，空位在数值右侧、留在组内；整组从右往左排，右端的入口不随网速移动。 */
+.dk-status :is(.dk-transfer-speed, .dk-resource-status) { gap: 8px; white-space: nowrap; }
+.dk-status :is(.dk-transfer-speed, .dk-resource-status) > span { display: inline-flex; align-items: center; gap: 4px; }
+.dk-status :is(.dk-transfer-speed, .dk-resource-status) b { display: inline-block; min-width: 6.5ch; font-weight: inherit; text-align: start; }
+.dk-status .dk-resource-status b.is-cpu { min-width: 4ch; }
+.dk-status .dk-resource-status b.is-memory { min-width: 0; }
+.dk-status .dk-store-status { gap: 4px; }
 @media (max-width: 1000px) {
-  .dk-status-end, .dk-resource-status { gap: 8px; }
-  .dk-transfer-speed > span { min-width: 0; }
-  .dk-resource-status > span, .dk-resource-status > span + span { min-width: 0; }
+  .dk-status-end { gap: 12px; }
+  .dk-status :is(.dk-transfer-speed, .dk-resource-status) b { min-width: 0; }
 }
 .dk-status button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 6px; margin: 0 -6px; border: 0; border-radius: var(--r-xs); background: none; color: inherit; font: inherit; cursor: default; }
 .dk-status button:hover { background: var(--chrome-hover); color: var(--ink); }
@@ -124,8 +125,8 @@ html[data-shell] .dk-nav:hover::-webkit-scrollbar-thumb { background-color: colo
 @keyframes dk-pop-in { from { opacity: 0; transform: translateY(6px); } }
 .dk-space-panel.is-rail { --space-offset: 60px; }
 
-/* 网络活动：从状态栏的速度打开，与「已用空间」同一套浮层表面，右边与入口对齐、贴在状态栏上方。 */
-.dk-status button.dk-transfer-speed[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
+/* 状态栏入口的浮层（status-panel.tsx：网络活动、CPU 与内存、本机占用），与「已用空间」同一套表面，右边与入口对齐、贴在状态栏上方。 */
+.dk-status button[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .dk-net-panel {
   position: fixed; z-index: var(--z-menu); bottom: calc(var(--status-height) + 6px);
   width: min(320px, 100vw - 16px); max-height: calc(100dvh - var(--toolbar-height) - var(--status-height) - 24px); overflow-y: auto;
@@ -146,6 +147,17 @@ html[data-shell] .dk-nav:hover::-webkit-scrollbar-thumb { background-color: colo
 .dk-net-name { display: grid; min-width: 0; line-height: 1.3; }
 .dk-net-name small { color: var(--ink-3); font-size: var(--t-xs); }
 .dk-net-rate { display: inline-flex; gap: 10px; font-size: var(--t-xs); color: var(--ink-2); white-space: nowrap; }
+.dk-net-list.is-plain { gap: 6px; }
+.dk-net-list.is-plain li { grid-template-columns: minmax(0, 1fr) auto; min-height: 24px; }
+.dk-net-list.is-plain:has(.dk-store-label) { gap: 10px; }
+.dk-store-label + small { padding-inline-start: 14px; }
+.dk-net-list.is-plain strong { font-weight: 500; }
+.dk-net-empty.is-failed { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--danger); }
+.dk-store-total { display: flex; align-items: baseline; gap: 6px; color: var(--ink-3); }
+.dk-store-total strong { color: var(--ink); font-size: var(--t-xl); font-weight: 600; }
+.dk-store-label i { display: inline-block; width: 8px; height: 8px; margin-inline-end: 6px; border-radius: 50%; }
+.dk-store-label .is-pinned { background: var(--accent-fill); }
+.dk-store-label .is-available { background: var(--ink-3); }
 .dk-net-empty { margin: 0; color: var(--ink-3); font-size: var(--t-xs); }
 .dk-net-panel footer { display: flex; justify-content: flex-end; padding-top: 8px; border-top: 1px solid var(--line); }
 .dk-space-panel header, .dk-space-message { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -355,19 +367,19 @@ html[data-shell] .is-sidebar-collapsed .dk-nav { overflow-y: auto; scrollbar-wid
 @media (prefers-reduced-motion: reduce) { .dk-nav-items, .dk-nav-toggle > svg { transition: none; } }
 
 /* 应用内存明细只在打开时采样，进程与页面资源分开列出。 */
-.dk-status button.dk-resource-status { gap: 12px; }
 .dk-memory-summary, .dk-memory-row { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
 .dk-memory-summary strong { font-size: var(--t-xl); }
-.dk-memory-summary span, .dk-memory-note, .dk-memory-resources span { font-size: var(--t-sm); color: var(--ink-3); }
+.dk-memory-summary span, .dk-memory-note { font-size: var(--t-sm); color: var(--ink-3); }
 .dk-memory-rows { display: grid; gap: 9px; }
 .dk-memory-row > span:first-child { width: 35%; overflow-wrap: anywhere; }
 .dk-memory-row small { margin-left: 7px; font-size: var(--t-xs); color: var(--ink-3); }
 .dk-memory-row > span:last-child { min-width: 9ch; text-align: end; }
 .dk-memory-row > i { flex: 1; height: 4px; overflow: hidden; background: var(--bg-muted); border-radius: var(--r-pill); }
 .dk-memory-row > i > i { display: block; height: 100%; border-radius: inherit; background: var(--accent-fill); }
-.dk-memory h3 { font-size: var(--t-md); font-weight: 600; margin: 0 0 9px; }
-.dk-memory-resources { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-.dk-memory-resources strong { display: block; margin-top: 4px; font-weight: 550; font-variant-numeric: tabular-nums; }
+.dk-memory-cpu { display: flex; justify-content: space-between; }
+.dk-memory-cpu strong { font-weight: 550; }
+.dk-memory-release { display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: var(--t-xs); }
+.dk-memory-release .btn { flex: none; }
 .dk-memory-note p { margin: 0 0 5px; line-height: 1.5; }
 .dk-memory-note [role="status"]:not(:empty) { margin-top: 9px; color: var(--accent); }
 

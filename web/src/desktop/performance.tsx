@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { MemoryPanel, processNames } from "./resource-status";
+import { MemoryDialog, processNames } from "./resource-status";
 import { Icon, formatBytes, toast } from "../ui";
 import { appSettings, type MemoryDetails, type PerformanceSample } from "./native";
 
@@ -109,7 +109,7 @@ export function PerformanceSection() {
     } catch { toast.error("暂时无法读取内存明细，请稍后重试"); }
   };
   return <div className="dk-performance">
-    {memory && <MemoryPanel data={memory} refresh={setMemory} close={() => setMemory(null)} workspace={false} />}
+    {memory && <MemoryDialog data={memory} refresh={setMemory} close={() => setMemory(null)} />}
     <div className="dk-perf-status" role="status">{failed ? "读取失败，正在重试…" : sample ? "每 3 秒更新 · 仅在本机统计" : "正在读取运行状态…"}</div>
     {sample && reads && <>
       <div className="dk-settings-group dk-perf-metrics">

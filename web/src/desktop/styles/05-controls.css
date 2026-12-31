@@ -121,7 +121,7 @@ html[data-shell] input[type="range"] { accent-color: var(--accent-fill); }
 }
 
 .tabs { gap: 2px; margin-bottom: 18px; border-bottom: 1px solid var(--line); overflow-y: hidden; }
-html[data-shell] .tabs { scrollbar-width: none; }
+html[data-shell] :is(.tabs, .continue-strip ul) { scrollbar-width: none; }
 .tabs button, .tabs a { color: var(--ink-3); font-size: var(--t-md); font-weight: 500; }
 .tabs [aria-selected="true"], .tabs .is-active { color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
 .tabs .tab.is-active::after { content: none; }
@@ -192,11 +192,13 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   .dk-file-menu .menu-item.has-divider::before { top: -4px; }
 }
 
-/* 桌面提示避开状态栏和底部播放器。保留全部可操作项，长错误允许展开阅读。 */
+/* 桌面提示避开状态栏、底部播放器和文件助手：助手打开时移到它的左侧，不盖住输入区。保留全部可操作项，长错误允许展开阅读。 */
 .toaster {
   --toast-offset: 5px;
-  top: auto; bottom: calc(var(--status-height) + 6px); inset-inline-end: 10px;
-  width: min(380px, calc(100vw - 20px)); max-height: min(55dvh, 408px);
+  /* 助手占用值含 32px 预留，面板实际距窗口右边 10px 加内容面板右边距。助手拉得很宽时提示至少留 260px。 */
+  --toast-right: clamp(10px, calc(var(--assistant-occupied, 0px) - 10px), calc(100vw - 280px));
+  top: auto; bottom: calc(var(--status-height) + 6px); inset-inline-end: var(--toast-right);
+  width: min(380px, calc(100vw - var(--toast-right) - 10px)); max-height: min(55dvh, 408px);
 }
 .toast { min-height: 44px; font-size: var(--t-md); }
 .toast-message { color: var(--ink); font-size: inherit; line-height: var(--leading); }

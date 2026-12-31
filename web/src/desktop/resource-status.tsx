@@ -1,8 +1,7 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { memo, useEffect, useRef, useState } from "react";
 import { releaseThumbnailMemory } from "../files";
-import { Button, Icon, IconButton, Modal, formatBytes, type IconName } from "../ui";
-import { useFadeOutRef } from "../overlay-leave";
+import { Button, Icon, Modal, formatBytes, type IconName } from "../ui";
+import { StatusPanel } from "./status-panel";
 import { coverMemoryBytes, releaseCoverMemory } from "./cover-cache";
 import { appSettings, transfers, type AppSettings, type MemoryDetails, type ResourceUsage, type TrafficItem, type TrafficUse } from "./native";
 
@@ -24,8 +23,8 @@ export function releaseWorkspaceMemory() {
   releaseThumbnailMemory();
 }
 
-/** workspace=false：在设置窗口打开，不显示只属于主窗口的资源缓存，主窗口的清理交给主进程转发。 */
-export function MemoryPanel({ data, refresh, close, workspace = true }: { data: MemoryDetails; refresh: (value: MemoryDetails) => void; close: () => void; workspace?: boolean }) {
+/** 「释放空闲内存」：workspace 为真时同时清理主窗口自己的缓存，设置窗口里由主进程转发。 */
+function useMemoryRelease(data: MemoryDetails, refresh: (value: MemoryDetails) => void, workspace: boolean) {
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -33,8 +32,6 @@ export function MemoryPanel({ data, refresh, close, workspace = true }: { data: 
   }, []);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
-  const { images, scripts, styles, other } = data.resources;
-  const resources = [["图片", images], ["脚本", scripts], ["样式与字体", styles], ["其他资源", other], ["目录封面（压缩）", coverMemoryBytes()]] as const;
   async function release() {
     if (busy || !appSettings) return;
     setBusy(true); setResult("");
@@ -53,29 +50,66 @@ export function MemoryPanel({ data, refresh, close, workspace = true }: { data: 
     } catch { setResult("未能完成内存释放，请稍后重试"); }
     finally { setBusy(false); }
   }
-  return <Modal className="dk-memory" title="内存占用" size="md" onClose={close}
-    footer={<><Button onClick={close}>关闭</Button><Button variant="primary" loading={busy} onClick={release}>{busy ? "正在释放" : "释放空闲内存"}</Button></>}>
-    <div className="dk-memory-summary"><strong>{memorySize(data.memoryBytes)}</strong><span>{data.rows.length} 个进程 · {data.idleCount} 个空闲窗口</span></div>
+  return { busy, result, release };
+}
+
+function MemoryRows({ data }: { data: MemoryDetails }) {
+  return <><div className="dk-memory-summary"><strong>{memorySize(data.memoryBytes)}</strong><span>{data.rows.length} 个进程 · {data.idleCount} 个空闲窗口</span></div>
     <div className="dk-memory-rows">{data.rows.map((row, index) => <div className="dk-memory-row" key={index}>
       <span>{row.kinds.map(kind => processNames[kind] ?? "其他进程").join("、")}{row.idle && <small>空闲</small>}</span>
       <i aria-hidden="true"><i style={{ width: `${100 * row.bytes / Math.max(1, data.memoryBytes)}%` }} /></i>
       <span>{memorySize(row.bytes)}</span>
-    </div>)}</div>
-    {workspace && <section><h3>主窗口资源缓存</h3>
-      <div className="dk-memory-resources">{resources.map(([label, value]) => <div key={label}><span>{label}</span><strong>{memorySize(value)}</strong></div>)}</div>
-    </section>}
+    </div>)}</div></>;
+}
+
+/** 设置窗口「性能与诊断」里的内存明细。 */
+export function MemoryDialog({ data, refresh, close }: { data: MemoryDetails; refresh: (value: MemoryDetails) => void; close: () => void }) {
+  const { busy, result, release } = useMemoryRelease(data, refresh, false);
+  return <Modal className="dk-memory" title="内存占用" size="md" onClose={close}
+    footer={<><Button onClick={close}>关闭</Button><Button variant="primary" loading={busy} onClick={release}>{busy ? "正在释放" : "释放空闲内存"}</Button></>}>
+    <MemoryRows data={data} />
     <div className="dk-memory-note">
-      <p>总量为各进程工作集之和，共享内存可能重复计入。{workspace && "资源明细仅覆盖部分内容，与进程占用有重叠。"}</p>
+      <p>总量为各进程工作集之和，共享内存可能重复计入。</p>
       <p>窗口关闭后空闲 3 分钟会自动释放。手动释放还会清理目录快照和闲置资源，并关闭空闲的本机识别模型，不影响播放、传输和正在进行的分析。</p>
       <div role="status">{result}</div>
     </div>
   </Modal>;
 }
 
+/** 状态栏「CPU 与内存」向上展开的摘要。 */
+function MemoryPanel({ data, cpu, trigger, refresh, retry, close }: { data: MemoryDetails | null; cpu?: number; trigger: React.RefObject<HTMLButtonElement>; refresh: (value: MemoryDetails) => void; retry?: () => void; close: () => void }) {
+  return <StatusPanel title="CPU 与内存" className="dk-memory" trigger={trigger} close={close}
+    footer={<button type="button" className="link-button" onClick={() => { close(); void appSettings?.open("performance"); }}>查看性能与诊断</button>}>
+    {data ? <MemorySummary data={data} cpu={cpu} refresh={refresh} />
+      : retry ? <PanelFailure retry={retry} /> : <p className="dk-net-empty" role="status">正在读取…</p>}
+  </StatusPanel>;
+}
+
+function MemorySummary({ data, cpu, refresh }: { data: MemoryDetails; cpu?: number; refresh: (value: MemoryDetails) => void }) {
+  const { busy, result, release } = useMemoryRelease(data, refresh, true);
+  const { images, scripts, styles, other } = data.resources;
+  const resources = [["图片", images], ["脚本", scripts], ["样式与字体", styles], ["其他资源", other], ["目录封面", coverMemoryBytes()]] as const;
+  return <>
+    {cpu !== undefined && <div className="dk-memory-cpu"><span>CPU</span><strong>{cpu.toFixed(1)}%</strong></div>}
+    <MemoryRows data={data} />
+    <section><h4>主窗口资源缓存</h4>
+      <ul className="dk-net-list is-plain">{resources.map(([label, value]) => <li key={label}><span>{label}</span><strong>{memorySize(value)}</strong></li>)}</ul></section>
+    <div className="dk-memory-release"><Button size="sm" loading={busy} onClick={release}>{busy ? "正在释放" : "释放空闲内存"}</Button>
+      <span role="status">{result || "不影响播放、传输和分析"}</span></div>
+  </>;
+}
+
+function PanelFailure({ retry }: { retry: () => void }) {
+  return <p className="dk-net-empty is-failed" role="alert">暂时读不到明细<button type="button" className="link-button" onClick={retry}>重试</button></p>;
+}
+
 /** 仅状态栏自己更新，明细关闭时不采集窗口用途和页面资源。 */
 export const ResourceStatus = memo(function ResourceStatus() {
   const [sample, setSample] = useState<ResourceUsage | MemoryDetails | null>(null);
   const [open, setOpen] = useState(false);
+  // 浮层打开后读取失败：保留上一次的数字和浮层，写明读不到并提供重试。
+  const [failed, setFailed] = useState(false), [attempt, setAttempt] = useState(0);
+  const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const show = () => setOpen(true);
     window.addEventListener("tessera:show-memory", show);
@@ -93,8 +127,9 @@ export const ResourceStatus = memo(function ResourceStatus() {
       const refresh = async () => {
         const value = await read().catch(() => null);
         if (current !== revision || !active) return;
-        setSample(value);
-        if (!value && open) setOpen(false);
+        // 打开着浮层时读取失败，保留上一次的数字和浮层。
+        if (value || !open) setSample(value);
+        setFailed(!value && open);
         timer = window.setTimeout(refresh, 3000);
       };
       void refresh();
@@ -114,13 +149,13 @@ export const ResourceStatus = memo(function ResourceStatus() {
       document.removeEventListener("visibilitychange", restart);
       window.clearTimeout(timer);
     };
-  }, [open]);
+  }, [open, attempt]);
   if (!sample) return null;
-  const summary = <><span>CPU {sample.cpu.toFixed(1)}%</span><span>内存 {memorySize(sample.memoryBytes)}</span></>;
-  
   return <>
-    <button type="button" className="dk-resource-status" title="查看内存明细及释放空闲内存" aria-haspopup="dialog" onClick={() => setOpen(true)}>{summary}</button>
-    {open && "rows" in sample && <MemoryPanel data={sample} refresh={next => setSample(current => current && "rows" in current ? next : current)} close={() => setOpen(false)} />}
+    <button ref={trigger} type="button" className="dk-resource-status" title="查看 CPU 与内存占用" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <span>CPU <b className="is-cpu">{sample.cpu.toFixed(1)}%</b></span><span>内存 <b className="is-memory">{memorySize(sample.memoryBytes)}</b></span></button>
+    {open && <MemoryPanel data={"rows" in sample && !failed ? sample : null} cpu={sample.cpu} trigger={trigger} retry={failed ? () => { setFailed(false); setAttempt(value => value + 1); } : undefined}
+      refresh={next => setSample(current => current && "rows" in current ? next : current)} close={() => setOpen(false)} />}
   </>;
 });
 
@@ -155,12 +190,12 @@ const USE_ORDER = Object.keys(USES) as TrafficUse[];
 export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: () => void }) {
   const [rates, setRates] = useState<Rates | null>(null);
   const [uses, setUses] = useState<TrafficItem[] | null>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false), [failed, setFailed] = useState(false);
   const opened = useRef(false);
   opened.current = open;
   const trigger = useRef<HTMLButtonElement>(null);
   const poke = useRef<() => void>();
-  useEffect(() => { if (open) poke.current?.(); }, [open]);
+  useEffect(() => { setFailed(false); if (open) poke.current?.(); }, [open]);
   useEffect(() => {
     const bridge = transfers;
     if (!bridge?.activity) return;
@@ -175,7 +210,7 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
       try {
         const value = await activity(true);
         if (!active) return;
-        failures = 0;
+        failures = 0; setFailed(false);
         const uploading = value.uploads > 0, downloading = value.downloads + value.fetches > 0;
         const working = value.traffic?.some(item => item.active > 0 && !QUIET_USES.has(item.category)) ?? true;
         const flow = (rate = 0) => working || rate >= QUIET_BYTES ? rate : 0;
@@ -200,8 +235,8 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
         }
       } catch {
         // 启动时账号还没确认、断网等情况主进程会拒绝读取（每次都会记一条日志）：隐藏并退避重试（10 秒起，最长 2 分钟），
-        // 不能就此停下，否则播放时的速度要等到下一次传输变化才会出现。
-        if (active) { setRates(null); setOpen(false); }
+        // 不能就此停下，否则播放时的速度要等到下一次传输变化才会出现。面板打开着时留在原处，写明读不到并提供重试。
+        if (active) { if (opened.current) setFailed(true); else setRates(null); }
         failures++;
         delay = Math.min(120_000, 10_000 * 2 ** (failures - 1));
       } finally { reading = false; }
@@ -220,19 +255,14 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
   }, []);
   if (!rates) return null;
   const label = [rates.upload !== null && `上传 ${rateText(rates.upload)}`, rates.download !== null && `下载 ${rateText(rates.download)}`].filter(Boolean).join("，");
-  // 用途统计还没读到时直接打开传输页。
-  const detailed = uses !== null;
   return <>
-    <button ref={trigger} type="button" className="dk-transfer-speed" aria-label={label}
-      title={detailed ? "查看正在使用网络的操作与任务" : "Tessera 当前的上传与下载速度（含播放和预览），点击查看传输"}
-      aria-haspopup={detailed ? "dialog" : undefined} aria-expanded={detailed ? open : undefined}
-      onClick={() => detailed ? setOpen(value => !value) : onOpen()}>
-      {rates.upload !== null && <span><Icon name="upload" size={12} />{rateText(rates.upload)}</span>}
-      {rates.download !== null && <span><Icon name="download" size={12} />{rateText(rates.download)}</span>}
+    <button ref={trigger} type="button" className="dk-transfer-speed" aria-label={label} title="查看正在使用网络的操作与任务"
+      aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      {rates.upload !== null && <span><Icon name="upload" size={12} /><b>{rateText(rates.upload)}</b></span>}
+      {rates.download !== null && <span><Icon name="download" size={12} /><b>{rateText(rates.download)}</b></span>}
     </button>
-    {open && detailed && <NetworkPanel uses={uses} rates={rates} trigger={trigger}
-      close={() => { setOpen(false); trigger.current?.focus({ preventScroll: true }); }}
-      openTransfers={() => { setOpen(false); onOpen(); }} />}
+    {open && <NetworkPanel uses={uses} rates={rates} trigger={trigger} retry={failed ? () => poke.current?.() : undefined}
+      close={() => setOpen(false)} openTransfers={() => { setOpen(false); onOpen(); }} />}
   </>;
 });
 
@@ -270,52 +300,23 @@ function useRunningTasks() {
 const TASK_ICONS: Record<RunningTask["kind"], IconName> = { upload: "upload", download: "download", fetch: "link" };
 const MAX_TASKS = 6;
 
-function NetworkPanel({ uses, rates, trigger, close, openTransfers }: {
-  uses: TrafficItem[]; rates: Rates; trigger: React.RefObject<HTMLButtonElement>; close: () => void; openTransfers: () => void;
+function NetworkPanel({ uses, rates, trigger, retry, close, openTransfers }: {
+  uses: TrafficItem[] | null; rates: Rates; trigger: React.RefObject<HTMLButtonElement>; /** 读取失败时提供。 */ retry?: () => void; close: () => void; openTransfers: () => void;
 }) {
-  const id = useId();
-  const panel = useRef<HTMLDivElement | null>(null);
-  const panelRef = useFadeOutRef(panel);
   const tasks = useRunningTasks();
-  const [right, setRight] = useState(12);
-  useLayoutEffect(() => {
-    // 右边与入口对齐，贴在状态栏上方。
-    const box = trigger.current?.getBoundingClientRect();
-    if (box) setRight(Math.max(8, window.innerWidth - box.right - 8));
-    panel.current?.focus({ preventScroll: true });
-    const outside = (event: Event) => {
-      const target = event.target as Node;
-      if (!panel.current?.contains(target) && !trigger.current?.contains(target)) close();
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault(); event.stopPropagation();
-      close();
-    };
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("keydown", escape, true);
-    return () => {
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("keydown", escape, true);
-    };
-  }, []);
-  const rows = [...uses].sort((a, b) => USE_ORDER.indexOf(a.category) - USE_ORDER.indexOf(b.category));
+  const rows = [...uses ?? []].sort((a, b) => USE_ORDER.indexOf(a.category) - USE_ORDER.indexOf(b.category));
   const speed = (item: { upload: number; download: number }) => <span className="dk-net-rate">
     {item.upload > 0 && <span><Icon name="upload" size={11} />{rateText(item.upload)}</span>}
     {(item.download > 0 || item.upload === 0) && <span><Icon name="download" size={11} />{rateText(item.download)}</span>}
   </span>;
-  return createPortal(<div ref={panelRef} id={id} role="dialog" aria-labelledby={`${id}-title`} tabIndex={-1} className="dk-net-panel" style={{ right }}>
-    <header>
-      <h3 id={`${id}-title`}>网络活动</h3>
-      <IconButton size="sm" icon="x" label="关闭网络活动" onClick={close} />
-    </header>
+  return <StatusPanel title="网络活动" trigger={trigger} close={close} footer={<button type="button" className="link-button" onClick={openTransfers}>打开传输</button>}>
     <div className="dk-net-total">
       <span><Icon name="upload" size={13} />{rateText(rates.upload ?? 0)}</span>
       <span><Icon name="download" size={13} />{rateText(rates.download ?? 0)}</span>
     </div>
     <section>
       <h4>正在使用网络</h4>
-      {rows.length ? <ul className="dk-net-list">{rows.map(item => <li key={item.category}>
+      {retry ? <PanelFailure retry={retry} /> : uses === null ? <p className="dk-net-empty">正在读取…</p> : rows.length ? <ul className="dk-net-list">{rows.map(item => <li key={item.category}>
         <Icon name={(USES[item.category] ?? USES.other).icon} size={14} />
         <span className="dk-net-name">{(USES[item.category] ?? USES.other).label}{item.active > 0 && <small>{item.active} 个请求</small>}</span>
         {speed(item)}
@@ -332,6 +333,5 @@ function NetworkPanel({ uses, rates, trigger, close, openTransfers }: {
         </li>)}</ul> : <p className="dk-net-empty">没有正在运行的传输任务</p>}
       {tasks && tasks.length > MAX_TASKS && <p className="dk-net-empty">还有 {tasks.length - MAX_TASKS} 个任务</p>}
     </section>
-    <footer><button type="button" className="link-button" onClick={openTransfers}>打开传输</button></footer>
-  </div>, document.fullscreenElement ?? document.body);
+  </StatusPanel>;
 }

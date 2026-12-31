@@ -3,9 +3,10 @@
  * 状态与操作都经外壳的 localStore（主进程的本机文件引擎）；在浏览器里打开桌面界面时 localStore 为空，这里的组件不显示。
  * 用词：「仅云端」「本机可用」「始终保留」，操作叫「保留在本机」「移除本机副本」；不出现「缓存」。
  */
-import { startTransition, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { startTransition, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import * as api from "../api";
 import { PathSetting } from "./path-setting";
+import { StatusPanel } from "./status-panel";
 import { Icon, Progress, Switch, formatBytes, toast } from "../ui";
 import type { Entry } from "./file-entries";
 import { localStore, type LocalState, type StoreUsage } from "./native";
@@ -208,13 +209,38 @@ export function useStoreUsage(summary = false) {
   return { usage, setUsage, revision };
 }
 
+/** 状态栏的本机占用：点击向上展开用量摘要，由「管理本机存储」进入完整页面。 */
 export function StoreStatus({ usage, onOpen }: { usage: StoreUsage | null; onOpen: () => void }) {
+  const trigger = useRef<HTMLButtonElement>(null), [open, setOpen] = useState(false);
   if (!localStore || !usage || usage.signedOut) return null;
   const active = (usage.downloading ?? 0) + (usage.queued ?? 0);
-  return <button type="button" onClick={onOpen} title="本机存储">
-    {active > 0 ? <span className="spinner dk-spinner-xs" aria-hidden="true" /> : <Icon name="hardDrive" size={12} />}
-    {active > 0 ? `正在保存 ${active} 个文件${usage.speed ? ` · ${formatBytes(usage.speed)}/s` : ""}` : `本机 ${formatBytes(usage.bytes ?? 0)}`}
-  </button>;
+  return <>
+    <button ref={trigger} type="button" className="dk-store-status" title="查看本机占用" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      {active > 0 ? <span className="spinner dk-spinner-xs" aria-hidden="true" /> : <Icon name="hardDrive" size={12} />}
+      <span>{active > 0 ? `正在保存 ${active} 个文件${usage.speed ? ` · ${formatBytes(usage.speed)}/s` : ""}` : `本机 ${formatBytes(usage.bytes ?? 0)}`}</span>
+    </button>
+    {open && <StorePanel usage={usage} active={active} trigger={trigger} close={() => setOpen(false)} onOpen={() => { setOpen(false); onOpen(); }} />}
+  </>;
+}
+
+function StorePanel({ usage, active, trigger, close, onOpen }: { usage: StoreUsage; active: number; trigger: RefObject<HTMLButtonElement>; close: () => void; onOpen: () => void }) {
+  const cap = usage.capBytes ?? usage.settings.capGiB * 1024 ** 3;
+  const pinned = usage.pinnedBytes ?? 0, auto = usage.autoBytes ?? 0;
+  const rows: { label: string; note: string; value: string; tone?: string }[] = [
+    { label: "始终保留", note: `${(usage.pinnedEntries ?? 0).toLocaleString()} 个文件`, value: formatBytes(pinned), tone: "is-pinned" },
+    { label: "本机可用", note: "打开时自动保存，可以释放", value: formatBytes(auto), tone: "is-available" },
+    ...(usage.extraBytes ? [{ label: "封面与目录", note: "", value: formatBytes(usage.extraBytes) }] : []),
+  ];
+  return <StatusPanel title="本机占用" trigger={trigger} close={close} footer={<button type="button" className="link-button" onClick={onOpen}>管理本机存储</button>}>
+    <div className="dk-store-total"><strong>{formatBytes(usage.bytes ?? 0)}</strong><span>最多 {formatBytes(cap)}</span></div>
+    <div className="dk-storage-bar" role="img" aria-label={`始终保留 ${formatBytes(pinned)}，本机可用 ${formatBytes(auto)}`}>
+      <span className="is-pinned" style={{ width: `${Math.min(100, pinned / cap * 100)}%` }} />
+      <span className="is-available" style={{ width: `${Math.min(100, auto / cap * 100)}%` }} />
+    </div>
+    <ul className="dk-net-list is-plain">{rows.map(row => <li key={row.label}><span className="dk-net-name"><span className="dk-store-label">{row.tone && <i className={row.tone} aria-hidden="true" />}{row.label}</span>{row.note && <small>{row.note}</small>}</span><strong>{row.value}</strong></li>)}
+      {active > 0 && <li><span className="dk-net-name"><span>正在保存</span><small>{active} 个文件{usage.speed ? ` · ${formatBytes(usage.speed)}/s` : ""}</small></span><strong>{formatBytes(usage.pendingBytes ?? 0)}</strong></li>}
+      {usage.freeBytes != null && <li><span>磁盘剩余</span><strong>{formatBytes(usage.freeBytes)}</strong></li>}</ul>
+  </StatusPanel>;
 }
 
 // 本机条目只有 ETag。切页时仅保留已核对的文件规格，不能用同内容的其他路径替代自定义封面。

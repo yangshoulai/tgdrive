@@ -126,8 +126,32 @@
 .preview-epub-pager button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 
 /* 压缩包 */
-.preview-archive { display: flex; flex-direction: column; }
-.preview-archive > .preview-table-bar, .preview-archive-path { position: sticky; top: 0; z-index: 1; }
+.preview-stage .preview-pane.preview-archive { display: flex; flex-direction: column; overflow: hidden; container: archive / inline-size; }
+/* 左侧目录、右侧文件，两边各自滚动；窄窗口只留右侧，用上方的路径切换文件夹。 */
+.preview-archive-body { display: grid; flex: 1; min-height: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.preview-archive-body:has(> .preview-archive-tree) { grid-template-columns: clamp(180px, 26%, 280px) minmax(0, 1fr); }
+.preview-archive-body > * { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.preview-archive-tree { padding: 6px 8px 16px; border-inline-end: 1px solid var(--line-soft); }
+.preview-archive-folder { display: flex; align-items: center; border-radius: var(--radius-sm); color: var(--ink-2); font-size: var(--text-sm); }
+.preview-archive-folder:hover { background: var(--surface-hover); }
+.preview-archive-folder.is-current { background: var(--accent-soft); color: var(--accent-ink); }
+.preview-archive-folder > i { flex: none; width: 20px; }
+.preview-archive-folder > button { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; min-height: 30px; padding: 3px 8px 3px 2px; border: 0; border-radius: inherit; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.preview-archive-folder:first-child > button { padding-inline-start: 6px; font-weight: 600; }
+.preview-archive-folder > button > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-archive-folder svg { flex: none; }
+.preview-archive-folder > .preview-archive-twist { flex: none; width: 20px; min-height: 24px; justify-content: center; padding: 0; color: var(--ink-3); }
+.preview-archive-twist svg { transition: transform var(--duration-fast) var(--ease-out); }
+.preview-archive-twist.is-open svg { transform: rotate(90deg); }
+.preview-archive-folder > button:focus-visible { outline-offset: -2px; }
+.preview-archive-status { display: flex; flex: none; align-items: center; gap: 12px; min-height: 32px; padding: 4px 16px; border-top: 1px solid var(--line-soft); color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.preview-archive-status strong { color: var(--ink); font-weight: 600; }
+@container archive (max-width: 640px) {
+  .preview-archive-body:has(> .preview-archive-tree) { grid-template-columns: minmax(0, 1fr); }
+  .preview-archive-tree { display: none; }
+}
+.preview-archive > .preview-table-bar { flex: none; }
+.preview-archive-path { position: sticky; top: 0; z-index: 1; }
 .preview-archive-crumbs { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; overflow: auto; overscroll-behavior-inline: contain; font-size: var(--text-sm); }
 .preview-archive-crumbs > span { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--ink-3); }
 .preview-archive-crumbs button { display: inline-flex; flex: none; align-items: center; gap: 4px; max-width: 240px; min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
@@ -135,7 +159,7 @@
 .preview-archive-crumbs svg { flex: none; }
 .preview-archive-crumbs button:hover:not(:disabled) { background: var(--surface-hover); }
 .preview-archive-crumbs button:disabled { color: var(--ink); cursor: default; font-weight: 600; }
-.preview-archive-list { margin: 0; padding: 4px 8px 56px; list-style: none; }
+.preview-archive-list { margin: 0; padding: 4px 8px 16px; list-style: none; }
 .preview-archive-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 96px 36px; align-items: center; gap: 12px; min-height: 44px; padding: 0 8px; border-radius: var(--radius-sm); }
 .preview-archive-row:hover { background: var(--surface-hover); }
 .preview-archive-row.is-selectable { grid-template-columns: 24px minmax(0, 1fr) auto 96px 36px; }

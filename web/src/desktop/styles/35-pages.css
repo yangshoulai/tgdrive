@@ -119,9 +119,6 @@
 .library-path { display: flex; min-width: 0; align-items: center; gap: 2px; margin-inline-start: -4px; color: var(--ink-3); font-size: var(--t-md); }
 .library-path > svg { flex: none; }
 .library-path > span { min-width: 0; margin-inline-start: 4px; overflow: hidden; color: var(--ink); font-size: var(--t-lg); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-/* 光晕从面板上缘铺满，向下淡出。上、左、右都正好伸到面板边缘（与 .main-inner 的内边距相同），只在这里定位。 */
-.dk-content .collection-ambience { inset: calc(var(--page-gutter) * -1) calc(var(--page-gutter) * -1) auto;
-  -webkit-mask-image: linear-gradient(180deg, var(--black) 30%, transparent); mask-image: linear-gradient(180deg, var(--black) 30%, transparent); }
 .library-path > button {
   flex: none; max-width: 200px; padding: 2px 4px; overflow: hidden; border: 0; border-radius: var(--r-xs); background: none;
   color: inherit; font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: default;
@@ -201,7 +198,7 @@
 .dk-content .library-track-panel > :is(.empty-state, .skeleton-tracks) { min-height: 0; flex: 1; overflow: auto; }
 .dk-content .library-track-panel > .empty-state { align-content: start; padding-block: var(--space-xl); }
 .dk-content .library-track-panel > .track-list { min-height: 0; padding-top: 0; }
-/* 表头不盖在滚动内容上，保持透明才不会在封面光晕上露出一块底色。 */
+/* 表头不盖在滚动内容上，保持透明。 */
 .dk-content .library-track-panel > .track-head { margin-bottom: 0; background: none; }
 .dk-content .is-workspace-folder .album-header-text :is(h1, p, .album-header-kind) {
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

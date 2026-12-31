@@ -16,7 +16,7 @@ const fileMenuIcons: Record<string, IconName> = {
   resume: "play", retry: "refresh", discard: "trash", close: "x", upload: "upload", detail: "info", preview: "eye",
   stop: "pause", now: "download", diagnose: "pulse", restart: "refresh", edit: "edit", delete: "trash",
   "copy-source": "link", "open-source": "external", "copy-error": "copy", auto: "hardDrive", all: "trash",
-  completed: "trash", failed: "trash", "share-menu": "globe", "link-menu": "link",
+  completed: "trash", failed: "trash", "share-menu": "globe", "local-menu": "hardDrive", "more-menu": "more", "link-menu": "link",
   similar: "image", related: "copy", redo: "refresh", "index-folder": "search", "index-similar": "image", knowledge: "graduation",
   restore: "restore", purge: "trash", empty: "trash",
 };

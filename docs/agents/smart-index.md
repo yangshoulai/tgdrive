@@ -23,6 +23,7 @@
 - 知识库的保存由工作区页面自己说明并确认，主进程不再弹框；助手没有新建、修改知识库的工具，不要添加。助手查询必须经 `controller.knowledge()` 核对授权，不要让助手直接调用 `knowledgeSearch`。
 - `ask` 的确认按「对话＋知识库」记在内存，`revoke()` 统一清空。
 - 助手不可用时，「问助手」显示服务器返回的 `config.reason`（未启用、未对账号开放、没有可用模型），不要写死成某一种原因；管理员另有「去配置」。不可用期间窗口重新获得焦点会重读助手配置（`shell.tsx`），配好后不用重启。
+- 索引结果的原文预览 `IndexPeek`（`index-page.tsx`）只在页面宽 880px 以上出现，经 `TaskTable` 的 `peek` 属性接管单击行；上下文读取与显示共用 `index-context.tsx` 的 `useIndexContext`／`ContextBlocks`。筛选行平时只有「筛选」和已选条件；索引状态按钮 `.ix-status` 在搜索行，样式选择器同时覆盖 `.ix-filters` 与 `.ix-search-hero`。知识库的「问助手」只把问题填进助手输入框并选用这个知识库，不自动发送。
 - 含义向量的段序号对应 `chunks(document(…))`：改动 `chunks`、`blocks`、`mergePages` 或 `document` 的顺序时提升 `MEANING_SCHEME`，否则向量会指到别的段落。新增会改变文字结果的写入路径要经过 `dropArtifacts`。含义只用于知识库，不要改成对全部索引文件计算。
 - Word 标题与自动编号的规则与服务端 `doctext_worker.py` 的 `Word` 一致，两边一起改。Word、PDF、PPT、EPUB 的提取方式变化时提升 `LAYOUT`，只重读这几类。解析结果里标题行前的 `#` 只用来分段：`withSections()` 去掉它并记下 `level`，搜索结果在 `hit()` 里去掉，不要显示给用户。PDF 的版面还原是 `documents.js` 的纯函数 `pdfText()`，默认沿用文件里的顺序，只有同一行被打散的页面才由 `placed()` 按位置重排（设计 §44），不要改成全部重排；解析器判定空格的间距由 `build-index.mjs` 打补丁，升级 `pdfjs-dist` 后写法变了构建会报错，`reader.js` 只负责取文字块。章节路径与表头一样放在 `Chunk.lead` 里，只辅助排序。
 - 查找精排（设计 §39）是可选的：`passages` 的 `judge` 返回 `undefined`（没装、超时、出错）时必须按原顺序返回，不能让查找失败。推理在 `runtime.run("rerank")`，不排后台队列。换模型或改 `refine()` 前后都要跑 `--rerank` 评测。

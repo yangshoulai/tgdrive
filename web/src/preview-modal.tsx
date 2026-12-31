@@ -130,7 +130,7 @@ function PreviewContent({ position, videoWindowMaximize, knownTags, kind, url, n
     if (error) return fallback;
     if (content === null) return <PreviewLoading onRetry={onRetry} />;
     const edit = text && { save: (value: string, force: boolean) => text.save(encodeText(value, content.encoding, content.bom), force), reload: text.reload, onDirty: text.onDirty, start: text.start };
-    return <TextPreview initialLine={position?.line} key={revision} content={content} name={name} code={kind === "code"} downloadUrl={downloadUrl} resolveImage={resolveImage} edit={edit || undefined}
+    return <TextPreview initialLine={position?.line} positionKey={positionKey ?? null} remember={rememberPosition ?? true} key={revision} content={content} name={name} code={kind === "code"} downloadUrl={downloadUrl} resolveImage={resolveImage} edit={edit || undefined}
       onError={reason => setError(api.errorMessage(reason, "文本预览没有加载出来，请刷新页面后重试"))} />;
   }
   return fallback;
@@ -200,7 +200,7 @@ function PreviewFooter({ kind, nav, folder, canShare, markdown, statusRef }: { k
   const many = Boolean(nav && nav.count > 1);
   const hints: [string[], string][] = kind === "image" ? [...(many ? [[["←", "→"], "切换"] as [string[], string]] : []), [["0"], "适应"], [["R"], "旋转"]]
     : kind === "pdf" ? [[["G"], "跳到页码"], [["←", "→"], "翻页"]]
-    : kind === "text" || kind === "code" ? [...(markdown ? [[["T"], "预览／源码"] as [string[], string]] : []), [[IS_MAC ? "⌘F" : "Ctrl+F"], "查找"], [["W"], "换行"]]
+    : kind === "text" || kind === "code" ? [...(markdown ? [[["T"], "预览／源码"] as [string[], string]] : []), [[IS_MAC ? "⌘F" : "Ctrl+F"], "查找"], [["G"], "跳转到行"], [["W"], "换行"]]
     : kind === "audio" || kind === "video" ? [[["空格"], "播放／暂停"], ...(many ? [[["←", "→"], "切换"] as [string[], string]] : []), [["J", "L"], "快退／快进"]]
     : [[["D"], "下载"]];
   if (canShare && kind !== "audio" && kind !== "video") hints.push([["S"], "分享"]);
@@ -765,7 +765,7 @@ export function PreviewModal({ position, file, url, downloadUrl, poster, grid, t
       canNavigate: playlist.items.length > 1, mode: playlist.mode, lyric: currentLyric, speed: bufferSpeed, volume: audioVolume,
       coverTint: mediaTint.startsWith("rgb(") ? mediaTint : undefined });
   }, [nativeAudio, active, playing, mediaState, progress.currentTime, progress.duration, playlist.items.length, playlist.mode, currentLyric, bufferSpeed, audioVolume, mediaTint]);
-  const strip: PreviewStrip | undefined = kind === "image" ? { items: playlist.items, current: active.key, onSelect: select, thumbnail: item => sourceOf(item).thumbnail } : undefined;
+  const strip: PreviewStrip | undefined = kind === "image" ? { items: playlist.items, current: active.key, onSelect: select, thumbnail: item => sourceOf(item).thumbnail, url: item => sourceOf(item).url } : undefined;
   const panelOpen = media && playlistExpanded;
   const playingRef = useRef(playing);
   playingRef.current = playing;
@@ -860,6 +860,7 @@ export function PreviewModal({ position, file, url, downloadUrl, poster, grid, t
         {(kind === "image" || kind === "video") && displaySize && <span className="preview-meta-dimensions" title="分辨率">{api.formatDimensions(displaySize)}</span>}
         <span className="preview-meta-date" title={`修改于 ${formatDateTime(active.modified_at)}`}>{formatDate(active.modified_at)}</span>
         {active.public_token && <span className="preview-meta-public" title="已公开分享"><Icon name="globe" size={12} />公开</span>}
+        {textDirty && <span className="preview-meta-dirty">未保存</span>}
       </span></>}
       headerTools={toolSlot && <div className="preview-header-tools" ref={setTextTools} />}
       windowMenu={dockImage || nativeDocument || !chrome} footer={nativeDocument ? <div className="preview-document-status" ref={setStatusSlot} /> : chrome && !media && !dockImage &&

@@ -17,7 +17,7 @@ export type PreviewNav = {
   mode?: PlaybackMode; onMode?: (mode: PlaybackMode) => void; playlistOpen?: boolean; onPlaylist?: () => void;
 };
 /** 图片底部的缩略图条：沿用播放列表的文件与当前项。 */
-export type PreviewStrip = { items: FileItem[]; current: string; onSelect: (file: FileItem) => void; thumbnail: (file: FileItem) => string | undefined };
+export type PreviewStrip = { items: FileItem[]; current: string; onSelect: (file: FileItem) => void; thumbnail: (file: FileItem) => string | undefined; /** 原图地址，用于两张图片对比。 */ url?: (file: FileItem) => string };
 const MODE_KEY = "tessera-playback-mode";
 const HISTORY_LIMIT = 100;
 function initialMode(): PlaybackMode {

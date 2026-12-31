@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState, type MouseEvent } from "react";
 import * as api from "../api";
 import { Avatar, Icon, toast, type IconName } from "../ui";
 import { useFavorites } from "../user/favorites";
-import { accountLabel, switchAccount } from "./accounts";
+import { menuAccountLabel, switchAccount } from "./accounts";
 import { DesktopFavorites } from "./favorites";
 import { NavSection, useNavCollapsed, useNavHidden } from "./nav-section";
 import { accountStore, appSettings, isMac, keyHint, nativeMenu, openOnServer, openServerSettings, reconnect, type UpdateState } from "./native";
@@ -70,10 +70,10 @@ export function Sidebar({ id, groups, section, prefix, collapsed, session, origi
     const choice = await nativeMenu([
       ...(updateItem ? [updateItem, { separator: true } as const] : []),
       // 有多个账号时，打勾的那一项就是当前账号；只有一个时用一行文字说明登录的是谁。
-      ...(saved.length > 1 ? saved.map(item => ({ id: `account:${item.id}`, label: accountLabel(item), checked: item.active }))
-        : [{ id: "profile", label: accountLabel({ name: api.displayName(session), username: session.username, signedIn: true }), enabled: false }]),
+      ...(saved.length > 1 ? saved.map(item => ({ id: `account:${item.id}`, label: menuAccountLabel(item, saved), checked: item.active }))
+        : [{ id: "profile", label: api.displayName(session), enabled: false }]),
       ...(accountStore ? [{ id: "add-account", label: "添加账号" }] : []), { separator: true },
-      ...(appSettings ? [{ id: "settings", label: "设置", accelerator: "CommandOrControl+," }, { separator: true } as const] : []),
+      ...(appSettings ? [{ id: "settings", label: "设置", accelerator: "CommandOrControl+," }] : []),
       { id: "docs", label: "浏览文档" }, { id: "web", label: "打开网页版" },
       ...(session.role === "admin" ? [{ id: "admin", label: "打开管理后台" }] : []),
       { separator: true }, { id: "server", label: "更换服务器" }, { id: "logout", label: "退出登录" },

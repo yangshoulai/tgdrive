@@ -10,7 +10,8 @@ import { useMediaSession } from "./media-session";
 import { viewProgress } from "./view-progress";
 import { clockLabel, mergeResume, readResume, resumeEligible, writeResume } from "./media-resume";
 import { CAPTION_STEP } from "./preview-keys";
-import { bilingualPreferred, mergeSubtitles, pickSecond, preferBilingual } from "./subtitle-merge";
+import { bilingualPreferred, mergeSubtitles, parseCues, type Cue, pickSecond, preferBilingual } from "./subtitle-merge";
+import { TranscriptPanel } from "./preview-transcript";
 import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem, type WindowMaximize } from "./ui";
 import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
 import { usePreviewCoverTint } from "./cover-tint";
@@ -579,6 +580,8 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
   // 第二字幕：null 表示按偏好自动挑选，空字符串表示这部影片不显示。
   const [secondChoice, setSecondChoice] = useState<string | null>(null);
   const captions = useRef(() => {}), lastCaption = useRef("");
+  // 字幕全文面板：换片、换字幕或打开播放列表时收起。
+  const [cues, setCues] = useState<Cue[]>([]), [transcript, setTranscript] = useState(false);
   // 歌词偏移（秒）：正数表示歌词延后出现。换歌时归零；字幕偏移由视频播放器自己保存。
   const lyricOffset = useRef(0);
   const extend = <T extends Player>(instance: T): T => Object.assign(instance, {
@@ -726,7 +729,7 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
   useEffect(() => {
     if (!playerReady) return;
     const controller = new AbortController();
-    setAssetError(""); setAssetBusy(false); lyricRef.current = []; lyricSource.current = ""; setLyrics([]); setActive(-1); setUnsynced(false);
+    setAssetError(""); setAssetBusy(false); lyricRef.current = []; lyricSource.current = ""; setLyrics([]); setCues([]); setActive(-1); setUnsynced(false);
     const instance = player.current as VideoPlayer | null;
     const subtitles = kind === "video" && instance && "setSubtitle" in instance ? instance : null;
     if (!selected) { if (subtitles) void subtitles.setSubtitle(null); return; }
@@ -761,7 +764,9 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
       } else if (subtitles) {
         const extra = await otherText;
         if (controller.signal.aborted) return;
-        if (extra) await subtitles.setSubtitle(mergeSubtitles(value.text, extra), "vtt");
+        const merged = extra ? mergeSubtitles(value.text, extra) : null;
+        setCues(parseCues(merged ?? value.text));
+        if (merged) await subtitles.setSubtitle(merged, "vtt");
         else await subtitles.setSubtitle(value.text, asset.format === "srt" || /\.srt$/i.test(asset.name) ? "srt" : "vtt");
         if (asset.read) subtitles.notice(`已加载${asset.name}`);
       }
@@ -769,6 +774,8 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
       .finally(() => { if (!controller.signal.aborted) setAssetBusy(false); });
     return () => { controller.abort(); if (subtitles) void subtitles.setSubtitle(null); };
   }, [selected, secondPath, assets, playerReady, kind, url]);
+  useEffect(() => { setTranscript(false); }, [url]);
+  useEffect(() => { if (nav?.playlistOpen) setTranscript(false); }, [nav?.playlistOpen]);
   // 手动翻阅时只更新当前行标记。进入另一首歌或切换歌词轨时恢复跟随。
   useLayoutEffect(() => { setBrowsingLyrics(false); }, [url, selected, lyricsVisible]);
   const shownLyrics = useRef<Lyric[]>([]);
@@ -861,6 +868,11 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
         ...options.filter(item => item.value !== selected).map(({ value, label }): MenuItem => ({ label, icon: "fileText", checked: value === secondPath, restoreFocusOnSelect: true, onSelect: () => chooseSecond(value) })),
       ] });
     }
+    if (video && track && cues.length > 0) subtitleItems.push({ label: "搜索字幕", icon: "search", divider: true, onSelect: () => {
+      // 面板与播放列表一样叠在舞台上，播放器自身全屏时先退出画面全屏。
+      void Promise.resolve(video.leaveFullscreen("player")).then(() => { if (nav?.playlistOpen) nav.onPlaylist?.(); setTranscript(true); })
+        .catch(() => toast.error("请先退出视频全屏，再搜索字幕。"));
+    } });
     if (video && track) {
       const offsetLabel = captionOffset ? `${captionOffset > 0 ? "延后" : "提前"} ${Math.abs(captionOffset)} 秒` : "0 秒";
       subtitleItems.push(
@@ -875,6 +887,8 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
       onSelect: () => outside(() => onTranslate(track?.id), "翻译") });
     if (video && onFindAssets) subtitleItems.push({ label: options.length ? "管理字幕" : "查找或导入字幕", icon: options.length ? "edit" : "search", divider: Boolean(options.length) && !onTranslate, restoreFocusOnSelect: true,
       onSelect: () => outside(() => findRef.current?.("subtitle"), "管理") });
+    const stage = host.current?.closest<HTMLElement>(".preview-stage");
+    const closeTranscript = () => { setTranscript(false); video?.captionControl.querySelector<HTMLElement>("button")?.focus({ preventScroll: true }); };
     return <div className={`preview-player preview-player-video${waiting && !failed ? " is-waiting" : ""}${playing && !waiting && !failed ? " is-playing" : ""}`} style={{ "--preview-tint": tint } as CSSProperties}>
       <div className="preview-player-surface">
         <div ref={host} className="preview-player-host preview-video-host" />
@@ -885,6 +899,8 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
             <span>字幕</span><small>{subtitleLabel}</small>
           </Menu>
         ) : <button type="button" className="icon-btn icon-btn-ghost video-captions-trigger" aria-label={subtitleLabel} disabled><span>字幕</span></button>, video.captionControl, url)}
+        {video && !failed && transcript && cues.length > 0 && stage && createPortal(<TranscriptPanel cues={cues} offset={captionOffset} media={mediaElement}
+          onSeek={time => video.seek(time)} onClose={closeTranscript} />, stage)}
       </div>
     </div>;
   }

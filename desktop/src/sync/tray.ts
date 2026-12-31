@@ -1,4 +1,4 @@
-// 托盘里的「文件夹同步」菜单（docs/folder-sync-design.md §12）：看状态、立即检查、暂停。
+// 托盘里的「文件夹同步」菜单（docs/folder-sync-design.md §12）：平时合并成一行，需要处理的文件夹单独列在第一层并写明原因。
 // 确认大量删除、处理冲突和移除不放在这里，只跳到主窗口，避免误点。
 import path from "node:path";
 import type { MenuItemConstructorOptions } from "electron";
@@ -9,23 +9,16 @@ export type SyncMenuActions = {
   pause: (id: string | null, paused: boolean) => void;
   reveal: (id: string) => void;
   /** 打开主窗口的同步页；带编号时打开那个文件夹的详情。 */ open: (id?: string) => void;
-  openCloud: (remote: string) => void;
 };
 
 const offline = (view: PairView) => view.status === "stopped" && view.reason === "offline";
 export const needsAttention = (view: PairView) => view.status === "attention" || view.status === "stopped" && !offline(view);
 
-/** 不带进度数字：菜单只在文字变化时重建，数字一直变会打断打开着的菜单。 */
-function state(view: PairView): string {
-  switch (view.status) {
-    case "paused": return "已暂停";
-    case "checking": return "正在检查";
-    case "syncing": return "正在同步";
-    case "waiting": return "等待文件停止变化";
-    case "synced": return "已同步";
-    case "attention": return "需要处理";
-    case "stopped": return offline(view) ? "连不上服务器" : "已停下";
-  }
+/** 需要处理的原因，直接写在菜单第一层。 */
+function trouble(view: PairView): string {
+  const held = (view.held?.local ?? 0) + (view.held?.remote ?? 0);
+  if (view.status === "stopped") return "已停下";
+  return [view.conflicts ? `${view.conflicts} 个冲突` : "", held ? `${held} 个删除待确认` : "", view.issues ? `${view.issues} 个文件未同步` : ""].filter(Boolean).join("，") || "需要处理";
 }
 /** 文件夹名里的 & 在菜单里是快捷键标记，要写两遍。 */
 const label = (text: string) => { const chars = [...text]; return (chars.length > 40 ? chars.slice(0, 39).join("") + "…" : text).replaceAll("&", "&&"); };
@@ -47,38 +40,34 @@ export function syncHint(views: PairView[] | null): string {
   return views?.some(view => needsAttention(view) || view.status === "syncing") ? `文件夹同步：${summary(views)}` : "";
 }
 
-/** 直接列在托盘菜单第一层（最多 5 个文件夹），每个文件夹只展开一层：放进「文件夹同步」子菜单会变成三层，连续悬停时容易收起。
+/** 合并行里的状态：全部正常时写数量，不为每个文件夹重复一遍「已同步」。不带进度数字：菜单只在文字变化时重建，数字一直变会打断打开着的菜单。 */
+function calm(views: PairView[]): string {
+  const synced = views.filter(view => view.status === "synced").length;
+  return synced === views.length ? `${synced} 个已同步` : summary(views);
+}
+
+/** 需要处理的文件夹列在第一层，点击直接打开它的详情；其余合并成一行，只展开一层（再为每个文件夹各开一层会变成三层，连续悬停时容易收起）。
  *  views 为 null 表示同步还没启动（未联网登录）。 */
 export function syncMenu(views: PairView[] | null, act: SyncMenuActions): MenuItemConstructorOptions[] {
   const line: MenuItemConstructorOptions = { type: "separator" };
-  if (!views) return [{ label: `文件夹同步：${summary(views)}`, enabled: false }];
+  if (!views) return [{ label: `文件夹同步（${summary(views)}）`, enabled: false }];
   if (!views.length) return [{ label: "添加同步文件夹", click: () => act.open() }];
+  const attention = views.filter(needsAttention), rest = views.filter(view => !needsAttention(view));
   const active = views.some(view => view.status !== "paused");
   return [
-    { label: `文件夹同步：${summary(views)}`, enabled: false },
-    ...views.map((view): MenuItemConstructorOptions => {
-      const paused = view.status === "paused", attention = needsAttention(view), reason = view.status === "stopped" && !offline(view) ? view.message : null;
-      return { label: `${label(folderName(view))} — ${state(view)}`, submenu: [
-        ...(reason ? [{ label: label(reason), enabled: false }] : []),
-        { label: attention ? "查看并处理" : "查看详情", click: () => act.open(view.id) },
-        line,
-        ...(paused ? [] : [{ label: "立即检查", click: () => act.now(view.id) }]),
-        { label: paused ? "继续同步" : "暂停", click: () => act.pause(view.id, !paused) },
-        line,
-        { label: "打开本机文件夹", click: () => act.reveal(view.id) },
-        { label: "打开云端文件夹", click: () => act.openCloud(view.remote) },
-      ] };
-    }),
-    ...(views.length > 1 ? [{ label: "全部文件夹", submenu: [
-      { label: "立即检查", enabled: active, click: () => act.now(null) },
-      { label: active ? "暂停" : "继续同步", click: () => act.pause(null, active) },
+    ...attention.map((view): MenuItemConstructorOptions => ({ label: `${label(folderName(view))} · ${trouble(view)}`, click: () => act.open(view.id) })),
+    { label: rest.length ? `文件夹同步（${calm(rest)}）` : "文件夹同步", submenu: [
+      ...views.map((view): MenuItemConstructorOptions => ({ label: `打开「${label(folderName(view))}」`, click: () => act.reveal(view.id) })),
       line,
-      { label: "打开同步", click: () => act.open() },
-    ] }] : []),
+      { label: "立即检查", enabled: active, click: () => act.now(null) },
+      { label: active ? "暂停同步" : "继续同步", click: () => act.pause(null, active) },
+      line,
+      { label: "查看文件夹同步", click: () => act.open() },
+    ] },
   ];
 }
 
 /** 菜单里看得见的内容；没有变化时不重建菜单。 */
 export function syncMenuKey(views: PairView[] | null): string {
-  return JSON.stringify(views?.map(view => [view.id, view.local, view.remote, view.status, view.reason, view.message]) ?? null);
+  return JSON.stringify(views?.map(view => [view.id, view.local, view.remote, view.status, view.reason, view.conflicts, view.issues, view.held]) ?? null);
 }

@@ -785,7 +785,7 @@ export type ArchiveInfo = {
   format: string; size: number; room: number | null; listable: boolean; encrypted: boolean; encryption?: "aes" | "zipcrypto" | null;
   files: number | null; total_bytes: number | null; entries: { name: string; size: number; dir: boolean }[];
   unsafe?: number; unsupported?: number; single_root?: string | null; single_name?: string | null;
-  password_ok?: boolean; conflicts?: number; conflict_bytes?: number;
+  password_ok?: boolean; conflicts?: number; conflict_bytes?: number; /** 保存位置已有同名文件的条目，最多 5000 个。旧版服务器不返回。 */ conflict_names?: string[];
 };
 export type ArchiveConflict = "rename" | "skip" | "overwrite";
 export type ArchiveJob = {

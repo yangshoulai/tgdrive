@@ -113,7 +113,7 @@ const OVERSCAN = 8;
  * 点表头排序：第一次按该列的常用方向（大小、时间从大到新，文字从 A 到 Z），再点反向，第三次回到页面的默认顺序
  * （如传输页的「进行中在前」）。sortKey 给出时记住选择。
  */
-export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting, batch, scope, onHold }: {
+export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting, batch, scope, onHold, peek }: {
   /** 批量操作；没有时不显示勾选列。 */ batch: BatchAction[]; scope: string;
   rows: TaskSource[]; label: string; empty?: ReactNode; sortKey?: string;
   /** 有选中项或右键菜单开着时为真：后台自动刷新的列表这时先不要换行。 */ onHold?: (held: boolean) => void;
@@ -121,6 +121,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   columns?: { status: string; size: string; time: string; runner?: string; place?: string };
   /** 由服务端排序的列表（如离线下载）：只有 columns 中的列可点，行按给出的顺序显示，不在本地重排。 */
   sorting?: { value: SortState; onChange: (value: SortState) => void; columns: SortColumn[] };
+  /** 单击或用键盘移到一行时，在旁边显示它的预览（智能索引）。 */ peek?: { current?: string; show: (key: string) => void };
 }) {
   const [localSort, setSortState] = useState<SortState>(() => readSort(sortKey));
   const sort = sorting ? sorting.value : localSort;
@@ -265,11 +266,12 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     <div ref={body} className="dk-task-body" role="rowgroup" style={{ height: rows.length * rowHeight }}>
       {visible.map((row, index) => <div key={row.key} role="row" aria-rowindex={start + index + 2}
         tabIndex={row.menu || row.onOpen ? 0 : undefined}
-        className={`dk-task-row${selection.selected.has(row.key) ? " is-selected" : ""}${menu.target === row.key ? " is-menu-target" : ""}${row.tone ? ` is-${row.tone}` : ""}${row.pinActions ? " has-pinned" : ""}`}
+        className={`dk-task-row${selection.selected.has(row.key) ? " is-selected" : ""}${menu.target === row.key ? " is-menu-target" : ""}${row.tone ? ` is-${row.tone}` : ""}${row.pinActions ? " has-pinned" : ""}${peek?.current === row.key ? " is-peeked" : ""}`}
         style={{ transform: `translateY(${(start + index) * rowHeight}px)` }} title={row.title}
         onDoubleClick={row.onOpen}
         // 点行选择（task-batch.tsx 的 pick）；行内按钮、链接和勾选框各自处理。
-        onClick={event => { if (!(event.target as HTMLElement).closest("button, a, input, label, .dk-task-check")) selection.pick(row.key, event); }}
+        onClick={event => { if (!(event.target as HTMLElement).closest("button, a, input, label, .dk-task-check")) { selection.pick(row.key, event); peek?.show(row.key); } }}
+        onFocus={peek && (event => { if (event.target === event.currentTarget && event.currentTarget.matches(":focus-visible")) peek.show(row.key); })}
         onKeyDown={event => {
           if (event.defaultPrevented) return;
           if (row.menu && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {

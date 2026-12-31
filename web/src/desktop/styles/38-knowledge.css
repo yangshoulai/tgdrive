@@ -174,3 +174,9 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .kb-files .dk-task-bulk { width: 100%; font-size: var(--t-sm); }
 .kb-diagnostic-path { overflow-wrap: anywhere; font-size: var(--t-sm); color: var(--ink-2); }
 .kb-advice { margin: 0; }
+/* 查原文／问助手：同一行切换，提问时下面写明助手能读到什么。 */
+.kb-find { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.kb-find .search-input { flex: 1; min-width: 0; max-width: none; }
+.kb-find .segmented, .kb-find > .btn { flex: none; }
+.kb-scope { margin: 0; color: var(--ink-2); font-size: var(--t-sm); line-height: 1.6; }
+@container desktop-page (width < 620px) { .kb-find { flex-wrap: wrap; } .kb-find .search-input { flex: 1 0 200px; } }

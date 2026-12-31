@@ -1,5 +1,5 @@
 /** 「继续观看」：各台设备上没看完的视频、长音频和书籍，最近看的在前。显示在「最近」与媒体库首页的顶部，没有内容时不占位置。 */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import * as api from "../api";
 import { FileVisual, baseName, getFileKind } from "../files";
 import { clockLabel } from "../media-resume";
@@ -16,12 +16,14 @@ function stripTitle(view: keyof typeof TITLES, items: api.UnfinishedItem[]) {
   if (kinds.size > 1) return kinds.has("book") ? "继续观看和阅读" : "继续观看";
   return kinds.has("book") ? "继续阅读" : kinds.has("audio") ? "继续收听" : "继续观看";
 }
-/** 卡片标题。名称与别的卡片相同（各部剧的「第一集」）或没有封面可认时，前面加上所在文件夹。 */
-function titles(items: api.UnfinishedItem[]) {
+/** 只有集数的名称（01、第 2 集、E03、S01E02），单看认不出是哪部。 */
+const BARE_NUMBER = /^(?:第\s*)?(?:s\d+\s*)?(?:ep?|vol|part|p)?[\s.\-_]*(?:\d{1,4}|[一二三四五六七八九十百]+)\s*[集话話回期章部季卷讲講]?$/i;
+/** 卡片标题。名称与别的卡片相同（各部剧的「第一集」）、只有集数，或没有封面可认时，前面加上所在文件夹。 */
+export function continueTitles(items: api.UnfinishedItem[]) {
   const plain = items.map(item => item.media?.title || baseName(item.key).replace(/\.[^.]+$/, ""));
   return items.map((item, index) => {
     const folder = item.key.split("/").at(-2);
-    return folder && (plain.indexOf(plain[index]) !== plain.lastIndexOf(plain[index]) || !api.fileThumbnail(item, "grid")) ? `${folder} · ${plain[index]}` : plain[index];
+    return folder && (BARE_NUMBER.test(plain[index].trim()) || plain.indexOf(plain[index]) !== plain.lastIndexOf(plain[index]) || !api.fileThumbnail(item, "grid")) ? `${folder} · ${plain[index]}` : plain[index];
   });
 }
 
@@ -30,6 +32,33 @@ export function progressLabel(item: api.UnfinishedItem) {
   if (kind === "video" || kind === "audio") return `剩余 ${clockLabel(Math.max(0, total - position))}`;
   if (kind === "pdf") return `第 ${Math.round(position)}／${Math.round(total)} 页`;
   return `读到 ${Math.round(position / total * 100)}%`;
+}
+
+const CARD = 176, GAP = 16;
+/** 按宽度算出一屏放几张完整的卡片，以及两侧还有没有内容。触控板、触屏仍可直接滑动，按钮一次翻一屏。 */
+function usePages(count: number) {
+  const list = useRef<HTMLUListElement>(null);
+  const [columns, setColumns] = useState(4), [edge, setEdge] = useState({ start: true, end: true });
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (!node) return;
+    const measure = () => {
+      setColumns(Math.max(2, Math.floor((node.clientWidth - 10 + GAP) / (CARD + GAP))));
+      const next = { start: node.scrollLeft <= 1, end: node.scrollLeft + node.clientWidth >= node.scrollWidth - 1 };
+      setEdge(old => old.start === next.start && old.end === next.end ? old : next);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    node.addEventListener("scroll", measure, { passive: true });
+    return () => { observer.disconnect(); node.removeEventListener("scroll", measure); };
+  }, [count, columns]);
+  const turn = (direction: 1 | -1) => {
+    const node = list.current, first = node?.querySelector<HTMLElement>("li");
+    if (!node || !first) return;
+    node.scrollBy({ left: direction * columns * (first.offsetWidth + GAP), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+  return { list, columns, edge, turn };
 }
 
 export function ContinueStrip({ view, onOpen, menu }: { view: keyof typeof TITLES; onOpen: (file: api.UnfinishedItem, list: api.UnfinishedItem[]) => void; menu?: (file: api.UnfinishedItem) => MenuItem[] }) {
@@ -47,6 +76,7 @@ export function ContinueStrip({ view, onOpen, menu }: { view: keyof typeof TITLE
     window.addEventListener(PROGRESS_EVENT, refresh); window.addEventListener("focus", refresh);
     return () => { controller.abort(); window.removeEventListener(PROGRESS_EVENT, refresh); window.removeEventListener("focus", refresh); };
   }, [load]);
+  const pages = usePages(items.length);
   if (!items.length) return null;
   const remove = (item: api.UnfinishedItem) => {
     setItems(list => list.filter(other => other !== item));
@@ -56,10 +86,14 @@ export function ContinueStrip({ view, onOpen, menu }: { view: keyof typeof TITLE
     viewProgress.record(key, 0, total, true);
     toast.success("已移除，下次从头开始", { label: "撤销", onClick: () => { viewProgress.record(key, position, total, true); setItems(list => list.includes(item) ? list : items); } });
   };
-  const names = titles(items), title = stripTitle(view, items);
+  const names = continueTitles(items), title = stripTitle(view, items);
   return <section className="continue-strip" aria-label={title}>
-    <h2>{title}</h2>
-    <ul>{items.map((item, index) => {
+    <header><h2>{title}</h2>
+      {!(pages.edge.start && pages.edge.end) && <span className="continue-pages">
+        <IconButton icon="chevronLeft" size="sm" label="上一页" disabled={pages.edge.start} onClick={() => pages.turn(-1)} />
+        <IconButton icon="chevronRight" size="sm" label="下一页" disabled={pages.edge.end} onClick={() => pages.turn(1)} />
+      </span>}</header>
+    <ul ref={pages.list} style={{ "--continue-columns": pages.columns } as CSSProperties}>{items.map((item, index) => {
       const name = names[index], kind = getFileKind(item.content_type, item.key);
       return <li key={item.key} className={`is-${kind}`}>
         <button type="button" className="continue-card" title={item.key} onClick={() => onOpen(item, items)}

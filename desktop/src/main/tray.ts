@@ -165,18 +165,19 @@ export function createStatusItem(ctx: StatusItemContext) {
       { type: "separator" as const },
     ] : [];
     return Menu.buildFromTemplate([
-      ...(ctx.config.general.folderSync ? [...ctx.syncTrayMenu(), { type: "separator" as const }] : []),
+      { label: "打开 Tessera", click: ctx.showWindow },
+      { type: "separator" },
       ...transfersMenu,
       ...player,
       ...placement,
       ...(player.length || placement.length ? [{ type: "separator" as const }] : []),
+      ...(ctx.config.general.folderSync ? ctx.syncTrayMenu() : []),
       { label: "文件外链", submenu: [
         ...(ctx.imageHost?.menu() ?? [{ label: "最近复制", enabled: false }, { label: "登录后可记录图片和文件", enabled: false }]),
         { type: "separator" },
         { label: "打开文件外链设置", click: () => ctx.settings.open("image-host") },
       ] },
       { type: "separator" },
-      { label: "打开 Tessera", click: ctx.showWindow },
       { label: "设置", click: () => ctx.settings.open() },
       { type: "separator" },
       { label: "退出 Tessera", click: () => { ctx.quitting = true; app.quit(); } },

@@ -53,7 +53,27 @@
 }
 
 /* 检索页：第一行搜索，第二行筛选，之后直接是结果。 */
-.ix-search-hero { display:grid; grid-template-columns:auto minmax(260px,1fr); align-items:center; gap:10px; }
+.ix-search-hero { display:grid; grid-template-columns:auto minmax(240px,1fr) auto; align-items:center; gap:10px; }
+/* 右侧预览：列表收窄成名称、匹配位置与操作，完整路径在预览顶部和悬停提示里。 */
+.ix-split { min-width: 0; }
+.ix-split.has-peek { display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 36%, 420px); gap: 16px; align-items: start; }
+.ix-page .ix-split.has-peek .dk-task-table.has-where { --task-cols: minmax(0,1fr) 84px 56px; }
+.ix-page .ix-split.has-peek .dk-task-table.has-where.has-badge { --task-cols: minmax(0,1fr) 84px 56px 22px; }
+.ix-page .ix-split.has-peek .dk-task-table.has-where :is(.dk-task-head > :is(.dk-task-col-place, .dk-task-col-runner, .dk-task-col-size, .dk-task-col-time), .dk-task-cell-place, .dk-task-cell-runner, .dk-task-cell-size, .dk-task-cell-time) { display: none; }
+.ix-page .dk-task-row.is-peeked:not(.is-selected) { background: var(--bg-hover); }
+.ix-peek { position: sticky; top: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-width: 0; max-height: calc(100dvh - var(--toolbar-height) - var(--status-height) - 150px); overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); animation: dk-pop-in var(--duration-base) var(--ease-out) backwards; }
+.ix-peek > header { display: flex; align-items: flex-start; gap: 8px; padding: 12px 8px 0 14px; }
+.ix-peek > header > div { flex: 1; min-width: 0; }
+.ix-peek strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--t-md); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.ix-peek header small { display: block; margin-top: 2px; overflow: hidden; color: var(--ink-3); font-size: var(--t-xs); text-overflow: ellipsis; white-space: nowrap; }
+.ix-peek-tools { display: flex; align-items: center; gap: 6px; padding: 10px 8px 12px 14px; border-bottom: 1px solid var(--rule-soft); }
+.ix-peek-tools > :last-child { margin-inline-start: auto; }
+.ix-peek-body { display: grid; gap: 4px; align-content: start; min-height: 120px; padding: 12px 14px 16px; overflow-y: auto; overscroll-behavior: contain; user-select: text; transition: opacity var(--duration-fast); }
+.ix-peek-body[aria-busy] { opacity: .6; }
+.ix-peek .ix-context-block { font-size: var(--t-sm); }
+.ix-peek-cover { display: grid; place-items: center; aspect-ratio: 16 / 10; margin-bottom: 8px; overflow: hidden; border-radius: var(--r-sm); background: var(--bg-sub); }
+.ix-peek-cover .dk-type { width: 100%; height: 100%; border-radius: 0; }
+.ix-peek-cover img { width: 100%; height: 100%; object-fit: contain; }
 .ix-search-hero .search-input { width:100%; max-width:none; min-width:0; }
 .ix-maybe { display: flex; align-items: center; justify-content: center; gap: var(--space-sm); padding: 14px 12px; color: var(--ink-2); font-size: var(--t-sm); }
 .ix-maybe-title { display: flex; align-items: baseline; gap: 9px; margin: 8px 0 6px; color: var(--ink); font-size: var(--t-sm); font-weight: 600; }
@@ -74,7 +94,7 @@
 .ix-legend { display:flex; flex-wrap:wrap; gap:4px 14px; color:var(--ink-2); font-size:var(--t-sm); }.ix-legend small { margin-inline-start:auto; font-size:inherit; }.ix-legend span { display:inline-flex; align-items:center; gap:5px; }.ix-legend i { width:7px; height:7px; border-radius:50%; background:var(--accent); }.ix-legend i[data-state="failed"] { background:var(--danger); }.ix-legend i[data-state="partial"] { background:var(--warning); }.ix-legend i:is([data-state="waiting"],[data-state="model"],[data-state="unsupported"],[data-state="large"]) { background:var(--ink-3); }
 .ix-section { display:grid; gap:10px; }.ix-scope { padding:13px 16px !important; }.ix-scope + .ix-scope { border-top:1px solid var(--rule-soft); }.ix-scope small { display:block; margin-top:3px; color:var(--ink-3); font-size:var(--t-xs); line-height:1.5; }.ix-paths { display:grid; gap:4px; margin:10px 0 0; padding:0; list-style:none; }.ix-paths li { display:flex; align-items:center; gap:8px; min-width:0; min-height:30px; padding:4px 7px; border:1px solid var(--line); border-radius:var(--r-sm); background:var(--bg-sub); }.ix-paths li span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink-2); font-size:var(--t-sm); }.ix-paths li svg:first-child { color:var(--accent); }
 .ix-count { margin-left:5px; color:var(--ink-3); font-size:var(--t-xs); font-weight:500; }.ix-danger { color:var(--danger); }.ix-progress { width:100%; height:5px; accent-color:var(--accent-fill); }
-@container desktop-page (width < 740px) { .ix-search-hero { grid-template-columns:minmax(0,1fr); }.ix-search-hero .ix-mode { justify-self:start; } }
+@container desktop-page (width < 740px) { .ix-search-hero { grid-template-columns:auto minmax(0,1fr); }.ix-search-hero .search-input { grid-area:2 / 1 / auto / -1; }.ix-search-hero .ix-status { justify-self:end; } }
 @container desktop-page (width < 500px) { .ix-apply > span { flex-basis:100%; } }
 
 /* 结果详情沿用文件信息弹框（20-files.css 的 dk-ins-*），这里只补匹配内容、标签和索引状态。 */
@@ -151,18 +171,18 @@
 .ix-notes li { display: flex; align-items: center; gap: 9px; }
 .ix-notes svg { flex: none; color: var(--ink-3); }
 
-/* 一行筛选：平时只有文字，选中后换成强调色。索引状态和智能文件夹靠右。 */
+/* 一行筛选：平时只有文字，选中后换成强调色。索引状态在搜索行右侧，写法相同。 */
 .ix-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: -4px 0 -4px -8px; font-size: var(--t-sm); }
-.ix-filters .ix-filter, .ix-filter-tag {
+:is(.ix-filters, .ix-search-hero) .ix-filter, .ix-filter-tag {
   display: inline-flex; align-items: center; gap: 5px; width: auto; min-width: 0; height: var(--h-sm); min-height: 0; padding: 0 8px;
   border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); font: 500 var(--t-sm)/1 var(--font); white-space: nowrap;
 }
-.ix-filters .ix-filter > span:not(.spinner) { max-width: 180px; overflow: hidden; line-height: 1.5; text-overflow: ellipsis; }
+:is(.ix-filters, .ix-search-hero) .ix-filter > span:not(.spinner) { max-width: 180px; overflow: hidden; line-height: 1.5; text-overflow: ellipsis; }
 .ix-sort { display: contents; }
 @container desktop-page (width >= 720px) { .ix-sort { display: none; } }
-.ix-filters svg { flex: none; color: var(--ink-3); }
-.ix-filters .ix-filter:hover, .ix-filters .ix-filter.is-active, .ix-filter-tag:hover { background: var(--bg-hover); color: var(--ink); }
-.ix-filters .ix-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+:is(.ix-filters, .ix-status) svg { flex: none; color: var(--ink-3); }
+:is(.ix-filters, .ix-search-hero) .ix-filter:hover, .ix-filters .ix-filter.is-active, .ix-filter-tag:hover { background: var(--bg-hover); color: var(--ink); }
+:is(.ix-filters, .ix-search-hero) .ix-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .ix-filters .is-on, .ix-filters .is-on:hover { background: var(--accent-soft); color: var(--accent-text); }
 .ix-filters .is-on svg { color: currentColor; }
 .ix-filter-tag input { width: 84px; padding: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; }
@@ -170,7 +190,7 @@
 .ix-filter-tag:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .ix-filters .ix-filter-clear { color: var(--ink-3); }
 .ix-filters-end { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
-.ix-filters .ix-status { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.ix-search-hero .ix-status { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .ix-status > i { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
 .ix-status > i[data-attention] { background: var(--warning); }
 .ix-status > .spinner { width: 12px; height: 12px; }
@@ -203,7 +223,7 @@
 
 /* 搜索页保留已选条件，状态图例直接筛选。 */
 .ix-filters-end { flex-wrap: wrap; }
-.ix-filters button[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+:is(.ix-filters, .ix-search-hero) button[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
 .ix-legend button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; margin: -3px -6px; border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; cursor: pointer; }
 .ix-legend button:hover, .ix-legend button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .ix-via { color: var(--accent-text); margin-right: 8px; }

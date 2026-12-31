@@ -332,6 +332,13 @@
 .extract-destination { margin-top: -8px !important; overflow-wrap: anywhere; }
 .extract-picker { max-height: 280px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-md); }
 /* 解压：选择部分文件的目录树 */
+/* 解压前汇总与保存位置重名的文件。 */
+.extract-clashes { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--warning-soft); font-size: var(--text-sm); }
+.extract-clashes p { display: flex; align-items: flex-start; gap: 8px; margin: 0; }
+.extract-clashes svg { flex: none; margin-top: 2px; color: var(--warning); }
+.extract-clashes summary { width: max-content; margin-inline-start: 24px; color: var(--ink-2); font-size: var(--text-xs); cursor: pointer; }
+.extract-clashes ul { max-height: 132px; margin: 6px 0 0 24px; padding: 0; overflow: auto; list-style: none; font-size: var(--text-xs); }
+.extract-clashes li { overflow: hidden; padding: 2px 0; text-overflow: ellipsis; white-space: nowrap; }
 .extract-select { display: grid; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
 .extract-select.is-loading { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 120px; color: var(--ink-3); font-size: var(--text-sm); }
 .extract-select-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); }
@@ -493,6 +500,8 @@ button.extract-tree-toggle:hover { background: var(--surface-sunken); color: var
 .preview-meta .preview-meta-date { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .preview-meta-public { display: inline-flex; align-items: center; gap: 4px; color: var(--public-ink); }
 .preview-meta-public svg { flex: none; }
+/* 有未保存的编辑：桌面端隐藏日期、按顺序排列时也始终在最后。 */
+.modal .preview-meta > .preview-meta-dirty { color: var(--warning); }
 .modal-actions-divider { width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
 /* 文件已完整缓存在本机：ArtPlayer 的「已加载」只跟随浏览器缓冲位置，改为显示全满（宽度由播放器内联写入，只能覆盖）。 */
 .preview-stage.is-cached .art-progress-loaded { width: 100% !important; }

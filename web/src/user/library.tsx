@@ -246,7 +246,7 @@ function groupBy<T>(items: T[], key: (item: T) => string) {
   return groups;
 }
 const clock = (seconds?: number) => seconds ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}` : "";
-/** 专辑与歌单的总时长写成「4 小时 35 分」「8 分 6 秒」，比 274:51 好读。 */
+/** 专辑、歌单与影视文件夹的总时长写成「4 小时 35 分」「8 分 6 秒」，比 274:51 好读。 */
 const totalTime = (seconds: number) => {
   const value = Math.round(seconds), hours = Math.floor(value / 3600), minutes = Math.floor(value % 3600 / 60);
   return hours ? `${hours} 小时 ${minutes} 分` : minutes ? `${minutes} 分 ${value % 60} 秒` : `${value % 60} 秒`;
@@ -276,7 +276,7 @@ function LibrarySearch({ search, placeholder }: { search: ReturnType<typeof useS
   </div>;
 }
 
-/** 详情页头图后面的一层光晕，颜色取自封面。只有静态渐变，不影响滚动。 */
+/** 网页详情页头图后面的一层光晕，颜色取自封面。只有静态渐变，不影响滚动。桌面端的详情页不取封面颜色。 */
 function Ambience({ art }: { art?: api.LibraryItem }) {
   const cache = useContext(LibraryContext).thumbnailCache;
   const small = art && api.fileThumbnail(art);
@@ -296,7 +296,7 @@ function CollectionHeader({ title, parent, onBack, kind, latin, summary, cover, 
     {pathHost && <span aria-current="page" title={title}>{title}</span>}
   </nav>;
   return <>
-    <Ambience art={art} />
+    {!workspace && <Ambience art={art} />}
     {workspace
       ? pathHost === undefined ? path : pathHost && createPortal(path, pathHost)
       : <nav className="library-breadcrumbs" aria-label="当前位置">
@@ -755,7 +755,9 @@ function MediaFolder({ view, folder, onBack, onOpenLocation, workspace }: {
   const open = usePreviewOpener(items);
   const total = items.reduce((sum, track) => sum + (track.media?.duration ?? 0), 0);
   const count = `${items.length}${library.hasMore ? "+" : ""} ${config.unit}${view === "photos" ? "照片" : workspace ? config.noun : ""}`;
-  const summary = [count, view !== "photos" && total ? clock(total) : null].filter(Boolean).join(" · ");
+  // 有些视频还没有读到时长，总数只含已知的部分，要写明还差几个。
+  const unknown = view === "videos" && total ? items.filter(item => !item.media?.duration).length : 0;
+  const summary = [count, view !== "photos" && total ? totalTime(total) : null, unknown ? `另有 ${unknown} 个时长未知` : null].filter(Boolean).join(" · ");
   useReport(library.loading ? null : summary);
   const months = useMemo(() => view === "photos" ? groupBy(items, photoMonth) : [], [view, items]);
   const firstMonth = !library.loading && !library.error ? months[0] : undefined;

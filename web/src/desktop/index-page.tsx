@@ -13,7 +13,7 @@ import { Highlight, IndexIcon, entryOf, fileActions, indexCovers, lead, useIndex
 import { LocalBadge, LocalCard, localAvailable, useLocalStates } from "./local";
 import { batchActions } from "./task-batch";
 import { TaskPagination, TaskTable, type SortColumn, type SortState, type TaskRow, RowAction } from "./task-table";
-import { IndexContext, type ContextTarget } from "./index-context";
+import { ContextBlocks, useIndexContext, IndexContext, type ContextTarget } from "./index-context";
 import { InsTool } from "./inspector";
 import { IndexCard, IndexStateText, explain, states } from "./index-info";
 import { kinds, useIndex, indexSummary, Summary, kindIcons, type Status, type IndexRequest } from "./smart-index";
@@ -145,6 +145,30 @@ function IndexDetails({hit,query,matchSource,context,icon,local,invoke,onOpen,on
     </div>
   </Modal>;
 }
+/** 右侧预览：匹配处的原文上下文（标出查询词）。没有可引用的文字时显示封面与类型。窗口较窄时不出现，改用「匹配依据」弹框。 */
+function IndexPeek({hit,query,offline,invoke,icon,onOpen,onFolder,onAsk,onDetails,onClose}:{hit:Hit;query:string;offline:boolean;invoke:ReturnType<typeof useIndex>["invoke"];icon:ReactNode;
+  onOpen?:(place?:Match)=>void;onFolder:()=>void;onAsk?:()=>void;onDetails:()=>void;onClose:()=>void}) {
+  const q = query.trim(), quotable = !!q && !!hit.via && !["clip","frames","path","tag","label"].includes(hit.via);
+  // ref 每次查询都是新的，内容相同时也要换成当前的授权编号。
+  const target = useMemo(()=>quotable ? {...hit,match:hit.text,query:q} : undefined,[hit.ref,hit.text,q,quotable]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const {data,error,busy} = useIndexContext(target,invoke), active = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null);
+  useEffect(()=>{ const node=active.current, box=body.current; if (node && box) box.scrollTop=node.offsetTop-box.offsetTop-24; },[data]);
+  return <aside className="ix-peek" aria-label={`预览 ${baseName(hit.key)}`}>
+    <header><div><strong title={hit.key}>{baseName(hit.key)}</strong><small title={"/"+parentPath(hit.key)}>/{parentPath(hit.key)}</small></div>
+      <button type="button" className="dk-icon-button" title="关闭预览" aria-label="关闭预览" onClick={onClose}><Icon name="x" size={14}/></button></header>
+    <div className="ix-peek-tools">
+      <Button size="sm" variant="primary" disabled={offline || !onOpen} onClick={()=>onOpen?.()}>{position(hit)&&quotable ? "打开到这里" : "打开"}</Button>
+      <Button size="sm" icon="folder" onClick={onFolder}>所在文件夹</Button>
+      <Menu label="更多操作" items={[...(onAsk ? [{label:"问助手",icon:"sparkle" as const,onSelect:onAsk}] : []),{label:evidenceLabel(hit)?"查看匹配依据":"查看文件详情",icon:"info",onSelect:onDetails}]}/>
+    </div>
+    <div ref={body} className="ix-peek-body" aria-busy={busy || undefined}>
+      {data && target ? <ContextBlocks target={target} data={data} anchor={active}/>
+        : <>{(!quotable || error) && <><div className="ix-peek-cover">{icon}</div>
+          {quotable && hit.text && <p className="ix-quote"><Highlight text={hit.text} query={query}/></p>}</>}
+          {error ? <p className="kb-muted">{error}</p> : busy ? <p className="kb-muted" role="status">正在读取原文…</p> : <p className="kb-muted">{[kinds[hit.kind],formatBytes(hit.size),hit.modified ? formatFileDate(hit.modified) : "",evidenceLabel(hit)].filter(Boolean).join(" · ")}</p>}</>}
+    </div>
+  </aside>;
+}
 const stateIcons:Record<string,IconName> = {ready:"checkCircle",partial:"adjustments",waiting:"clock",model:"download",failed:"alert",large:"archive",unsupported:"file"};
 
 /** 一行筛选里的下拉：未选时显示名称，选中后显示取值并换成强调色。 */
@@ -194,6 +218,8 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   },[request]);
   const imageReady = mode!=="image" || !!similar || status?.models.ready!==false;
   const [advanced,setAdvanced] = useState(false);
+  // 右侧预览按路径记住当前行，后台换了结果也能接上；内容区不够宽时不显示。
+  const [peeked,setPeeked] = useState<string>(), [wide,setWide] = useState(false);
   const [showStatus,setShowStatus] = useState<boolean>(), [savingFolder,setSavingFolder] = useState(false);
   const page = useRef<HTMLDivElement>(null);
   const debounce = useRef<number>();
@@ -264,6 +290,14 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   useEffect(()=>setChanged(false),[result?.snapshot]);
   // 换了搜索方式，旧结果没有参考价值。
   useEffect(()=>setResult(undefined),[mode,similar,groups]);
+  useEffect(()=>{
+    const node = page.current;
+    if (!node) return;
+    const observer = new ResizeObserver(()=>setWide(node.clientWidth>=880));
+    observer.observe(node);
+    return ()=>observer.disconnect();
+  },[enabled,!status]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const peek = wide ? result?.hits.find(h=>h.key===peeked) : undefined;
   const files = useMemo(()=>(result?.hits ?? []).map(entryOf),[result?.hits]), local = useLocalStates(files);
   useEffect(()=>onIndexReset?.(()=>{generation.current++;setResult(undefined);setChosen(undefined);setQuery("");setSimilar("");setRoot("");setSource("");setContext(undefined);}),[]);
   useEffect(()=>{onStats(!enabled?"智能索引未开启":result && (query.trim() || similar || filtered) ? `${(result.clear ?? result.hits.length).toLocaleString()} 项结果` : `本机索引 · ${formatBytes(status!.bytes)}`);},[onStats,enabled,status?.bytes,result?.clear,result?.hits.length,query,similar,filtered]);
@@ -341,7 +375,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const columns = {status:hits.some(h=>h.via) ? "匹配位置" : "类型",size:"大小",runner:"索引状态",place:"所在目录",time:hits.some(h=>h.modified) ? "修改时间" : ""},
     sorting = {value:sortable ? sort : null,columns:(sortable ? ["name","size","time"] : []) as SortColumn[],onChange:setSort};
   const results = (hits:Hit[],label:string,scope:string)=>
-    <TaskTable onHold={hold} sorting={sorting} batch={batch} scope={[searchEpoch.current,result?.number,scope].join()} label={label} rows={hits.map(row)} columns={columns}/>;
+    <TaskTable onHold={hold} peek={{current:peek?.key,show:setPeeked}} sorting={sorting} batch={batch} scope={[searchEpoch.current,result?.number,scope].join()} label={label} rows={hits.map(row)} columns={columns}/>;
   // 从文件页带来的文件夹不一定在分析范围里。
   const roots = status.policy!.roots, places = root && !roots.includes(root) ? [root,...roots] : roots;
   const outside = !!root && !roots.some(r=>root.startsWith(r) || r.startsWith(root)) || !!root && status.policy!.exclude.some(x=>root.startsWith(x));
@@ -350,27 +384,28 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
     {toolsHost && createPortal(<>
       <button type="button" className="dk-tool" aria-label="索引设置" title="索引设置" onClick={configure}><Icon name="settings" size={16}/></button>
     </>,toolsHost)}
-    <div className="ix-search-hero"><div className="ix-mode"><Segmented label="搜索模式" value={mode} onChange={v=>{setSimilar("");setMode(v);setKind("");setGroups(false);setSource("");}} options={[{value:"text",label:"全文"},{value:"image",label:"中文搜图"}]}/></div><SearchInput value={query} label="搜索索引内容" placeholder={mode==="image"?"描述画面，如海边日落":"空格分词，双引号查短语，减号排除，如 “租赁 合同” -草稿"} onChange={v=>{setSimilar("");setGroups(false);setQuery(v);}} onClear={()=>setQuery("")} onSubmit={()=>void search()}/></div>
+    <div className="ix-search-hero"><div className="ix-mode"><Segmented label="搜索模式" value={mode} onChange={v=>{setSimilar("");setMode(v);setKind("");setGroups(false);setSource("");}} options={[{value:"text",label:"全文"},{value:"image",label:"中文搜图"}]}/></div><SearchInput value={query} label="搜索索引内容" placeholder={mode==="image"?"描述画面，如海边日落":"空格分词，双引号查短语，减号排除，如 “租赁 合同” -草稿"} onChange={v=>{setSimilar("");setGroups(false);setQuery(v);}} onClear={()=>setQuery("")} onSubmit={()=>void search()}/>
+      <button type="button" className="ix-filter ix-status" aria-expanded={expanded} title="查看索引状态" onClick={()=>setShowStatus(!expanded)}>
+          {status.busy ? <span className="spinner" aria-hidden="true"/> : <i data-attention={attention || !!status.counts.failed || undefined}/>}<span>{expanded ? "收起状态" : attention || status.busy ? statusTitle : status.counts.failed ? `${status.counts.failed} 项分析失败` : covered}</span><Icon name="chevronDown" size={13}/></button></div>
+    {/* 平时只有「筛选」和已选的条件，展开后才列出全部条件。 */}
     <div className="ix-filters" role="group" aria-label="筛选">
-      {mode!=="image" && !similar && <FilterMenu label="文件类型" all="全部类型" value={kind} onChange={v=>{setKind(v);if (v && v!=="image") setGroups(false);}} options={Object.entries(kinds).map(([value,label])=>({value,label,icon:kindIcons[value]}))}/>}
-      {(places.length>1 || !!root) && <FilterMenu label="目录" all="全部目录" value={root} onChange={v=>{setRoot(v);setSimilar("");}} options={places.map(r=>({value:r,label:"/"+r,icon:"folder"}))}/>}
+      <button type="button" className="ix-filter" aria-expanded={advanced} onClick={()=>setAdvanced(!advanced)}><Icon name="filter" size={13}/><span>{advanced?"收起筛选":"筛选"}</span></button>
+      {(advanced || kind) && mode!=="image" && !similar && <FilterMenu label="文件类型" all="全部类型" value={kind} onChange={v=>{setKind(v);if (v && v!=="image") setGroups(false);}} options={Object.entries(kinds).map(([value,label])=>({value,label,icon:kindIcons[value]}))}/>}
+      {(advanced && places.length>1 || !!root) && <FilterMenu label="目录" all="全部目录" value={root} onChange={v=>{setRoot(v);setSimilar("");}} options={places.map(r=>({value:r,label:"/"+r,icon:"folder"}))}/>}
       {(advanced || days) && <FilterMenu label="修改时间" all="任何时间" value={days} onChange={setDays} options={Object.entries(periods).map(([value,label])=>({value,label,icon:"clock"}))}/>}
-      {(mode==="text") && !groups && !similar && <FilterMenu label="匹配来源" all="全部来源" value={source} onChange={setSource} options={[
+      {(advanced || source) && (mode==="text") && !groups && !similar && <FilterMenu label="匹配来源" all="全部来源" value={source} onChange={setSource} options={[
         {value:"path",label:"名称和路径",icon:"folder"},{value:"text",label:"文档正文",icon:"fileText"},{value:"ocr",label:"图片文字",icon:"image"},
         {value:"speech",label:"语音转写",icon:"audio"},{value:"subtitle",label:"歌词和字幕",icon:"video"},{value:"tag",label:"媒体信息",icon:"tag"},{value:"label",label:"人工标签",icon:"tag"},
       ]}/>}
       {(advanced || filter) && <FilterMenu label="分析状态" all="全部状态" value={filter} onChange={setFilter} options={Object.entries(states).map(([value,label])=>({value,label,icon:stateIcons[value]}))}/>}
       {(advanced || tag) && <label className={`ix-filter-tag${tag?" is-on":""}`}><Icon name="tag" size={13}/><input aria-label="人工标签" placeholder="标签" value={tag} onChange={e=>setTag(e.target.value)}/></label>}
       {(advanced || groups) && (!kind || kind==="image") && !similar && !source && !query.trim() && mode==="text" && <button type="button" className={`ix-filter${groups?" is-on":""}`} aria-pressed={groups} title="把相似的图片归为一组" onClick={()=>setGroups(v=>!v)}><span>相似分组</span></button>}
-      <button type="button" className="ix-filter" aria-expanded={advanced} onClick={()=>setAdvanced(!advanced)}><span>{advanced?"收起筛选":"更多筛选"}</span><Icon name="chevronDown" size={13}/></button>
       {filtered && <button type="button" className="ix-filter ix-filter-clear" onClick={clearFilters}><Icon name="x" size={13}/><span>清除</span></button>}
       <div className="ix-filters-end">
         {/* 平时点表头排序；窄窗口收起了大小与时间列，改用这个菜单。 */}
         {sortable && <span className="ix-sort"><FilterMenu label="排序" all={query.trim() ? "相关程度" : "默认排序"} value={sort ? `${sort.key}-${sort.desc?"desc":"asc"}` : ""} onChange={value=>setSort(sorts[value]?.value ?? null)}
           options={Object.entries(sorts).map(([value,{label}])=>({value,label,icon:"list"}))}/></span>}
         <Menu label="智能文件夹" className="ix-filter" items={folders}><Icon name="bookmark" size={13}/><span>智能文件夹</span><Icon name="chevronDown" size={13}/></Menu>
-        <button type="button" className="ix-filter ix-status" aria-expanded={expanded} title="查看索引状态" onClick={()=>setShowStatus(!expanded)}>
-          {status.busy ? <span className="spinner" aria-hidden="true"/> : <i data-attention={attention || !!status.counts.failed || undefined}/>}<span>{expanded ? "收起状态" : attention || status.busy ? statusTitle : status.counts.failed ? `${status.counts.failed} 项分析失败` : covered}</span><Icon name="chevronDown" size={13}/></button>
       </div>
     </div>
     {expanded && <Summary status={status} run={run} filter={filter} onFilter={setFilter}/>}
@@ -385,7 +420,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
     {failure && <Notice tone="warning"><p>{failure}</p>{result && <Button size="sm" onClick={()=>void search(result.number,result)}>重试</Button>}</Notice>}
     {outside && <Notice tone="warning"><p>「{baseName(root.replace(/\/$/,""))}」不在智能索引的分析目录里，还不能搜索其中的内容。</p><Button size="sm" onClick={configure}>前往设置</Button></Notice>}
     {imageReady && !result && loading && <LoadingState label={visualQuery ? "正在比对画面…" : "正在查询…"} />}
-    {imageReady && result && <div className="ix-results" data-quoted={hits.some(h=>h.via && !["clip","path"].includes(h.via)) || undefined} aria-busy={pending || undefined}>
+    {imageReady && result && <div className={`ix-split${peek ? " has-peek" : ""}`}><div className="ix-results" data-quoted={hits.some(h=>h.via && !["clip","path"].includes(h.via)) || undefined} aria-busy={pending || undefined}>
       {(sure.length>0 || !maybe) && <div className="dk-transfer-section">{sure.length ? results(sure,"内容搜索结果","")
         : !failure && !outside && <EmptyState icon="search" title={visualQuery ? "没有找到符合描述的图片" : "已分析范围内没有匹配结果"}
           description={status.busy ? "仍在分析，完成的文件会陆续出现。" : visualQuery ? "可以换一种说法，或把画面描述得具体一些。" : filtered ? "可以清除筛选再试，尚未分析的文件不会出现。" : "可以减少关键词再试。尚未分析的文件只能按文件名搜索。"}
@@ -399,6 +434,9 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
         <span>{sure.length ? `另有 ${maybe} 项可能相关，把握不大` : `没有找到明确符合的图片，有 ${maybe} 项可能相关`}</span>
         <Button size="sm" icon="chevronDown" disabled={loading} onClick={()=>void search(Math.floor((result.clear ?? 0)/pageSize)+1,result,true)}>显示</Button></div>}
       {unsure.length>0 && <div className="dk-transfer-section"><h3 className="ix-maybe-title">可能相关<small>画面不完全相符，按接近程度排列</small></h3>{results(unsure,"可能相关的图片","maybe")}</div>}
+    </div>
+    {peek && <IndexPeek hit={peek} query={query} offline={offline} invoke={invoke} icon={icon(peek,"large")} onOpen={()=>void open(peek)} onFolder={()=>onOpenFolder(parentPath(peek.key))}
+      onAsk={ask && !offline ? ()=>ask([entryOf(peek)]) : undefined} onDetails={()=>setChosen(peek)} onClose={()=>setPeeked(undefined)}/>}
     </div>}
     {imageReady && result && (()=>{
       const total = countOf(result), turn = (number:number)=>void search(number,result);

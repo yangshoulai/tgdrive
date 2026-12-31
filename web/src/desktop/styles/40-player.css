@@ -16,7 +16,7 @@
   }
 }
 
-:root[data-shell]:not(.assistant-open) body:has(.modal-backdrop.is-minimized > .preview-modal-audio) .toaster {
+:root[data-shell] body:has(.modal-backdrop.is-minimized > .preview-modal-audio) .toaster {
   bottom: calc(var(--status-height) + 144px);
 }
 

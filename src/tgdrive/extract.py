@@ -70,6 +70,7 @@ SEVEN_ZIP_VOLUME = re.compile(r"(.*\.7z)\.[0-9]{3,}\Z", re.IGNORECASE)
 RAR_NUMBERED_VOLUME = re.compile(r"(.*)\.part([0-9]+)\.rar\Z", re.IGNORECASE)
 RAR_LEGACY_VOLUME = re.compile(r"(.*)\.(rar|[r-z][0-9]{2})\Z", re.IGNORECASE)
 SAMPLE = 500                  # 预览列出的条目数
+CONFLICT_NAMES = 5000
 JOB_KEEP = 3600               # 已结束任务的详细内存记录保留时间（秒）
 CHECKPOINT_INTERVAL = 5       # 大量小文件完成写入时节流历史更新
 DIRECTORY_CACHE = 8           # 在线浏览时缓存的中央目录个数
@@ -1018,6 +1019,8 @@ class ArchiveService:
             existing = await self.objects.metadata.run_in_thread(self._existing, scope, targets)
             result["conflicts"] = len(existing)
             result["conflict_bytes"] = sum(existing.values())
+            # 解压前逐个列出重名的文件；只解压一部分时界面按所选文件从这里统计。
+            result["conflict_names"] = [target[len(destination):] for target in targets if target in existing][:CONFLICT_NAMES]
         return result
 
     # ----- 在线浏览（ZIP） -----

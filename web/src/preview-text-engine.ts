@@ -1,6 +1,6 @@
 /** CodeMirror 与 Markdown 引擎的独立入口，不依赖 React。 */
 import { Compartment, EditorState } from "@codemirror/state";
-import { EditorView, drawSelection, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
+import { EditorView, drawSelection, getDialog, highlightSpecialChars, keymap, lineNumbers, showDialog } from "@codemirror/view";
 import { HighlightStyle, StreamLanguage, syntaxHighlighting, type StreamParser } from "@codemirror/language";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { defaultKeymap, history, historyKeymap, indentLess, insertTab } from "@codemirror/commands";
@@ -29,7 +29,7 @@ import { highlight, languageOf } from "./highlight";
 
 const modes: Record<string, StreamParser<unknown>> = { c, cpp, java, csharp, kotlin, scala, dart, js: javascript, javascript, typescript, json, python, shell, go, rust, css, html, xml, yaml, toml, ruby, swift, lua, ini: properties, diff, docker: dockerFile, sql: standardSQL };
 /** 文本视图：默认只读；setEditable(true) 进入编辑（撤销重做、标准编辑键、⌘S 保存）。 */
-export function createTextView(container: HTMLElement, source: string, name: string, options: { onChange?: () => void; onSave?: () => void } = {}) {
+export function createTextView(container: HTMLElement, source: string, name: string, options: { onChange?: () => void; onSave?: () => void; /** 滚动后最上面一行的行号。 */ onTopLine?: (line: number) => void } = {}) {
   const wrapping = new Compartment(), editing = new Compartment();
   // 编辑保存要逐字节保留换行：只用 CRLF 的文件按 CRLF 拆行与拼接；其他文件按 LF，残留的 CR 作为普通字符保留，不被规整掉。
   const separator = source.includes("\r\n") && !/(^|[^\r])\n/.test(source) ? "\r\n" : "\n";
@@ -56,7 +56,7 @@ export function createTextView(container: HTMLElement, source: string, name: str
   const view = new EditorView({ parent: container, state: EditorState.create({ doc: source, extensions: [
     // 只保留阅读所需能力，避免默认编辑器的光标、当前行高亮和折叠留白。
     lineNumbers(), highlightSpecialChars(), drawSelection(), highlightSelectionMatches(),
-    search({ top: true }), keymap.of(searchKeymap), history(), EditorState.lineSeparator.of(separator), editing.of(readOnly),
+    search({ top: true }), keymap.of([{ key: "Mod-Alt-g", run: () => { gotoLine(); return true; } }, ...searchKeymap]), history(), EditorState.lineSeparator.of(separator), editing.of(readOnly),
     EditorView.updateListener.of(update => { if (update.docChanged) options.onChange?.(); }),
     EditorState.phrases.of({ "Find": "查找", "next": "下一处", "previous": "上一处", "all": "全部", "match case": "区分大小写", "regexp": "正则表达式", "by word": "完整单词", "close": "关闭", "No matches": "没有匹配项" }),
     wrapping.of(EditorView.lineWrapping), ...(mode ? [StreamLanguage.define(mode)] : []),
@@ -82,13 +82,40 @@ export function createTextView(container: HTMLElement, source: string, name: str
       "&.cm-focused": { outline: "none" },
     }),
   ] }) });
+  const lineAt = (number: number) => view.state.doc.line(Math.max(1, Math.min(number, view.state.doc.lines)));
+  const reveal = (number: number) => {
+    const line = lineAt(number);
+    // 只读时选中整行便于看到；编辑时只放光标，免得接着输入把这一行替换掉。
+    view.dispatch({ selection: view.state.readOnly ? { anchor: line.from, head: line.to } : { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
+  };
+  /** 「跳转到行」与查找框在同一位置（顶部），样式见 .cm-goto-line。 */
+  const gotoLine = () => {
+    const opened = getDialog(view, "cm-goto-line");
+    if (opened) { opened.dom.querySelector("input")?.select(); return; }
+    const { close, result } = showDialog(view, {
+      class: "cm-goto-line", top: true, focus: true, label: "跳转到行", submitLabel: "跳转",
+      input: { type: "text", name: "line", inputmode: "numeric", autocomplete: "off", placeholder: `1–${view.state.doc.lines}`, "aria-label": `行号，1 到 ${view.state.doc.lines}` },
+    });
+    void result.then(form => {
+      const number = Number((form?.elements.namedItem("line") as HTMLInputElement | null)?.value.replace(/[,，\s]/g, ""));
+      view.dispatch({ effects: close });
+      if (Number.isInteger(number) && number > 0) reveal(number);
+    });
+  };
+  let settle = 0;
+  const topLine = () => view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop + 1).from).number;
+  if (options.onTopLine) view.scrollDOM.addEventListener("scroll", () => {
+    window.clearTimeout(settle);
+    settle = window.setTimeout(() => options.onTopLine!(topLine()), 250);
+  }, { passive: true });
   return {
-    destroy: () => view.destroy(), search: () => { openSearchPanel(view); },
-    // 编辑器只渲染可见行，必须用编辑器自己的选区全选，复制时才包含屏幕外的内容。
-    reveal: (number: number) => {
-      const line = view.state.doc.line(Math.max(1, Math.min(number, view.state.doc.lines)));
-      view.dispatch({ selection: {anchor:line.from,head:line.to}, effects:EditorView.scrollIntoView(line.from,{y:"center"}) });
+    destroy: () => { window.clearTimeout(settle); view.destroy(); }, search: () => { openSearchPanel(view); }, gotoLine,
+    /** 恢复阅读位置：把这一行放到最上面，不改变选区。 */
+    restore: (number: number) => {
+      view.dispatch({ effects: EditorView.scrollIntoView(lineAt(number).from, { y: "start", yMargin: 0 }) });
     },
+    reveal,
+    // 编辑器只渲染可见行，必须用编辑器自己的选区全选，复制时才包含屏幕外的内容。
     selectAll: () => { view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }); view.focus(); },
     setWrapping: (enabled: boolean) => view.dispatch({ effects: wrapping.reconfigure(enabled ? EditorView.lineWrapping : []) }),
     setEditable: (enabled: boolean) => { view.dispatch({ effects: editing.reconfigure(enabled ? writable : readOnly) }); if (enabled) view.focus(); },

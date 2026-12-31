@@ -23,6 +23,50 @@ export function ArchivePreview(props: ArchiveProps) {
   return <WebSnapshotPreview file={props.file} downloadUrl={props.downloadUrl} onBrowse={() => setShowContents(true)} onSelectVersion={props.onSelectVersion} />;
 }
 
+type FolderNode = { path: string; name: string; children: FolderNode[] };
+/** 压缩包里的全部文件夹（没有目录条目的也算）。 */
+function folderTree(entries: api.ArchiveEntry[]): FolderNode {
+  const root: FolderNode = { path: "", name: "", children: [] }, nodes = new Map([["", root]]);
+  for (const entry of entries) {
+    const parts = entry.name.split("/"); if (!entry.dir) parts.pop();
+    let parent = root;
+    for (const part of parts) {
+      if (!part) continue;
+      const path = `${parent.path}${part}/`;
+      let node = nodes.get(path);
+      if (!node) { node = { path, name: part, children: [] }; nodes.set(path, node); parent.children.push(node); }
+      parent = node;
+    }
+  }
+  for (const node of nodes.values()) node.children.sort((a, b) => names.compare(a.name, b.name));
+  return root;
+}
+const names = new Intl.Collator("zh-CN", { numeric: true });
+
+/** 左侧目录：窗口够宽时显示，点一下在右侧列出里面的文件；当前文件夹的上级总是展开。 */
+function ArchiveFolders({ entries, label, current, onOpen }: { entries: api.ArchiveEntry[]; label: string; current: string; onOpen: (folder: string) => void }) {
+  const root = useMemo(() => folderTree(entries), [entries]);
+  const [open, setOpen] = useState<Set<string>>(() => new Set(root.children.length === 1 ? [root.children[0].path] : []));
+  useEffect(() => {
+    if (!current) return;
+    const parents = current.split("/").slice(0, -2).map((_, index, parts) => parts.slice(0, index + 1).join("/") + "/");
+    setOpen(old => parents.every(path => old.has(path)) ? old : new Set([...old, ...parents]));
+  }, [current]);
+  const rows: { node: FolderNode; depth: number }[] = [];
+  const walk = (nodes: FolderNode[], depth: number) => { for (const node of nodes) { rows.push({ node, depth }); if (open.has(node.path)) walk(node.children, depth + 1); } };
+  walk(root.children, 1);
+  if (!rows.length) return null;
+  const toggle = (path: string) => setOpen(old => { const next = new Set(old); if (!next.delete(path)) next.add(path); return next; });
+  return <nav className="preview-archive-tree" aria-label="压缩包里的文件夹">
+    <div className={`preview-archive-folder${current ? "" : " is-current"}`}><button type="button" aria-current={current ? undefined : "true"} title={label} onClick={() => onOpen("")}><Icon name="archive" size={16} /><span>{label}</span></button></div>
+    {rows.map(({ node, depth }) => <div key={node.path} className={`preview-archive-folder${node.path === current ? " is-current" : ""}`} style={{ paddingInlineStart: Math.min(depth, 8) * 14 }}>
+      {node.children.length > 0 ? <button type="button" className={`preview-archive-twist${open.has(node.path) ? " is-open" : ""}`} aria-expanded={open.has(node.path)} aria-label={`${open.has(node.path) ? "收起" : "展开"} ${node.name}`} onClick={() => toggle(node.path)}><Icon name="chevronRight" size={12} /></button>
+        : <i aria-hidden="true" />}
+      <button type="button" aria-current={node.path === current ? "true" : undefined} title={node.path} onClick={() => onOpen(node.path)}><FileGlyph kind="folder" size={18} /><span>{node.name}</span></button>
+    </div>)}
+  </nav>;
+}
+
 function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: ArchiveProps & { onReadSnapshot?: () => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState("");
@@ -116,9 +160,9 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
         <Icon name="search" size={14} />
         <input type="search" placeholder="搜索压缩包里的文件" aria-label="搜索压缩包里的文件" value={query} spellCheck={false} onChange={event => setQuery(event.target.value)} />
       </label>
-      <span className="preview-table-count">{picked.size ? `已选 ${picked.size.toLocaleString()} / ${totals.files.toLocaleString()} 个文件 · ${formatBytes(pickedBytes)}`
-        : <>{totals.files.toLocaleString()} 个文件 · {formatBytes(totals.bytes)}{totals.bytes ? <span className="preview-table-packed"> · 压缩后 {formatBytes(totals.packed)}</span> : null}</>}</span>
     </div>
+    <div className="preview-archive-body">
+    <ArchiveFolders key={listing.etag} entries={entries} label={file.key.split("/").pop() ?? file.key} current={terms ? "" : folder} onOpen={path => { setQuery(""); setFolder(path); }} />
     <ul className="preview-archive-list" role="list">
       {folder && !terms && <li><button type="button" className="preview-archive-row" onClick={() => setFolder(folder.slice(0, -1).split("/").slice(0, -1).join("/").replace(/(.)$/, "$1/"))}>
         <Icon name="chevronLeft" size={16} /><span className="preview-archive-name">上一级</span></button></li>}
@@ -146,5 +190,8 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
       })}
       {!items.length && <li className="preview-table-empty">{terms ? `没有名称包含「${query.trim()}」的文件` : "这个文件夹是空的"}</li>}
     </ul>
+    </div>
+    <div className="preview-archive-status" role="status">{picked.size ? <><strong>已选 {picked.size.toLocaleString()} 个文件 · {formatBytes(pickedBytes)}</strong><span>共 {totals.files.toLocaleString()} 个</span></>
+      : <span>{totals.files.toLocaleString()} 个文件 · 解压后 {formatBytes(totals.bytes)}{totals.bytes ? ` · 压缩后 ${formatBytes(totals.packed)}` : ""}</span>}</div>
   </div></>;
 }

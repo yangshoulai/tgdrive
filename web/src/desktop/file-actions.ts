@@ -62,34 +62,51 @@ export function entryMenu(targets: Entry[], { privateSpace, source, externalFold
   const shareActions = shareEntries.filter(item => !("separator" in item));
   const shareMenu: MenuEntry | false = shareActions.length > 1 ? { id: "share-menu", label: "分享", submenu: shareEntries }
     : shareActions.length === 1 && shareActions[0] as MenuEntry;
-  const items: NativeMenuEntry[] = targets.length ? menuGroups<MenuEntry>(
-    [{ id: "open", label: "打开", enabled: Boolean(single) },
-      transfersAvailable && single?.kind === "file" && !api.isPrivatePath(single.key) && { id: "open-app", label: "用本机应用打开" },
-      source && single && { id: "show-folder", label: "打开所在文件夹" }],
-    [{ id: "download", label: `下载${count}`, enabled: transfersAvailable || targets.some(target => target.kind === "file") },
-      transfersAvailable && { id: "download-to", label: "下载到" },
-      ...(localAvailable ? localMenuItems(targets, local) : [])],
-    [single?.kind === "folder" && !privateSpace && { id: "new-tab", label: "在新标签页打开" },
-      single && { id: "rename", label: "重命名" },
-      !source && !privateSpace && onlyFiles && files.length > 1 && { id: "batch", label: "批量重命名", enabled: online && files.length <= api.MOVE_BATCH_LIMIT },
+  /** 收进二级菜单；只有一项时直接放在菜单里，没有时不出现。 */
+  const nest = (id: string, label: string, entries: NativeMenuEntry[]): MenuEntry | false => {
+    const actions = entries.filter(item => !("separator" in item));
+    return actions.length > 1 ? { id, label, submenu: entries } : actions.length === 1 && actions[0] as MenuEntry;
+  };
+  const info: MenuEntry | false = single?.kind === "file" && { id: "edit-info", label: singleKind === "audio" || singleKind === "video" ? "编辑信息" : "设置封面" };
+  const media = singleKind === "audio" || singleKind === "video";
+  const extract = extractable && { id: "extract", label: "解压" };
+  const compress = { id: "compress", label: "压缩为 ZIP", enabled: targets.length <= 200 };
+  const localMenu = nest("local-menu", "本机存储", menuGroups<MenuEntry>(
+    [transfersAvailable && { id: "download-to", label: "下载到" }],
+    localAvailable ? localMenuItems(targets, local) as MenuEntry[] : []));
+  const more = nest("more-menu", "更多操作", menuGroups<MenuEntry>(
+    [!media && info,
       !source && !privateSpace && single?.kind === "file" && { id: "versions", label: "文件版本", enabled: online },
-      { id: "move", label: "移动到" },
-      single?.kind === "file" && { id: "edit-info", label: singleKind === "audio" || singleKind === "video" ? "编辑信息" : "设置封面" },
       remuxable.length > 0 && { id: "remux", label: remuxable.length > 1 ? `优化 ${remuxable.length} 个视频的播放` : "优化视频播放", enabled: online },
-      editableImage && { id: "edit-image", label: "编辑图片" },
-      { id: "compress", label: "压缩为 ZIP", enabled: targets.length <= 200 },
-      extractable && { id: "extract", label: "解压" },
-      { id: "info", label: "显示信息" }],
+      Boolean(single) && compress],
     [onlyFiles && { id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" },
       single?.kind === "folder" && { id: isFavorite(single.key) ? "unpin" : "pin", label: isFavorite(single.key) ? "从侧栏移除" : "固定到侧栏" },
       audio.length > 0 && !privateSpace && { id: "playlist", label: audio.length > 1 ? `把 ${audio.length} 首歌加入歌单` : "添加到歌单" },
       !privateSpace && { id: "library", label: "媒体库收录" },
+      { id: "private", label: privateSpace ? "移出到全部文件" : "移入私密空间" }],
+    [canAsk && { id: "ask", label: "问助手" },
+      ...(indexed && !privateSpace ? [single?.kind === "folder" && { id: "index-folder", label: "搜索文件夹里的内容", enabled: online },
+        single?.kind === "folder" && knowledge && { id: "knowledge", label: "用作知识库", enabled: online },
+        singleKind === "image" && { id: "index-similar", label: "找相似图片", enabled: online }] : [])],
+  ));
+  // 第一层只留常用的约十项，按所选内容突出一项（图片的编辑、压缩包的解压、影音的信息、多选的批量操作），其余在「本机存储」「更多操作」里。
+  const items: NativeMenuEntry[] = targets.length ? menuGroups<MenuEntry>(
+    [single && { id: "open", label: "打开" },
+      transfersAvailable && single?.kind === "file" && !api.isPrivatePath(single.key) && { id: "open-app", label: "用本机应用打开" },
+      extract,
+      single?.kind === "folder" && !privateSpace && { id: "new-tab", label: "在新标签页打开" },
+      source && single && { id: "show-folder", label: "打开所在文件夹" }],
+    [{ id: "download", label: `下载${count}`, enabled: transfersAvailable || targets.some(target => target.kind === "file") },
       shareMenu,
-      { id: "private", label: privateSpace ? "移出到全部文件" : "移入私密空间" },
-      canAsk && { id: "ask", label: "问助手" }],
-    indexed && !privateSpace ? [single?.kind === "folder" && { id: "index-folder", label: "搜索文件夹里的内容", enabled: online },
-      single?.kind === "folder" && knowledge && { id: "knowledge", label: "用作知识库", enabled: online },
-      singleKind === "image" && { id: "index-similar", label: "找相似图片", enabled: online }] : [],
+      localMenu],
+    [single && { id: "rename", label: "重命名" },
+      !source && !privateSpace && onlyFiles && files.length > 1 && { id: "batch", label: "批量重命名", enabled: online && files.length <= api.MOVE_BATCH_LIMIT },
+      { id: "move", label: "移动到" },
+      editableImage && { id: "edit-image", label: "编辑图片" },
+      media && info,
+      !single && compress,
+      more,
+      { id: "info", label: "显示信息" }],
     [{ id: "trash", label: `移到回收站${count}` }],
   ) : menuGroups(
     [!source && { id: "new-folder", label: "新建文件夹" },

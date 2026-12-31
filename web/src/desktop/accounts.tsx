@@ -7,6 +7,12 @@ import { accountStore, biometricLabel, biometricLogin, type SavedAccount } from 
 
 export const accountLabel = (account: Pick<SavedAccount, "name" | "username" | "signedIn">) => `${account.name === account.username ? account.username : `${account.name}（${account.username}）`}${account.signedIn ? "" : "，需要重新登录"}`;
 
+/** 账号菜单里的名称：平时只写昵称，昵称相同时才带邮箱，长邮箱不撑宽菜单。 */
+export function menuAccountLabel(account: Pick<SavedAccount, "name" | "username" | "signedIn">, all: Pick<SavedAccount, "name">[]) {
+  if (all.filter(other => other.name === account.name).length > 1) return accountLabel(account);
+  return `${account.name || account.username}${account.signedIn ? "" : "，需要重新登录"}`;
+}
+
 /** 切换到保存过的账号；null 为打开登录页添加账号。 */
 export async function switchAccount(account: SavedAccount | null, origin: string | null) {
   try {

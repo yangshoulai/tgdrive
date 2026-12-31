@@ -143,6 +143,9 @@ class ExtractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.read("lzma/数据.txt"), b"lzma content" * 1000)
         # 原压缩包保留。
         self.assertIn("包/test.zip", self.keys("包/"))
+        # 再次解压到同一位置前，逐个列出重名的文件。
+        status, info = await self.post("/archive/inspect", {"path": "包/test.zip", "destination": "包/test/"})
+        self.assertEqual((info["conflicts"], sorted(info["conflict_names"])), (4, ["big.bin", "bz.txt", "stored.bin", "照片/春节.txt"]))
 
     async def test_passwords_conflicts_and_removing_archive(self):
         data = build_zip([(b"a.txt", b"alpha" * 100, 8, "zipcrypto", True), (b"b.txt", b"beta" * 100, 0, "aes", True)])

@@ -72,7 +72,7 @@ export function createFolderSync(ctx: FolderSyncContext) {
         const pair = syncViews.find(view => view.id === id);
         if (pair && await shell.openPath(pair.local)) throw new Error("没能打开文件夹，请检查磁盘是否已连接");
       }),
-      open: openSync, openCloud: remote => { ctx.showWindow(); ctx.command(`go:folder:${remote}`); },
+      open: openSync,
     });
   }
   function stopSync() {

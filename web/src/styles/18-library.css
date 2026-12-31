@@ -388,8 +388,12 @@
 /* 「继续观看」：横向一排卡片，封面下方是进度线；书籍用竖版封面。 */
 /* 宽度跟随容器，横向滚动的卡片不参与页面的最小宽度。 */
 .continue-strip { width: 0; min-width: 100%; margin: 4px 0 22px; }
-.continue-strip h2 { margin: 0 0 7px; font-size: var(--text-md); font-weight: 600; }
-.continue-strip ul { display: grid; grid-auto-flow: column; grid-auto-columns: 196px; gap: 16px; margin: 0 -5px; padding: 5px 5px 10px; overflow-x: auto; list-style: none; scroll-snap-type: x proximity; scroll-padding-inline: 5px; scrollbar-width: thin; }
+.continue-strip > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; margin-bottom: 2px; }
+.continue-strip h2 { margin: 0; font-size: var(--text-md); font-weight: 600; }
+.continue-pages { display: inline-flex; gap: 4px; }
+/* 一屏正好放下几张完整的卡片（列数由 continue-strip.tsx 按宽度计算），余量均分；翻页靠标题右侧的按钮、触控板或键盘，不显示滚动条。 */
+.continue-strip ul { display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 16px * (var(--continue-columns, 4) - 1)) / var(--continue-columns, 4)); gap: 16px; margin: 0 -5px; padding: 5px 5px 10px; overflow-x: auto; list-style: none; scroll-snap-type: x mandatory; scroll-padding-inline: 5px; scrollbar-width: none; overscroll-behavior-x: contain; }
+.continue-strip ul::-webkit-scrollbar { display: none; }
 .continue-strip li { position: relative; min-width: 0; scroll-snap-align: start; }
 .continue-card { display: grid; width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
 /* 焦点框画在封面上：横向滚动的容器会裁掉画在整张卡片外侧的框。 */
@@ -411,4 +415,3 @@
 /* 触屏没有悬停：一直显示，误触可以撤销。 */
 /* 触屏一直显示：可点范围不变，只把底色画小，少挡封面。 */
 @media (hover: none) { .continue-strip .continue-remove.icon-btn { top: 0; right: 0; padding: 7px; border-radius: 14px; background-clip: content-box; opacity: 1; } }
-@media (max-width: 860px) { .continue-strip ul { grid-auto-columns: 156px; gap: 12px; } }
