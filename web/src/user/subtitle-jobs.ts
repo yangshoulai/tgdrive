@@ -15,26 +15,33 @@ async function own<T>(load: (signal: AbortSignal) => Promise<T>): Promise<T> {
   signal.throwIfAborted();
   return value;
 }
-/** 用户刚提交、继续或取消过的任务与先后次序：在那之前发出的查询不知道这件事，结果里关于它们的部分不能用。 */
-let clock = 0;
-const touched = new Map<string, number>();
-const touch = (id: string) => void touched.set(id, ++clock);
-/** 读取任务；current 判断一项任务在这次查询发出之后有没有被用户改动过。 */
+/**
+ * 查询与用户的操作（提交、继续、取消）按发出的先后编号，stamps 记下每项任务现在的状态来自哪一次。
+ * 几次查询可能重叠、乱序返回：比它更早发出的结果不能覆盖它。
+ */
+let clock = 0, listed = 0;
+const stamps = new Map<string, number>();
+/** 读取任务。current 判断这次结果能不能用于一项任务；比已采用的完整列表更早发出的完整列表整份作废。 */
 async function read(path = "") {
-  const since = clock, current = (id: string) => (touched.get(id) ?? 0) <= since;
-  const items = await own(signal => api.subtitleJobs(path, signal));
-  return { items: items.filter(item => current(item.id)), current };
+  const sent = ++clock, items = await own(signal => api.subtitleJobs(path, signal)), late = sent < listed;
+  const current = (id: string) => !(late && !path) && (stamps.get(id) ?? 0) < sent;
+  if (!path && !late) listed = sent;
+  // 完整列表包含全部进行中的任务：更晚的列表里没有的，已经结束或取消。
+  return { sent, current, items: items.filter(item => current(item.id) && !(late && isActive(item))) };
 }
 function reset() {
   account.abort(); account = new AbortController();
-  jobs = []; touched.clear(); options = null; optionsAt = 0; loadingOptions = null;
+  jobs = []; stamps.clear(); options = null; optionsAt = 0; loadingOptions = null;
   window.clearTimeout(timer); changed();
 }
 export const isActive = (job: api.SubtitleJob | undefined) => job?.status === "queued" || job?.status === "running";
 
-function put(job: api.SubtitleJob) {
+function put(job: api.SubtitleJob, stamp: number) {
   const before = jobs.find(item => item.id === job.id);
-  jobs = [job, ...jobs.filter(item => item.id !== job.id && !(item.asset === job.asset && item.target === job.target))];
+  // 重新翻译同一条字幕时，原来那一项已被服务器删除，也不能再被更早的结果带回来。
+  const replaced = jobs.filter(item => item.id === job.id || item.asset === job.asset && item.target === job.target);
+  for (const item of [job, ...replaced]) stamps.set(item.id, stamp);
+  jobs = [job, ...jobs.filter(item => !replaced.includes(item))];
   if (isActive(before) && !isActive(job)) finished(job);
 }
 function finished(job: api.SubtitleJob) {
@@ -49,11 +56,13 @@ function schedule() {
   if (!jobs.some(isActive)) return;
   timer = window.setTimeout(() => {
     const { signal } = account, asked = new Set(jobs.filter(isActive).map(job => job.id));
-    void read().then(({ items, current }) => {
+    void read().then(({ items, current, sent }) => {
       const known = new Set(jobs.map(job => job.id)), present = new Set(items.map(item => item.id));
-      items.filter(item => known.has(item.id) || isActive(item)).forEach(put);
+      items.filter(item => known.has(item.id) || isActive(item)).forEach(item => put(item, sent));
       // 服务器总是返回全部进行中的任务：发出查询时就在跟踪、结果里却没有的，已在别处取消。
-      jobs = jobs.filter(job => !asked.has(job.id) || present.has(job.id) || !current(job.id));
+      const gone = jobs.filter(job => asked.has(job.id) && !present.has(job.id) && current(job.id));
+      gone.forEach(job => stamps.set(job.id, sent));
+      jobs = jobs.filter(job => !gone.includes(job));
       changed();
     }).catch(() => undefined).finally(() => { if (!signal.aborted) schedule(); });
   }, POLL);
@@ -61,16 +70,13 @@ function schedule() {
 /** 提交或继续一项任务并跟踪它。传入请求本身，等待期间换了账号时不会混进新账号。 */
 export async function trackSubtitleJob(request: () => Promise<api.SubtitleJob>) {
   const job = await own(request);
-  touch(job.id);
-  // 重新翻译同一条字幕时，服务器已删除原来那一项。
-  jobs.filter(item => item.id !== job.id && item.asset === job.asset && item.target === job.target).forEach(item => touch(item.id));
-  put(job); changed(); schedule();
+  put(job, ++clock); changed(); schedule();
 }
 /** 助手提交了一批翻译：接手跟踪进行中的任务，完成时照常提醒。 */
 export function followSubtitleJobs() {
-  void read().then(({ items }) => { items.filter(isActive).forEach(put); changed(); schedule(); }).catch(() => undefined);
+  void read().then(({ items, sent }) => { items.filter(isActive).forEach(item => put(item, sent)); changed(); schedule(); }).catch(() => undefined);
 }
-export function forgetSubtitleJob(id: string) { touch(id); jobs = jobs.filter(job => job.id !== id); changed(); schedule(); }
+export function forgetSubtitleJob(id: string) { stamps.set(id, ++clock); jobs = jobs.filter(job => job.id !== id); changed(); schedule(); }
 
 /** 任务列表与导航用：进行中与停下的任务，以及本次打开页面期间完成的。 */
 export function useSubtitleJobs(): api.SubtitleJob[] {
@@ -80,7 +86,7 @@ export function useSubtitleJobs(): api.SubtitleJob[] {
 export function useSubtitleJobSync(bucket: number | null, enabled: boolean) {
   useEffect(() => {
     if (!enabled || bucket === null) return;
-    void read().then(({ items }) => { items.filter(item => isActive(item) || item.status === "failed").forEach(put); changed(); schedule(); }).catch(() => undefined);
+    void read().then(({ items, sent }) => { items.filter(item => isActive(item) || item.status === "failed").forEach(item => put(item, sent)); changed(); schedule(); }).catch(() => undefined);
   }, [bucket, enabled]);
   useEffect(() => reset, [bucket]);
 }
@@ -115,8 +121,8 @@ export function useSubtitleTranslation(key: string | null): { available: boolean
     let live = true;
     void subtitleOptions().then(async value => {
       if (!value.available || !live) return;
-      const { items } = await read(key);
-      if (live) { items.filter(job => job.status !== "completed").forEach(put); changed(); schedule(); }
+      const { items, sent } = await read(key);
+      if (live) { items.filter(job => job.status !== "completed").forEach(item => put(item, sent)); changed(); schedule(); }
     }).catch(() => undefined);
     return () => { live = false; };
   }, [key]);

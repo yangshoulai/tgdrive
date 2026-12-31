@@ -100,3 +100,30 @@ test("轮询途中继续、取消或重新翻译的任务，以用户刚做的�
   a.poll(); a.calls[2].resolve([job("甲"), job("乙", "failed")]); await tick();
   assert.deepEqual([state(), a.toasts.length], [{ 甲: "running", 乙: "failed" }, 1]);
 });
+
+test("两轮查询乱序返回：旧响应不能把已完成的改回进行中，完成只提醒一次", async t => {
+  const a = setup(t), state = () => Object.fromEntries(a.jobs.useSubtitleJobs().map(item => [item.id, item.status]));
+  a.login(1); a.calls[0].resolve([job("甲")]); await tick();
+  a.poll();
+  await a.jobs.trackSubtitleJob(async () => job("乙", "queued")); // 另起一轮，与上一轮重叠
+  a.poll(); assert.equal(a.calls.length, 3);
+  a.calls[2].resolve([job("甲", "completed"), job("乙")]); await tick();
+  a.calls[1].resolve([job("甲")]); await tick();
+  assert.deepEqual([state(), a.toasts.length], [{ 甲: "completed", 乙: "running" }, 1]);
+  a.poll(); a.calls[3].resolve([job("甲", "completed"), job("乙", "completed")]); await tick();
+  assert.deepEqual([state(), a.toasts.length], [{ 甲: "completed", 乙: "completed" }, 2]);
+});
+
+test("两轮查询乱序返回：在别处取消的任务不会被旧响应带回来", async t => {
+  const a = setup(t);
+  a.login(1); a.calls[0].resolve([job("甲"), job("乙")]); await tick();
+  a.poll(); a.jobs.followSubtitleJobs();
+  await a.jobs.trackSubtitleJob(async () => job("丙", "queued"));
+  a.poll();
+  a.calls[3].resolve([job("甲"), job("丙")]); await tick();
+  assert.deepEqual(a.ids().sort(), ["丙", "甲"]);
+  a.calls[1].resolve([job("甲"), job("乙")]); a.calls[2].resolve([job("甲"), job("乙"), job("丁")]); await tick();
+  assert.deepEqual([a.ids().sort(), a.toasts], [["丙", "甲"], []], "旧列表里多出来的、已经不在的都不要");
+  a.poll(); a.calls[4].resolve([job("甲"), job("丙")]); await tick();
+  assert.deepEqual(a.ids().sort(), ["丙", "甲"]);
+});
