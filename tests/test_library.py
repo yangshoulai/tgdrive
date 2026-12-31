@@ -240,7 +240,33 @@ class LibraryTests(unittest.TestCase):
         second = self.get(f"{url}&offset=1&snapshot={first['snapshot']}")
         self.assertEqual([(item["path"], item["count"], [file["key"] for file in item["samples"]]) for item in second["folders"]], [("乙/", 1, ["乙/5.mp4"])])
         self.assertEqual(second["snapshot"], first["snapshot"])
-        self.assertEqual(self.get(f"{url}&offset=2&snapshot={first['snapshot']}")["folders"], [], "确实空了的才跳过")
+        self.assertEqual((first["files"], second["files"], second["total"]), (7, 3, 3), "合计与换上的分组一致")
+        third = self.get(f"{url}&offset=2&snapshot={first['snapshot']}")
+        self.assertEqual((third["folders"], third["files"], third["total"], third["next"]), ([], 2, 2, None), "确实空了的跳过，也不再计入")
+
+    def test_album_totals_follow_replaced_groups(self):
+        for album, count in (("甲", 1), ("乙", 5), ("丙", 1)):
+            for number in range(count):
+                key = f"{album}/{number}.mp3"
+                self.put(key, b"ID3" + key.encode() * 9, "audio/mpeg")
+                self.tag(key, album=album)
+        for number in range(5):
+            self.put(f"散/{number}.mp3", b"ID3" + f"loose{number}".encode() * 9, "audio/mpeg")
+        url = "/api/user/v1/library/albums?limit=1"
+        first = self.get(url)
+        self.assertEqual((first["total_albums"], first["loose_files"], first["files"], first["total"]), (3, 5, 12, 4))
+        # 除第一张以外，清空一张专辑，另一张与散歌各只留下一首。
+        rest = [name for name in ("甲", "乙", "丙") if name != first["albums"][0]["album"]]
+        keys = [item["key"] for item in self.get("/api/user/v1/library?view=music&limit=100")["objects"]]
+        drop = [key for key in keys if key.split("/")[0] in (*rest, "散") and not key.endswith("/4.mp3")]
+        asyncio.run(self.app.objects.delete_objects(self.scope, drop))
+        shown, body, offset = first["albums"], first, first["next"]
+        loose = []
+        while offset is not None:
+            body = self.get(f"{url}&offset={offset}&snapshot={first['snapshot']}")
+            shown, loose, offset = shown + body["albums"], loose + body["folders"], body["next"]
+        self.assertEqual((body["total_albums"], body["loose_files"]), (len(shown), sum(item["count"] for item in loose)))
+        self.assertEqual((body["files"], body["total"]), (sum(item["count"] for item in shown + loose), len(shown + loose)))
 
     def test_expired_snapshot_starts_over_instead_of_reusing_the_offset(self):
         now = time.time()

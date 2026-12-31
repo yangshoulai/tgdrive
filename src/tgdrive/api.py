@@ -1138,19 +1138,19 @@ class UserApi:
                     f"SELECT * FROM objects WHERE bucket_id=? AND key IN ({','.join('?' * len(part))})", (owner[0], *part)))
         read(page)
         # 汇总之后被删除、移走的文件不再返回。样本全都不在了，组里可能还有别的文件：按最新的汇总换上，确实空了才跳过。
-        gone = [at for at, group in enumerate(page) if not any(order[-1] in rows for order in group.samples)]
+        gone = [at for at, group in enumerate(page) if group.count and not any(order[-1] in rows for order in group.samples)]
         if gone:
             current = {(group.name, group.folder): group for group in latest().groups}
             for at in gone:
-                if group := current.get((page[at].name, page[at].folder)):
-                    page[at] = found.groups[offset + at] = group
+                name, folder = page[at].name, page[at].folder
+                page[at] = found.groups[offset + at] = current.get((name, folder)) or library_groups.Group(name, folder)
             read(page[at] for at in gone)
         listed = [(group, samples) for group in page if (samples := [rows[order[-1]] for order in group.samples if order[-1] in rows])]
         return found, listed, offset + len(page) if offset + len(page) < len(found.groups) else None, restarted
 
     @staticmethod
     def _group_totals(found, following: int | None, restarted: bool) -> dict[str, object]:
-        return {**({"restarted": True} if restarted else {}), "total": len(found.groups), "files": found.files, "next": following, "truncated": following is not None, "snapshot": found.ident}
+        return {**({"restarted": True} if restarted else {}), "total": found.total, "files": found.files, "next": following, "truncated": following is not None, "snapshot": found.ident}
 
     async def library_folders(self, token: str, view: str, query: str = "", collection: str = "included",
                               offset: int = 0, limit: int = LIBRARY_FOLDER_LIMIT, snapshot: str = "") -> dict[str, object]:
@@ -1197,7 +1197,7 @@ class UserApi:
                            **({"artist": "多位艺人" if group.artists > 1 else group.artist, "year": group.year} if group.name else {})})
         self._attach_samples(values, [samples for _, samples in page])
         return {"albums": [item for item in values if "album" in item], "folders": [item for item in values if "path" in item],
-                "total_albums": sum(bool(group.name) for group in found.groups), "loose_files": sum(group.count for group in found.groups if not group.name),
+                "total_albums": sum(bool(group.name) and group.count > 0 for group in found.groups), "loose_files": sum(group.count for group in found.groups if not group.name),
                 **self._group_totals(found, following, restarted)}
 
     # ---------- 星标 ----------

@@ -3,7 +3,7 @@
 - 汇总要读一遍这一类的全部文件，与取第几页无关：逐行累加，每组只留 4 个样本，内存只随分组数量增长。
 - 第一页的汇总结果留作快照，后面的页从同一份快照里取：不重算，期间有文件写入也不会漏掉或重复分组。
   没有任何写入时，重新打开第一页也直接复用（``Metadata.revision``）；有写入就重新汇总，不会看到旧内容。
-- 快照只存分组与样本的路径，每页现查样本文件，已删除的不再返回；一组的样本全都不在了时按最新的汇总换上这一组。
+- 快照只存分组与样本的路径，每页现查样本文件，已删除的不再返回；一组的样本全都不在了时按最新的汇总换上这一组，合计随之更新。
   一段时间不用就丢弃，丢弃后续取会从头返回（api.py 的 ``_groups``），不能沿用旧的位置。
 """
 
@@ -82,9 +82,17 @@ class Snapshot:
     ident: str
     owner: tuple                    # 账号、浏览方式、收录范围与搜索词；别的查询不能用这份快照
     revision: int
-    groups: list[Group]
-    files: int
+    groups: list[Group]             # 已经清空的分组留着空位（count 为 0），后面的位置才不会移动
     used: float
+
+    @property
+    def files(self) -> int:
+        """与分组同一份数据：翻页时换上或清空过分组，合计随之改变。"""
+        return sum(group.count for group in self.groups)
+
+    @property
+    def total(self) -> int:
+        return sum(group.count > 0 for group in self.groups)
 
 
 class Snapshots:
@@ -110,7 +118,7 @@ class Snapshots:
             return found
 
     def add(self, owner: tuple, revision: int, groups: list[Group]) -> Snapshot:
-        item = Snapshot(secrets.token_urlsafe(12), owner, revision, groups, sum(group.count for group in groups), time.monotonic())
+        item = Snapshot(secrets.token_urlsafe(12), owner, revision, groups, time.monotonic())
         with self._lock:
             self._items[item.ident] = item
             while len(self._items) > 1 and (len(self._items) > self.MAX_SNAPSHOTS or sum(len(value.groups) for value in self._items.values()) > self.MAX_GROUPS):

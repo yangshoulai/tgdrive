@@ -74,3 +74,29 @@ test("同一账号内照常跟踪并在完成时提醒", async t => {
   assert.deepEqual([a.ids(), a.toasts.length], [["甲"], 1]);
   a.poll(); assert.equal(a.calls.length, 2);
 });
+
+test("轮询途中提交的任务不会被旧响应当成已取消，之后照常提醒完成", async t => {
+  const a = setup(t);
+  a.login(1); a.calls[0].resolve([job("甲")]); await tick();
+  a.poll();
+  await a.jobs.trackSubtitleJob(async () => job("乙", "queued"));
+  a.calls[1].resolve([job("甲", "completed")]); await tick();
+  assert.deepEqual([a.ids().sort(), a.toasts.length], [["乙", "甲"], 1]);
+  a.poll(); assert.equal(a.calls.length, 3, "继续轮询新任务");
+  a.calls[2].resolve([job("甲", "completed"), job("乙", "completed")]); await tick();
+  assert.equal(a.toasts.length, 2);
+});
+
+test("轮询途中继续、取消或重新翻译的任务，以用户刚做的为准", async t => {
+  const a = setup(t), state = () => Object.fromEntries(a.jobs.useSubtitleJobs().map(item => [item.id, item.status]));
+  a.login(1); a.calls[0].resolve([job("甲"), job("乙", "failed"), job("丙"), job("丁", "failed")]); await tick();
+  a.poll();
+  await a.jobs.trackSubtitleJob(async () => job("乙", "queued"));
+  a.jobs.forgetSubtitleJob("丙");
+  await a.jobs.trackSubtitleJob(async () => job("丁二", "queued", { asset: "s丁" }));
+  a.calls[1].resolve([job("甲"), job("乙", "failed"), job("丙"), job("丁", "failed")]); await tick();
+  assert.deepEqual([state(), a.toasts], [{ 甲: "running", 乙: "queued", 丁二: "queued" }, []]);
+  // 之后发出的查询照常生效：别处取消的移除，停下的提醒。
+  a.poll(); a.calls[2].resolve([job("甲"), job("乙", "failed")]); await tick();
+  assert.deepEqual([state(), a.toasts.length], [{ 甲: "running", 乙: "failed" }, 1]);
+});
